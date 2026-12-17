@@ -1255,3 +1255,67 @@ def test_compact_node_preserves_document_order_and_authorization(pilot):
         all_refs = project_get(pilot, path + "start", actor=actor, params={**params, "details": True}).json()["data"]
         assert [ref["key"] for ref in all_refs["evidence"]] == ["public", "second-claim"]
     assert project_get(pilot, path + "secret_step", actor="limited", params=params).status_code == 404
+
+
+def test_scene_display_is_scoped_and_deleting_preserves_shared_facts(pilot):
+    from vks_api.business_graph_authoring import GraphPatch
+    from vks_api.graph_maintenance import protect
+    from vks_api.service import DomainError
+
+    graph = BusinessGraphInput.model_validate(pilot["raw"])
+
+    def edit(graph, kind, **kw):
+        return GraphPatch(maintenance={"operation_id": uuid4(), "kind": kind, "scene": "normal", **kw}).apply(graph)
+
+    edited = edit(graph, "text", step="start", label="短标题", action="短说明")
+    assert graph.steps == edited.steps
+    assert edited.shown(edited.scenarios[0], edited.steps[0]).label == "短标题"
+    assert edited.shown(edited.scenarios[1], edited.steps[0]) == graph.steps[0]
+    assert edit(edited, "restore", step="start") == graph
+    with pytest.raises(DomainError):
+        protect(edited, graph)
+    with pytest.raises(DomainError):
+        edit(edited, "delete")
+    remaining = edit(edited, "delete", successor="private_scenario")
+    assert remaining.scenarios == graph.scenarios[1:]
+    assert remaining.default_scenario_key == "private_scenario"
+    assert remaining.steps == [graph.steps[0], graph.steps[-1]]
+    assert remaining.evidence == graph.evidence and remaining.effects == graph.effects
+    with pytest.raises(DomainError):
+        protect(remaining, graph.model_copy(update={"dismissed": remaining.dismissed}))
+    with pytest.raises(DomainError):
+        GraphPatch(maintenance={"operation_id": uuid4(), "kind": "delete", "scene": "private_scenario"}).apply(remaining)
+
+
+@pytest.mark.parametrize("node", [True, False])
+def test_scoped_generation_only_adopts_target(pilot, monkeypatch, node):
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    endpoint = f"{pilot['prefix']}/example/generation"
+    calls = []
+
+    def model(_config, body):
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        draft = json.loads(output["text"])
+        draft["scenarios"][0]["key"] = "private_scenario"
+        draft["steps"][0]["key"] = draft["scenarios"][0]["start_step"] = "wait"
+        output["text"] = json.dumps(draft)
+        calls.append(body)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    form = {**scope, "operation": "append", "scene_key": "private_scenario", "instruction": "精简流程"}
+    assert web.post(endpoint, json={**form, "node_key": "start"}, headers=headers).status_code == 409
+    assert not calls
+    if node:
+        form["node_key"] = "wait"
+    original = web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"]
+    result = web.post(endpoint, json=form, headers=headers)
+    assert result.is_success, result.text
+    preview = result.json()["data"]
+    assert preview["adjusted"] and preview["added_scenario_keys"] == ["private_scenario"]
+    assert len(calls) == 1
+    save = web.post(endpoint + "/confirm", json={**scope, "preview_id": preview["preview_id"]}, headers=headers)
+    assert save.is_success, save.text
+    assert web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"] == original

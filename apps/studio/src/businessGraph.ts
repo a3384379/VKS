@@ -186,6 +186,7 @@ export type GraphGenerationAvailability = {
 };
 
 export type GraphGenerationPreview = {
+  adjusted?: boolean;
   stale?: boolean;
   preview_id: string;
   release_id: string;

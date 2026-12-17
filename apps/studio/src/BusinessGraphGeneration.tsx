@@ -1,3 +1,4 @@
+import type { Focus } from "./GraphMaintenance";
 import { useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { api, mutation } from "../../web/src/api";
@@ -26,7 +27,7 @@ function PreviewScenes({ preview, route }: { preview: GraphGenerationPreview; ro
           {preview.detail.map((scene) => (
             <button key={scene.key} type="button" aria-pressed={scene.key === sceneKey}
               onClick={() => setSceneKey(scene.key)}>
-              {scene.label}{preview.added_scenario_keys?.includes(scene.key) && <small> · 新增</small>}
+              {scene.label}{preview.added_scenario_keys?.includes(scene.key) && <small>{preview.adjusted ? " · 调整" : " · 新增"}</small>}
             </button>
           ))}
         </div>
@@ -46,6 +47,7 @@ export default function BusinessGraphGeneration({
   appendFailed,
   initialJob,
   readReleaseNo,
+  focus, smart,
   initialInstruction = "",
   onClose,
   onSaved,
@@ -60,6 +62,8 @@ export default function BusinessGraphGeneration({
   initialJob?: string;
   readReleaseNo?: string;
   initialInstruction?: string;
+  focus?: Focus;
+  smart?: () => void;
   onClose: () => void;
   onSaved: (saved: SavedGraph) => void;
 }) {
@@ -70,6 +74,7 @@ export default function BusinessGraphGeneration({
   const [jobId, setJobId] = useState(initialJob || "");
   const [jobStage, setJobStage] = useState("");
   const [jobScope, setJobScope] = useState<GraphScope>();
+  const [automatic, setAutomatic] = useState(!!smart);
   const [operation, setOperation] = useState<"append" | "replace">(appendRelease ? "append" : "replace");
   const [instruction, setInstruction] = useState(initialInstruction);
   const [preview, setPreview] = useState<GraphGenerationPreview>();
@@ -89,6 +94,7 @@ export default function BusinessGraphGeneration({
   const inPlaceMutation = !!busy && busy !== "preview";
 
   function changeOperation(next: typeof operation) {
+    setAutomatic(false);
     if (operation === next || pending.current || jobId) return;
     setOperation(next);
     if (initialInstruction && instruction === initialInstruction) setInstruction("");
@@ -173,6 +179,7 @@ export default function BusinessGraphGeneration({
     if (pending.current || jobId || (phase === "preview" && (!canGenerate || (isAppend && !instruction.trim())))) return;
     if (phase === "save" && (!preview || preview.stale || jobPreview?.archived || (needsReplacement && !replacement))) return;
     if ((phase === "archive" || phase === "restore") && (!preview || !jobPreview || jobPreview.adopted)) return;
+    const target = focus ? { scene_key: focus.scene_key, node_key: focus.node_key } : {};
     const controller = new AbortController();
     pending.current = controller;
     setBusy(phase);
@@ -201,7 +208,7 @@ export default function BusinessGraphGeneration({
         }
       } else if (background) {
         const input = JSON.stringify({ ...(isAppend && appendRelease ? { release_id: appendRelease } : scope),
-          operation, instruction: instruction.trim() });
+          operation, ...target, instruction: instruction.trim() });
         if (!retry.current || retry.current.input !== input) retry.current = { input, key: crypto.randomUUID() };
         const queued = await api<{ job_id: string }>(`${endpoint}/jobs`, {
           method: "POST", body: input, headers: { "Idempotency-Key": retry.current.key }, signal: controller.signal,
@@ -211,7 +218,7 @@ export default function BusinessGraphGeneration({
         setJobId(queued.job_id);
       } else {
         const generated = await api<GraphGenerationPreview>(endpoint, {
-          ...mutation("POST", { ...currentScope, operation, instruction: instruction.trim() }),
+          ...mutation("POST", { ...currentScope, operation, ...target, instruction: instruction.trim() }),
           signal: controller.signal,
         });
         if (!controller.signal.aborted) {
@@ -247,7 +254,7 @@ export default function BusinessGraphGeneration({
     >
       <header>
         <div>
-          <h2 id="business-graph-generation-title">AI 图谱生成</h2>
+          <h2 id="business-graph-generation-title">{focus ? "AI 调整" + (focus.node_key ? "节点" : "场景") : "AI 图谱生成"}</h2>
           {sourceReleaseNo && (
             <p>
               生成依据 <b>{sourceReleaseNo}</b>
@@ -256,7 +263,9 @@ export default function BusinessGraphGeneration({
           )}
           {!initialJob && currentStatus?.can_generate &&
             <p>{background ? "后台生成" : "当前窗口生成"}</p>}
-          <p>{isAppend ? "在当前知识版本中保留原有场景，添加新的业务流程。" : appendRelease
+          <p>{automatic ? "根据当前资料补充场景、规则和数据变化，预览后再保存。" : preview?.adjusted && !focus ? "仅调整所选范围。预览展示业务内容，采用后仍优先显示人工文字。" : focus
+            ? "仅调整「" + focus.title + "」。预览展示业务内容，采用后仍优先显示人工文字。"
+            : isAppend ? "在当前知识版本中保留原有场景，添加新的业务流程。" : appendRelease
             ? "采用新图谱后，目标版本只会显示本次生成的场景。" : "查看预览后保存为模块图谱。"}</p>
         </div>
         <button type="button" aria-label="关闭图谱生成" onClick={onClose} disabled={inPlaceMutation}>×</button>
@@ -265,34 +274,42 @@ export default function BusinessGraphGeneration({
         aria-busy={!!busy}
         onSubmit={(event) => {
           event.preventDefault();
-          void run("preview");
+          if (automatic) smart?.(); else void run("preview");
         }}
       >
-        {!initialJob && appendRelease && (
+        {!initialJob && !focus && appendRelease && (
           <div className="business-graph-generation-scenarios business-graph-generation-modes" role="group" aria-label="图谱生成方式">
-            <button type="button" disabled={!!busy || !!jobId} aria-pressed={isAppend} onClick={() => changeOperation("append")}>新增场景</button>
-            <button type="button" disabled={!!busy || !!jobId} aria-pressed={!isAppend} onClick={() => changeOperation("replace")}>替换整张图谱</button>
+            {smart && <button type="button" disabled={!!busy || !!jobId} aria-pressed={automatic}
+              onClick={() => { setAutomatic(true); setPreview(undefined); setError(undefined); }}>智能完善</button>}
+            <button type="button" disabled={!!busy || !!jobId} aria-pressed={!automatic && isAppend} onClick={() => changeOperation("append")}>新增场景</button>
+            <button type="button" disabled={!!busy || !!jobId} aria-pressed={!automatic && !isAppend} onClick={() => changeOperation("replace")}>替换整张图谱</button>
           </div>
         )}
-        {!initialJob && !canGenerate && <p role="status">{currentStatus?.reason ?? (isAppend
+        {!automatic && !initialJob && !canGenerate && <p role="status">{currentStatus?.reason ?? (isAppend
           ? appendFailed ? "无法读取当前版本的生成状态，请关闭后重试。" : currentStatus
             ? "此版本暂无可追加的图谱。" : "正在检查当前版本是否可新增场景。"
           : "无法获取生成版本的可用状态。")}</p>}
-        {!initialJob && <label className="business-graph-generation-instruction">
-          {isAppend ? "要新增的业务场景" : "生成方向（可选）"}
+        {!automatic && !initialJob && <label className="business-graph-generation-instruction">
+          {focus ? "希望如何调整？" : isAppend ? "要新增的业务场景" : "生成方向（可选）"}
           <textarea
             autoFocus
             required={isAppend}
             disabled={!!busy || !!jobId}
             value={instruction}
-            onChange={(event) => setInstruction(event.target.value)}
+            onChange={(event) => { setInstruction(event.target.value); setPreview(undefined); }}
             rows={3}
             maxLength={2000}
-            placeholder={isAppend ? "填写要补充的流程或业务场景。" : "可指定业务规则、流程或异常分支。"}
+            placeholder={focus ? "输入调整要求，业务事实仍需有原文支持。" : isAppend ? "填写要补充的流程或业务场景。" : "可指定业务规则、流程或异常分支。"}
           />
         </label>}
         <div className="business-graph-generation-actions">
-          {!initialJob && <button className={preview ? undefined : "primary"} disabled={!!busy || !!jobId || !canGenerate || (isAppend && !instruction.trim())}>
+          {focus && !initialJob && !busy && !jobId && (focus.node_key
+            ? ["精简描述", "补充规则", "核对业务逻辑"] : ["精简流程", "补充遗漏", "梳理异常", "重新生成"])
+            .map(text => <button type="button" key={text} onClick={() => {
+              setInstruction(text); setPreview(undefined);
+            }}>{text}</button>)}
+          {automatic && <button className="primary">生成预览</button>}
+          {!automatic && !initialJob && <button className={preview ? undefined : "primary"} disabled={!!busy || !!jobId || !canGenerate || (isAppend && !instruction.trim())}>
             <Sparkles size={15} aria-hidden="true" />
             {preview ? "重新生成预览" : "生成图谱预览"}
           </button>}
@@ -315,7 +332,7 @@ export default function BusinessGraphGeneration({
           <h3>{preview.title}</h3>
           {jobPreview?.archived && <p role="status">此预览已归档</p>}
           {preview.stale && <p role="status">生成依据已变化。此预览可回读，请以当前版本重新生成后采用。</p>}
-          <p>{preview.release_no} · {isAppend
+          <p>{preview.release_no} · {focus || preview.adjusted ? "仅调整选定内容" : isAppend
             ? `保留原有 ${preview.scenarios.length - addedCount} 个场景 · 新增 ${addedCount} 个场景`
             : `${preview.scenarios.length} 个业务场景`} · {preview.step_count} 个步骤</p>
           <PreviewScenes
@@ -352,7 +369,7 @@ export default function BusinessGraphGeneration({
           {preview && !jobPreview?.archived && (
             <button type="button" className="primary" disabled={!!busy || preview.stale || (needsReplacement && !replacement)}
               onClick={() => void run("save")}>
-              {busy === "save" ? "正在保存…" : isAppend ? "保存新增场景" : preview.has_existing_graph ? "替换图谱" : "保存图谱"}
+              {busy === "save" ? "正在保存…" : focus || preview.adjusted ? "采用修改" : isAppend ? "保存新增场景" : preview.has_existing_graph ? "替换图谱" : "保存图谱"}
             </button>
           )}
         </div>
@@ -361,7 +378,8 @@ export default function BusinessGraphGeneration({
   );
 }
 
-export function ModuleGraphGeneration({ project, module, scope, onClose, onSaved }: {
+export function ModuleGraphGeneration({ project, module, scope, onClose, onSaved, smart }: {
+  smart?: () => void;
   project: string;
   module: GraphGapModule;
   scope: GraphScope;
@@ -374,7 +392,7 @@ export function ModuleGraphGeneration({ project, module, scope, onClose, onSaved
   const append = useGraphResource<GraphGenerationAvailability>(release
     ? `${endpoint}?${new URLSearchParams({ release_id: release })}` : "", endpoint);
   const route = { ...parseStudioRoute(location.hash).route, project, graph: module.graph_key };
-  return <BusinessGraphGeneration route={route} scope={scope} endpoint={endpoint}
+  return <BusinessGraphGeneration smart={smart} route={route} scope={scope} endpoint={endpoint}
     status={status.phase === "ready" ? status.data : undefined} appendRelease={release}
     appendStatus={append.phase === "ready" ? append.data : undefined}
     appendFailed={append.phase === "failed" || append.phase === "unavailable"}

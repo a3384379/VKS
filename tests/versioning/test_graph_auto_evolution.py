@@ -1131,7 +1131,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(page.get_by_role("dialog", name="图谱资料缺口")).to_have_count(0)
             panel.get_by_role("combobox", name="筛选模块状态").select_option("all")
             analyze = panel.get_by_role("button", name="分析缺口", exact=True)
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             expect(analyze).to_be_disabled()
             expect(generate).to_be_disabled()
             scope_search = panel.get_by_role("searchbox", name="搜索图谱资料缺口")
@@ -1164,6 +1164,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as queued:
                 generate.click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             assert queued.value.request.post_data_json["graph_keys"] == ["example"]
             assert queued.value.request.post_data_json["preview"] is True
             assert not queued.value.request.post_data_json.get("analyze_only")
@@ -1349,7 +1350,7 @@ def test_selecting_two_modules_opens_one_batch_preview_without_analyzing_first(a
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
             panel = page.get_by_role("region", name="资料缺口", exact=True)
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             panel.get_by_role("combobox", name="筛选模块状态").select_option("all")
             expect(generate).to_be_disabled()
             panel.get_by_role("checkbox", name="全选当前结果", exact=True).check()
@@ -1465,10 +1466,11 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             panel = page.get_by_role("region", name="资料缺口", exact=True)
             panel.get_by_role("combobox", name="筛选模块状态").select_option("all")
             panel.get_by_role("checkbox", name=re.compile(r"^选择模块：")).check()
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as posted:
                 generate.click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             assert posted.value.request.post_data_json["graph_keys"] == ["example"]
             new_id = posted.value.json()["data"]["id"]
             expect(status.get_by_text("等待分析", exact=True)).to_be_visible()
@@ -1554,7 +1556,7 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             assert checklist["project_id"] == pid
             assert [row["graph_key"] for row in checklist["modules"]] == ["example"]
             assert len(checklist["modules"][0]["gaps"]) == 1
-            expect(missing.get_by_role("button", name="生成图谱预览")).to_have_count(0)
+            expect(missing.get_by_role("button", name="AI 生成图谱")).to_have_count(0)
             selected_gap.uncheck()
             missing.get_by_role("button", name="收起清单", exact=True).click()
             expect(missing).to_be_hidden()
@@ -1612,7 +1614,8 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             choose.check()
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as generated:
-                panel.get_by_role("button", name="生成图谱预览").click()
+                panel.get_by_role("button", name="AI 生成图谱").click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             assert generated.value.request.post_data_json["preview"] is True
             service.process_job(generated.value.json()["data"]["id"])
             preview = page.get_by_role("dialog", name="图谱预览", exact=True)
@@ -1715,10 +1718,11 @@ def test_history_allows_current_preview_with_gap_and_keeps_filter(auto, tmp_path
             search.fill("审批退款")
             select = panel.get_by_role("checkbox", name=re.compile("^选择模块："))
             select.check()
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             expect(generate).to_be_enabled()
             with page.expect_response(lambda r: r.url.endswith("/graphs/automatic") and r.request.method == "POST") as queued:
                 generate.click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             expect(banner).to_have_count(0)
             expect(search).to_have_value("审批退款")
             expect(select).to_be_checked()
@@ -1870,9 +1874,9 @@ def test_scenario_coverage_analysis_to_preview_browser(auto, tmp_path, monkeypat
             page.get_by_role("button", name="打开交互工作台").click()
             panel = page.get_by_role("region", name="资料缺口", exact=True)
             panel.get_by_role("checkbox", name="全选当前结果", exact=True).check()
-            panel.get_by_role("button", name="AI 补充场景", exact=True).click()
+            panel.get_by_role("button", name="AI 生成图谱", exact=True).click()
             ai = page.get_by_role("dialog", name="AI 图谱生成")
-            expect(ai.get_by_role("button", name="新增场景", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(ai.get_by_role("button", name="智能完善", exact=True)).to_have_attribute("aria-pressed", "true")
             ai.get_by_role("button", name="关闭图谱生成").click()
 
             def process(name):
@@ -2432,3 +2436,80 @@ def test_repeated_document_graph_edits_and_safe_proof_restore(auto):
     changed = checkpoint("opposite-rule")
     assert authoring(pilot, headers, changed["release_id"])["pending_evidence"]
     assert authoring(pilot, headers, saved["release_id"])["graph"]["title"] == "核对退款 2"
+
+
+def test_manual_words_survive_real_automatic_update_and_snapshot(auto):
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    web = pilot["web"]
+    path = pilot["prefix"] + "/example"
+    rid = pilot["raw"]["release_id"]
+    author = path + "/authoring"
+    raw = data(web.get(author, params={"release_id": rid}))
+    form = {"release_id": rid, "base_graph_version": raw["graph_version"],
+            "patch": {"maintenance": {"operation_id": "df179543-d9a3-4f2e-b9c1-5e8b5f14ac04", "kind": "text", "scene": "normal",
+                                      "step": "secret_step", "label": "手动标题", "action": "人工摘要"}}}
+    headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "wording-test"}
+    data(web.put(author, headers=headers, json=form))
+    data(web.put(author, headers=headers, json=form))
+    job = import_document(auto, "# 退款操作说明\n\n审批退款时必须核对原实收单。\n审批退款成功后不得重复发起。\n")
+    pilot["service"].process_job(job)
+    assert data(web.get(base + "/automatic/" + job))["state"] == "applied"
+    workspace = data(web.get(path, params={"analysis_set_id": aid}))
+    updated = data(web.get(author, params={"release_id": workspace["source_release_id"]}))
+    step = next(s for s in updated["graph"]["steps"] if s["key"] == "secret_step")
+    assert step["action"] == "审批退款" and step["knowledge"]
+    form["release_id"] = workspace["source_release_id"]
+    form["patch"]["maintenance"]["kind"] = "restore"
+    headers["Idempotency-Key"] = "stale-wording"
+    assert web.put(author, headers=headers, json=form).status_code == 412
+    frozen = versions.save_workspace(pilot["owner"], pid, {"name": "微调", "analysis_set_id": aid}, "words")
+    for params in ({"analysis_set_id": aid}, {"release_id": frozen["release_id"]}):
+        scene = data(web.get(path + "/scenarios/normal", params=params))
+        shown = next(s for s in scene["steps"] if s["key"] == "secret_step")
+        assert (shown["label"], shown["action"]) == ("手动标题", "人工摘要")
+
+
+def test_graph_maintenance_actions_in_browser(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, *_ = auto
+    with native_studio(pilot["web"].app, tmp_path, monkeypatch) as url, sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=chromium_path(pw)) as browser:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.set_default_timeout(7000)
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graph&graph=example&scenario=normal&step=secret_step")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            edit = page.get_by_role("button", name="调整节点", exact=True)
+            edit.click()
+            dialog = page.get_by_role("dialog", name="节点调整")
+            dialog.get_by_label("节点名称").fill("核对退款")
+            dialog.get_by_role("button", name="保存文字").click()
+            expect(page.locator(".graph-node-heading h3")).to_have_text("核对退款")
+            edit.click()
+            dialog.get_by_role("button", name="AI 调整节点").click()
+            expect(page.get_by_role("button", name="精简描述")).to_be_visible()
+            page.get_by_role("button", name="关闭图谱生成").click()
+            page.get_by_role("button", name="调整场景").click()
+            expect(page.get_by_role("button", name="删除场景")).to_be_visible()
+
+
+def test_restore_then_reapply_same_caption_is_a_new_edit(auto):
+    from uuid import uuid4
+
+    pilot, _, _, _, csrf, *_ = auto
+    web, rid = pilot["web"], pilot["raw"]["release_id"]
+    path = pilot["prefix"] + "/example/authoring"
+    for kind in ("text", "restore", "text"):
+        current = data(web.get(path, params={"release_id": rid}))
+        operation = str(uuid4())
+        change = {"kind": kind, "scene": "normal", "operation_id": operation}
+        if kind == "text":
+            change["label"] = "退款"
+        payload = {"release_id": rid, "base_graph_version": current["graph_version"], "patch": {"maintenance": change}}
+        data(web.put(path, headers={"X-CSRF-Token": csrf, "Idempotency-Key": operation}, json=payload))
+    result = data(web.get(path, params={"release_id": rid}))
+    assert result["graph"]["lettering"]["normal"]["@"]["label"] == "退款"

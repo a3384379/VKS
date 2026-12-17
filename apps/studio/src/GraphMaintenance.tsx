@@ -1,0 +1,97 @@
+import { useEffect, useRef, useState } from "react";
+import { api, mutation } from "../../web/src/api";
+import { useGraphResource } from "./businessGraph";
+
+export type Focus = { scene_key: string; node_key?: string; title: string };
+type Text = { label?: string; action?: string };
+type Context = {
+  graph_version: string;
+  graph: {
+    default_scenario_key: string;
+    scenarios: { key: string; label: string; step_keys: string[]; transition_keys: string[] }[];
+    steps: { key: string; label: string; action: string }[];
+    gaps: { target_key: string }[];
+    effects: { key: string; step_key: string }[];
+    impacts?: { key: string; scenario_key: string }[];
+    lettering?: Record<string, Record<string, Text>>;
+  };
+};
+
+export function GraphMaintenance({ endpoint, release, focus, close, ai, saved }: {
+  endpoint: string; release: string; focus: Focus;
+  close: () => void; ai: () => void; saved: (scene: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const path = endpoint + "/authoring";
+  const read = useGraphResource<Context>(path + "?release_id=" + release, path);
+  const [operation] = useState(() => crypto.randomUUID());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [remove, setRemove] = useState(false);
+  const [next, setNext] = useState("");
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  const data = read.phase === "ready" ? read.data : undefined;
+  const graph = data?.graph;
+  const scene = graph?.scenarios.find(s => s.key === focus.scene_key);
+  const node = focus.node_key;
+  const original = node ? graph?.steps.find(s => s.key === node) : scene;
+  const override = graph?.lettering?.[focus.scene_key]?.[node || "@"];
+  const others = graph?.scenarios.filter(s => s.key !== focus.scene_key) || [];
+  const shared = node && others.some(s => s.step_keys.includes(node));
+  const isDefault = graph?.default_scenario_key === focus.scene_key;
+  const exclusive = scene?.step_keys.filter(k => !others.some(s => s.step_keys.includes(k))) || [];
+  const removed = new Set([focus.scene_key, ...exclusive,
+    ...scene?.transition_keys.filter(k => !others.some(s => s.transition_keys.includes(k))) || [],
+    ...graph?.effects.filter(e => exclusive.includes(e.step_key)).map(e => e.key) || [],
+    ...graph?.impacts?.filter(i => i.scenario_key === focus.scene_key).map(i => i.key) || []]);
+  const affected = graph?.gaps.filter(g => removed.has(g.target_key)).length || 0;
+  async function save(kind: string, fields?: FormData) {
+    if (!data || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const maintenance = { operation_id: operation, kind, scene: focus.scene_key, step: node, successor: next || undefined,
+        label: fields?.get("label"), action: fields?.get("action") };
+      await api(path, mutation("PUT", { release_id: release, base_graph_version: data.graph_version,
+        patch: { maintenance } }));
+      saved(kind === "delete" ? next || graph!.default_scenario_key : focus.scene_key);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存失败，请重新打开后再试。");
+      setBusy(false);
+    }
+  }
+  const subject = node ? "节点" : "场景";
+  return <dialog className="graph-maintenance" ref={dialog} aria-label={subject + "调整"}
+    onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
+    <h2>{remove ? "删除场景" : "调整" + subject} · {focus.title}</h2>
+    {!graph || !original || !scene ? <p role="status">{read.phase === "loading"
+      ? "正在读取当前版本…" : "无法维护此版本，请重新打开工作区图谱或检查权限。"}</p> :
+      remove ? <>
+        <p>移除 {exclusive.length} 个独立步骤。共享步骤、原始资料和历史版本继续保留。</p>
+        {affected > 0 && <p role="alert">关联的 {affected} 条问题将随场景移除，不计入已核实。</p>}
+        {isDefault && <label>新的默认场景<select disabled={busy} value={next} onChange={e => setNext(e.target.value)}>
+          <option value="">请选择</option>{others.map(s => <option key={s.key} value={s.key}>
+            {graph.lettering?.[s.key]?.["@"]?.label || s.label}</option>)}</select></label>}
+        <button disabled={busy || (isDefault && !next)} onClick={() => void save("delete")}>确认删除</button>
+      </> : <>
+        <button className="primary" disabled={busy || !!shared} onClick={ai}>AI 调整{subject}</button>
+        {shared && <p>多个场景共用此节点。可单独修改显示文字，业务流程请在场景中调整。</p>}
+        <form onSubmit={e => { e.preventDefault(); void save("text", new FormData(e.currentTarget)); }}>
+          <p>微调只影响当前场景的显示，保留原有业务依据。</p>
+          <label>{subject}名称<input name="label" required maxLength={200} defaultValue={override?.label ?? original.label}/></label>
+          {"action" in original && <label>节点说明<textarea name="action" required rows={4} maxLength={2000}
+            defaultValue={override?.action ?? original.action}/></label>}
+          <button disabled={busy}>保存文字</button>
+          {override && <button type="button" disabled={busy} onClick={() => void save("restore")}>恢复自动生成内容</button>}
+        </form>
+        {!node && !isDefault && <button disabled={busy} onClick={() => void save("default")}>设为默认场景</button>}
+        {!node && !!others.length && <button className="remove" disabled={busy} onClick={() => setRemove(true)}>删除场景</button>}
+      </>}
+    <button disabled={busy} onClick={close}>取消</button>
+    {error && <p role="alert">{error}</p>}
+  </dialog>;
+}

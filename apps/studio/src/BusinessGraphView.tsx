@@ -1,3 +1,4 @@
+import { GraphMaintenance, type Focus } from "./GraphMaintenance";
 import { graphExcerpts, type GraphPagePosition } from "./businessGraph";
 import { ReferenceDialog } from "./ReferencePreview";
 import type { EvolutionFacts } from "./BusinessGraphEvolution";
@@ -169,7 +170,6 @@ function SourceButton({
           <small>{source.document_label}</small>
           {!compact && source.claim && !hasGraphMarkdown(source.claim) && <small>{source.claim}</small>}
         </span>
-        <span className="graph-preview-label" aria-hidden="true">预览</span>
       </button>
     );
   }
@@ -187,7 +187,6 @@ function SourceButton({
       <span>
         <b>{source.label}</b>
       </span>
-      <span className="graph-preview-label" aria-hidden="true">预览</span>
     </button>
   );
 }
@@ -457,7 +456,7 @@ function NodeDialog({ title, tabs, active, onChange, onClose, children }: {
 }
 
 function Details({
-  node, nodePath, history, scene, gaps, onRelated, relatedPhase,
+  edit, node, nodePath, history, scene, gaps, onRelated, relatedPhase,
   step,
   edge,
   effect,
@@ -469,6 +468,7 @@ function Details({
   onOpen,
   onPreview,
 }: {
+  edit?: () => void;
   nodePath: string;
   gaps: GraphScenario["gaps"];
   onRelated: () => void;
@@ -585,6 +585,7 @@ function Details({
         {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
       </p>
       <div className="graph-node-heading"><h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
+        {hasStepSelection && edit && <button type="button" aria-label="调整节点" title="调整节点" onClick={edit}>···</button>}
         {hasStepSelection && <button type="button" aria-haspopup="dialog" onClick={() => setTab("业务说明")}>
           <Eye size={15} aria-hidden="true" />详情
         </button>}
@@ -915,6 +916,9 @@ export default function BusinessGraphView({
   if (route.graph_revision && route.graph_update) query.set("update_job_id", route.graph_update);
   const graphPath = `${base}?${query}`;
   const diagnostic = graphDiagnostics(route);
+  const [editing, setEditing] = useState<Focus>();
+  const [focus, setFocus] = useState<Focus>();
+  useEffect(() => { setEditing(undefined); setFocus(undefined); }, [graphPath]);
   const canEvolve = diagnostic && canEditGraph && !!route.analysis && !route.release && !route.graph_revision;
   const initialGraphPath = useRef(graphPath);
   const settledPosition = useRef("");
@@ -939,11 +943,13 @@ export default function BusinessGraphView({
     const timer = window.setTimeout(onSummary, 300);
     return () => window.clearTimeout(timer);
   }, [summaryRequest.phase, onSummary]);
+  const maintain = canEditGraph && !quickLook && !!route.analysis && !route.release && !route.graph_revision &&
+    !!summary?.source_release_id;
   const generationEndpoint = `${base}/generation`;
   const generationScope: GraphScope = generationAnalysis
     ? { analysis_set_id: generationAnalysis }
     : scope;
-  const canCheckGeneration = !quickLook && !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length)
+  const canCheckGeneration = !quickLook && !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length || generationGraph === graphPath)
     && !(route.release && summary.source_release_id);
   const generationRequest = useGraphResource<GraphGenerationAvailability>(
     canCheckGeneration ? `${generationEndpoint}?${new URLSearchParams(generationScope)}` : "",
@@ -1189,6 +1195,8 @@ export default function BusinessGraphView({
       </p>
     ) : (
       <Details
+        edit={maintain && selectedStep ? () => setEditing({ scene_key: scene.key,
+          node_key: selectedStep.key, title: selectedStep.label }) : undefined}
         node={node} nodePath={nodePath} gaps={openGaps}
         onRelated={() => setRelatedPath(resource)} relatedPhase={related.phase}
         history={selectedStep && !route.graph_revision && <NodeHistory selectedStep={selectedStep}
@@ -1377,6 +1385,8 @@ export default function BusinessGraphView({
                 {panel === "flow" ? listMode ? "主路径" : "流程画布" : panelNames[panel]}
               </h2>
               <div className="business-graph-canvas-actions">
+                {maintain && scene && <button type="button" onClick={() => setEditing({ scene_key: scene.key, title: scene.label })}
+                  aria-label="调整场景" title="调整场景">场景 ···</button>}
                 {scene && <button type="button" aria-expanded={!hideDetails}
                   aria-label={hideDetails ? "展开节点详情" : "收起节点详情"}
                   title={hideDetails ? "展开节点详情" : "收起节点详情"}
@@ -1458,9 +1468,19 @@ export default function BusinessGraphView({
                 onEvolutionApplied?.();
               }} />
           )}
+          {editing && maintain && appendRelease && <GraphMaintenance endpoint={base} release={appendRelease}
+            focus={editing} close={() => setEditing(undefined)}
+            ai={() => { setFocus(editing); setEditing(undefined); setGenerationGraph(graphPath); }}
+            saved={scenario => {
+              setEditing(undefined);
+              setRetry(n => n + 1);
+              if (scenario !== scenarioKey) onNavigate({ scenario, step: "", edge: "", effect: "", impact: "" }, readingPosition());
+              onEvolutionApplied?.();
+            }} />}
           {generationOpen && summary && (
             <BusinessGraphGeneration
               key={route.graph_job || graphPath}
+              focus={focus}
               initialJob={route.graph_job}
               route={route}
               endpoint={generationEndpoint}
@@ -1471,10 +1491,12 @@ export default function BusinessGraphView({
               appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
               readReleaseNo={summary.release_no}
               onClose={() => {
+                setFocus(undefined);
                 setGenerationGraph("");
                 if (route.graph_job) onNavigate({ graph_job: "" }, readingPosition());
               }}
               onSaved={(saved) => {
+                setFocus(undefined);
                 setGenerationGraph("");
                 setRetry((value) => value + 1);
                 onSaved(summary.source_release_id && route.analysis

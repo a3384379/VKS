@@ -9327,6 +9327,28 @@
       },
       "BusinessGraphInput": {
         "properties": {
+          "lettering": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_-]{0,95}$": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Lettering"
+                },
+                "type": "object"
+              }
+            },
+            "type": "object",
+            "title": "Lettering"
+          },
+          "dismissed": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_-]{0,95}$": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "type": "object",
+            "title": "Dismissed"
+          },
           "schema_version": {
             "type": "integer",
             "const": 1,
@@ -13387,6 +13409,11 @@
             "type": "boolean",
             "title": "Has Existing Graph"
           },
+          "adjusted": {
+            "type": "boolean",
+            "title": "Adjusted",
+            "default": false
+          },
           "added_scenario_keys": {
             "anyOf": [
               {
@@ -13463,6 +13490,30 @@
             ],
             "title": "Operation",
             "default": "replace"
+          },
+          "scene_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Key"
+          },
+          "node_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Key"
           }
         },
         "additionalProperties": false,
@@ -14217,6 +14268,16 @@
       },
       "GraphPatch": {
         "properties": {
+          "maintenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Maintenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "gap_edits": {
             "patternProperties": {
               "^[0-9a-f]{64}$": {
@@ -16842,6 +16903,121 @@
           "row_version"
         ],
         "title": "LegacyDocument"
+      },
+      "Lettering": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Lettering"
+      },
+      "Maintenance": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Operation Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "restore",
+              "default",
+              "delete"
+            ],
+            "title": "Kind"
+          },
+          "scene": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scene"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "successor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Successor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "kind",
+          "scene"
+        ],
+        "title": "Maintenance"
       },
       "MaterialOrigin": {
         "properties": {

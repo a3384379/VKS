@@ -258,7 +258,7 @@ class BusinessGraphProjection:
 
     def scenarios(self):
         return [
-            scene
+            self.graph.shown(scene) if isinstance(self.graph, BusinessGraphInput) else scene
             for scene in self.graph.scenarios
             if self.supported(scene) and self.supported(self.steps[scene.start_step])
         ]
@@ -278,7 +278,7 @@ class BusinessGraphProjection:
         if node is not None:
             if node not in reached:
                 raise missing()
-            step = self.steps[node]
+            step = self.graph.shown(scene, self.steps[node])
             writes = [] if details else [row for row in self.graph.effects
                                          if row.step_key == node and self.supported(row)]
             return GraphNodeResult(
@@ -316,6 +316,7 @@ class BusinessGraphProjection:
                 for gap in self.graph.gaps if gap.target_key in visible_keys and self.supported(gap)]
         if gaps_only:
             return gaps
+        steps = [self.graph.shown(scene, step) for step in steps]
         source_keys = set()
         if part == "related":
             source_keys = {key for row in (*edges, *effects, *impacts) for key in row.evidence_keys}
@@ -329,7 +330,7 @@ class BusinessGraphProjection:
             main_path.append(target)
         return GraphScenarioResult(
             key=scene.key,
-            label=scene.label,
+            label=self.graph.shown(scene).label,
             applicability=scene.applicability,
             start_step=scene.start_step,
             terminal_steps=[key for key in scene.terminal_steps if key in reached],

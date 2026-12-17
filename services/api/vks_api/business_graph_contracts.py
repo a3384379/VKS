@@ -430,7 +430,22 @@ def walk(start, adjacency):
     return reached
 
 
+class Lettering(GraphRecord):
+    label: GraphLabel | None = None
+    action: GraphText | None = None
+
+
 class BusinessGraphInput(GraphRecord):
+    # Display only. No model input, evidence or review keys depend on these fields.
+    lettering: dict[GraphKey, dict[str, Lettering]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    dismissed: dict[GraphKey, GraphDigest] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+    def shown(self, scene, step=None):
+        row = step or scene
+        text = self.lettering.get(scene.key, {}).get(step.key if step else "@")
+        return row.model_copy(update=text.model_dump(exclude_none=True)) if text else row
+
+
     schema_version: Literal[1]
     project_id: UUID
     release_id: UUID
@@ -464,6 +479,11 @@ class BusinessGraphInput(GraphRecord):
             key for keys in ([self.graph_key], modules, scenarios, steps, transitions, data, effects, impacts)
             for key in keys
         )
+        for key, changes in self.lettering.items():
+            if key not in scenarios or not changes.keys() <= {"@", *scenarios[key].step_keys}:
+                raise ValueError("Editing would lose manual text")
+            if "@" in changes and changes["@"].action:
+                raise ValueError("Invalid scene title")
         if self.graph_key == "entry":
             raise ValueError("Graph key collides with the entry route")
         if self.default_scenario_key not in scenarios:
