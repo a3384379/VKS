@@ -44,7 +44,7 @@ STRUCTURED_INSTRUCTIONS = (
     "excerpts 按顺序编号 C1、C2 等。focus 是已按原文验证的本题重点引文，需结合对应整章检查例外。"
     "按问题逐项核对对象、条件和动作。问计算方法时核对步骤，问数值时核对指标、单位与数值，不能用其他统计代替。"
     "supports 中每项用 fact 说明该引文直接支持的事实，保留原文中的数值、单位和限制。优先填 focus 的 evidence_id（如 E1），引用整条时 quote 留空。"
-    "也可用章节编号，或只引用重点引文的一部分，此时 quote 必须是对应原文中唯一连续的 8 至 400 字符。"
+    "章节编号 Cn 不能留空引文。引用章节或部分重点引文时 quote 必须是对应原文中唯一连续的 8 至 400 字符。"
     "不得引用问题、缺失说明、进度或核实状态。可回答时给出覆盖全部必要事实的依据，可来自同一章节不同位置。"
     "冲突时给出至少两处相反原文。引文不能重叠。资料不足或无法判断时 supports 为空。"
 )
@@ -114,6 +114,14 @@ def _model_body(config, materials, *, structured=False):
     ]
     schema_type = StructuredGapJudgments if structured else GapJudgments
     schema = {"name": "business_graph_gap_assessment", "strict": True, "schema": schema_type.model_json_schema()}
+    if structured and len(materials) == 1 and not materials[0].get("focus"):
+        # With no selected evidence, even the initial reply must cite an
+        # explicit passage. Server-side resolve still checks the original.
+        fields = schema["schema"]["$defs"]["Support"]["properties"]
+        fields["quote"].update(minLength=8, maxLength=400)
+        chapters = materials[0]["excerpts"]
+        if chapters:
+            fields["evidence_id"]["enum"] = [f"C{i + 1}" for i in range(len(chapters))]
     if config["protocol"] == "responses":
         return {
             "model": config["model_id"], "input": messages,
@@ -279,10 +287,12 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             if not sent and correction is not None and isinstance(exc, DomainError):
                 # Keep the preflight status (e.g. stale scope or lost access).
                 # The only completed call was the rejected first response.
-                raise ReplyRejected(
+                rejection = ReplyRejected(
                     correction.details["citation_issue"], "上次回复未通过校验，纠正请求未发送。请检查资料版本、权限与预算。",
                     code, status=exc.status,
-                ) from None
+                )
+                rejection.details.update(correction_attempted=False, correction_failure_reason=code)
+                raise rejection from None
             if isinstance(exc, (KeyError, IndexError, TypeError, ValidationError, ValueError, RecursionError)):
                 raise DomainError(code, "模型未返回完整的缺口分析结果，请重试", 422) from None
             raise
@@ -302,14 +312,14 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             messages[0]["content"] += " 上次引用格式不合格。" + first.message
             if first.details["citation_issue"] == "length":
                 messages[0]["content"] += json.dumps(first.details, ensure_ascii=False)
+                schema = body["text"]["format"] if "input" in body else body["response_format"]["json_schema"]
+                fields = schema["schema"]["$defs"]["Support"]["properties"]
                 if items[0].get("focus"):
-                    # Constrain the correction at generation time. Never truncate,
-                    # merge, or reinterpret a malformed quote as a valid reference.
-                    schema = body["text"]["format"] if "input" in body else body["response_format"]["json_schema"]
-                    fields = schema["schema"]["$defs"]["Support"]["properties"]
                     fields["quote"]["enum"] = [""]
                     fields["evidence_id"]["enum"] = [e["id"] for e in items[0]["focus"]]
                     messages[0]["content"] += " 本次仅选重点证据编号，quote 必须留空。不能覆盖所需事实时返回 unknown 并说明缺项。"
+                else:
+                    messages[0]["content"] += " 本题没有重点引文。只能引用章节并逐字填写 quote，找不到原文则返回 unknown 和空 supports。"
             if request_input_tokens(body) > config["max_input_tokens"]:
                 raise
             try:
@@ -319,8 +329,9 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 first.details["correction_not_sent"] = True
                 raise first from None
             except ReplyRejected as second:
-                second.details.update(first_issue=first.details["citation_issue"], correction_attempted=True,
-                                      correction_failure_reason=second.details["citation_issue"])
+                second.details["first_issue"] = first.details["citation_issue"]
+                second.details.setdefault("correction_attempted", True)
+                second.details.setdefault("correction_failure_reason", second.details["citation_issue"])
                 raise
         decisions.update(result)
     return decisions

@@ -271,7 +271,7 @@ class ReviewEvent(GraphRecord):
 class GraphReviewReceipt(GraphRecord):
     first_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     operation_id: UUID | None
-    outcome: Literal["written", "rejected", "not_sent", "unconfirmed"]
+    outcome: Literal["written", "rejected", "not_sent", "unconfirmed", "failed"]
     model_calls: int = Field(ge=0)
     focused_references: int | None = Field(default=None, exclude_if=lambda v: v is None)
     chapter_count: int | None = Field(default=None, exclude_if=lambda v: v is None)
