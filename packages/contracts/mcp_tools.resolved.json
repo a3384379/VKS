@@ -17250,6 +17250,60 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "lettering": {
+                        "patternProperties": {
+                          "^[a-z][a-z0-9_-]{0,95}$": {
+                            "additionalProperties": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Label"
+                                },
+                                "action": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Action"
+                                }
+                              },
+                              "title": "Lettering",
+                              "type": "object"
+                            },
+                            "type": "object"
+                          }
+                        },
+                        "title": "Lettering",
+                        "type": "object"
+                      },
+                      "dismissed": {
+                        "patternProperties": {
+                          "^[a-z][a-z0-9_-]{0,95}$": {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          }
+                        },
+                        "title": "Dismissed",
+                        "type": "object"
+                      },
                       "schema_version": {
                         "const": 1,
                         "title": "Schema Version",
@@ -21132,6 +21186,60 @@
               {
                 "additionalProperties": false,
                 "properties": {
+                  "lettering": {
+                    "patternProperties": {
+                      "^[a-z][a-z0-9_-]{0,95}$": {
+                        "additionalProperties": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "label": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Label"
+                            },
+                            "action": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Action"
+                            }
+                          },
+                          "title": "Lettering",
+                          "type": "object"
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "title": "Lettering",
+                    "type": "object"
+                  },
+                  "dismissed": {
+                    "patternProperties": {
+                      "^[a-z][a-z0-9_-]{0,95}$": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      }
+                    },
+                    "title": "Dismissed",
+                    "type": "object"
+                  },
                   "schema_version": {
                     "const": 1,
                     "title": "Schema Version",
@@ -21963,6 +22071,100 @@
               {
                 "additionalProperties": false,
                 "properties": {
+                  "maintenance": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "operation_id": {
+                            "format": "uuid",
+                            "title": "Operation Id",
+                            "type": "string"
+                          },
+                          "kind": {
+                            "enum": [
+                              "text",
+                              "restore",
+                              "default",
+                              "delete"
+                            ],
+                            "title": "Kind",
+                            "type": "string"
+                          },
+                          "scene": {
+                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                            "title": "Scene",
+                            "type": "string"
+                          },
+                          "step": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Step"
+                          },
+                          "label": {
+                            "anyOf": [
+                              {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Label"
+                          },
+                          "action": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Action"
+                          },
+                          "successor": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Successor"
+                          }
+                        },
+                        "required": [
+                          "operation_id",
+                          "kind",
+                          "scene"
+                        ],
+                        "title": "Maintenance",
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
                   "gap_edits": {
                     "maxProperties": 120,
                     "patternProperties": {
@@ -22339,6 +22541,60 @@
                       {
                         "additionalProperties": false,
                         "properties": {
+                          "lettering": {
+                            "patternProperties": {
+                              "^[a-z][a-z0-9_-]{0,95}$": {
+                                "additionalProperties": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "label": {
+                                      "anyOf": [
+                                        {
+                                          "maxLength": 200,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "Label"
+                                    },
+                                    "action": {
+                                      "anyOf": [
+                                        {
+                                          "maxLength": 2000,
+                                          "minLength": 1,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "Action"
+                                    }
+                                  },
+                                  "title": "Lettering",
+                                  "type": "object"
+                                },
+                                "type": "object"
+                              }
+                            },
+                            "title": "Lettering",
+                            "type": "object"
+                          },
+                          "dismissed": {
+                            "patternProperties": {
+                              "^[a-z][a-z0-9_-]{0,95}$": {
+                                "pattern": "^[0-9a-f]{64}$",
+                                "type": "string"
+                              }
+                            },
+                            "title": "Dismissed",
+                            "type": "object"
+                          },
                           "schema_version": {
                             "const": 1,
                             "title": "Schema Version",

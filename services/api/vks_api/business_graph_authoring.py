@@ -23,6 +23,7 @@ from .business_graph_generation import (
     GraphGenerator,
     StoredGraphProposal,
 )
+from .graph_maintenance import Maintenance, require
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError, canonical, sha
 
@@ -71,6 +72,7 @@ class GapEdit(GraphRecord):
 
 
 class GraphPatch(GraphRecord):
+    maintenance: Maintenance | None = Field(default=None, exclude_if=lambda value: value is None)
     gap_edits: dict[GraphDigest, GapEdit] = Field(default_factory=dict, max_length=120, exclude_if=lambda v: not v)
     # Keyed rows are shallow merged: nested arrays are always replaced as a whole.
     upsert: dict[Collection, dict[GraphKey, dict]] = Field(default_factory=dict)
@@ -83,6 +85,9 @@ class GraphPatch(GraphRecord):
     def apply(self, base, *, identities=None):
         if base is None:
             raise DomainError("VKS_INVALID_INPUT", "首次创建请提供完整 graph", 422)
+        if self.maintenance:
+            require(self.model_fields_set == {"maintenance"}, "微调不能与其他操作合并")
+            return self.maintenance.apply(base)
         data = base.model_dump(mode="json")
         fields = self.model_dump(mode="json", exclude={"upsert", "remove", "gap_edits"}, exclude_none=True)
         if self.gap_edits:
@@ -378,7 +383,10 @@ class GraphAuthoring:
     def _write(self, s, actor, pid, key, target, current, form, graph, identities=None):
         self._validate_identity(pid, key, current, graph)
         active, proposal = self.generator._workspace_proposal(s, pid, target.release.id, key)
-        if current.graph and not identities:
+        manual = form.patch and form.patch.maintenance
+        if manual:
+            require(active and proposal, "请在当前工作区维护图谱")
+        if current.graph and not identities and not manual:
             separate_progress(current.graph, graph)
         if current.graph == graph and not current.pending_evidence and (not active or proposal):
             return self._checked(s, actor, pid, key, current)
@@ -406,7 +414,7 @@ class GraphAuthoring:
                        for old, new in zip(current.graph.gaps, graph.gaps, strict=True)}
             if len(mapping) != len(graph.gaps):
                 raise DomainError("VKS_INVALID_INPUT", "编辑后存在完全重复的问题", 422)
-        self.generator._publish(pid, target, [proposal], session=s, actor=actor, gap_identities=mapping)
+        self.generator._publish(pid, target, [proposal], session=s, actor=actor, gap_identities=mapping, manual=bool(manual))
         return self._checked(s, actor, pid, key, result)
 
 

@@ -48,6 +48,7 @@ from .chatgpt_plan import current_selection, studio_plan
 from .graph_proofs import combine, contradictory, proof_keys, proof_map, visible_proof
 from .models import Analysis, Job, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
+from .graph_maintenance import adjust, check_inbound, focus, protect, require
 from .service import Actor, DomainError, canonical, sha
 from .token_budget import request_input_tokens
 
@@ -117,6 +118,14 @@ class GraphGenerationScope(GraphRecord):
 class GraphGenerationRequest(GraphGenerationScope):
     instruction: str = Field(default="", max_length=2000)
     operation: Literal["replace", "append"] = "replace"
+    scene_key: GraphKey | None = Field(default=None, exclude_if=lambda v: v is None)
+    node_key: GraphKey | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if (self.node_key and not self.scene_key) or (self.scene_key and self.operation != "append"):
+            raise ValueError("局部调整必须指定场景并保留其他场景")
+        return self
 
 
 class GraphGenerationConfirm(GraphGenerationScope):
@@ -153,6 +162,7 @@ class GraphGenerationPreview(GraphRecord):
     step_count: int
     gaps: list[GraphGap]
     has_existing_graph: bool
+    adjusted: bool = Field(default=False, exclude_if=lambda v: not v)
     added_scenario_keys: list[GraphKey] | None = None
     stale: bool = False
 
@@ -208,6 +218,7 @@ class StoredGraphProposal(GraphRecord):
     input_fingerprint: GraphDigest
     existing_version: GraphDigest
     origin: Literal["generated", "authored"] = "generated"
+    adjusted: bool = Field(default=False, exclude_if=lambda v: not v)
     added_scenario_keys: list[GraphKey] | None = None
 
 
@@ -299,16 +310,26 @@ def parse_progress_archive(raw):
     return GRAPH_ARCHIVE.validate_json(raw)
 
 
+# Large knowledge tables dominate repeated node reads. Keep only a bounded
+# number of validated immutable inputs. Every read still checks storage,
+# exact revision identity, permissions and selected evidence.
+@lru_cache(maxsize=8)
+def _parse_large_archive(raw):
+    return GRAPH_ARCHIVE.validate_json(raw)
+
+
 def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
     from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 
     raw = objects.read(payload_hash, session=session, row=catalog_row, limit=MAX_GRAPH_ARCHIVE_BYTES)
     try:
-        record = (
-            parse_progress_archive(raw)
-            if session.info.get("vks_graph_read_facts") and len(raw) <= 128 * 1024
-            else GRAPH_ARCHIVE.validate_json(raw)
-        )
+        parse = GRAPH_ARCHIVE.validate_json
+        if session.info.get("vks_graph_read_facts"):
+            if len(raw) <= 128 * 1024:
+                parse = parse_progress_archive
+            elif len(raw) <= 2 * 1024 * 1024:
+                parse = _parse_large_archive
+        record = parse(raw)
     except ValidationError as exc:
         raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象内容无效", 409) from exc
     expected = (release.project_id, release.id, getattr(release, "root_hash", None) or release.manifest_sha256, graph_key)
@@ -945,7 +966,7 @@ class GraphGenerator:
                 reason=None if configured else "请在 AI 设置中启用文档关联使用的模型与资料范围",
             )
 
-    def _append_base(self, s, actor, pid, key, target):
+    def _append_base(self, s, actor, pid, key, target, *, scoped=False):
         from .business_graph_authoring import GraphAuthoring
 
         if not target.has_existing_graph:
@@ -957,9 +978,10 @@ class GraphGenerator:
         if loaded is None:
             raise DomainError("VKS_FORBIDDEN", "当前图谱无法完整读取", 403)
         base = loaded[4].graph
-        if len(base.scenarios) >= MAX_GRAPH_SCENARIOS:
+        if not scoped and len(base.scenarios) >= MAX_GRAPH_SCENARIOS:
             raise DomainError("VKS_LIMIT_EXCEEDED", "此图谱的业务场景数量已达上限", 413)
-        GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True)
+        GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True,
+                                                     selection=selection if selected else None)
         active = selected or load_generated_graph(
             self.graphs.directory, pid, target.release, key, session=s, objects=self.service.objects,
         )
@@ -973,7 +995,9 @@ class GraphGenerator:
         if append:
             if not form.instruction.strip():
                 raise DomainError("VKS_INVALID_INPUT", "请填写要新增的业务场景或流程", 422)
-            self._append_base(s, actor, pid, key, target)
+            base, _ = self._append_base(s, actor, pid, key, target, scoped=bool(form.scene_key))
+            if form.scene_key:
+                focus(base, form)
         return target
 
     def generate(self, actor, pid, key, form, *, execution=None):
@@ -1001,6 +1025,28 @@ class GraphGenerator:
             )
             by_id = {row["revision_id"]: row for row in chapters}
             preferred = list(supplements)[:source_limit // 2]
+            if form.scene_key:
+                base, _ = self._append_base(s, actor, pid, key, target, scoped=True)
+                scene = focus(base, form)
+                keys = [form.node_key] if form.node_key else scene.step_keys
+                refs = {k for step in base.steps if step.key in keys for k in step.evidence_keys}
+                # Only send ids and excerpts from the policy-filtered corpus.
+                selected = list(dict.fromkeys(str(e.section_revision_id) for e in base.evidence
+                                              if e.key in refs and str(e.section_revision_id) in by_id))
+                require(selected, "当前场景没有允许模型读取的直接依据")
+                preferred = selected[:source_limit]
+                allowed = {e.key: str(e.section_revision_id) for e in base.evidence if e.key in refs}
+                associations = {step.key: sorted({preferred.index(allowed[k]) + 1 for k in step.evidence_keys
+                                                  if allowed.get(k) in preferred})
+                                for step in base.steps if step.key in keys}
+                direction = (f"只生成一个场景，场景 key 必须为 {scene.key}。"
+                             f"原有步骤编号 {keys}，含义未变时保留原编号。"
+                             f"步骤与优先章节位置（从1开始）{associations}，以实际提供的片段为准。"
+                             "对照以下原文章节。")
+                if form.node_key:
+                    direction += ("只输出一个菜单入口步骤，不生成连线、数据对象、读写、缺口。"
+                                  "将新增规则放在该步骤 knowledge 中，evidence_key 必须属于该步骤。")
+                direction += form.instruction
             pinned = ({**by_id[rid], "content": by_id[rid]["content"][:excerpt_limit]} for rid in preferred)
             ordinary = (row for row in contextual if row["revision_id"] not in preferred)
             # Both sources compete for a finite token budget. Keep relevant
@@ -1022,8 +1068,8 @@ class GraphGenerator:
                 if supplement := supplements.get(row["revision_id"]):
                     source["supplement"] = supplement
                 trial = model_body(
-                    config, target.menu.label, form.instruction, [*sources, source], draft_schema,
-                    append=form.operation == "append",
+                    config, target.menu.label, direction, [*sources, source], draft_schema,
+                    append=form.operation == "append" and not form.scene_key,
                 )
                 tokens = request_input_tokens(trial)
                 if tokens > config["max_input_tokens"]:
@@ -1088,13 +1134,29 @@ class GraphGenerator:
                 preview_id = execution.preview_id if execution else uuid4()
                 added_keys = None
                 if form.operation == "append":
-                    base, existing_inputs = self._append_base(s, actor, pid, key, fresh)
-                    graph, added_keys = append_scenarios(base, graph, preview_id)
+                    base, existing_inputs = self._append_base(s, actor, pid, key, fresh, scoped=bool(form.scene_key))
+                    if form.scene_key:
+                        graph, added_keys = adjust(base, graph, form, preview_id)
+                    else:
+                        graph, added_keys = append_scenarios(base, graph, preview_id)
+                    protect(base, graph)
                     inputs = append_inputs(existing_inputs, inputs)
+                elif fresh.has_existing_graph:
+                    active, _ = self._workspace_proposal(s, pid, fresh.release.id, key)
+                    if active:
+                        from .versioning.graphs import graph_revision
+
+                        tree, root = active
+                        ref = tree.find(pid, root, "graphs", key)
+                        if ref:
+                            prior = graph_revision(self.service, s, pid, tree.record(ref)).graph
+                            require(not prior.lettering, "整图重建可能丢失手动文字，请先恢复自动内容或改用局部调整")
+                            graph.dismissed = prior.dismissed.copy()
+                            protect(prior, graph)
                 proposal = StoredGraphProposal(
                     preview_id=preview_id, created_by=actor.id, analysis_set_id=form.analysis_set_id, graph=graph,
                     input_fingerprint=fingerprint, inputs=inputs, existing_version=target.existing_version,
-                    added_scenario_keys=added_keys,
+                    added_scenario_keys=added_keys, adjusted=bool(form.scene_key),
                 )
                 result = self._project(s, actor, pid, fresh, proposal)
                 if execution:
@@ -1143,7 +1205,7 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None, gap_identities=None, relocated_inputs=frozenset()):
+    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None, gap_identities=None, relocated_inputs=frozenset(), manual=False):
         from .business_graphs import load_graph_file
         from .graph_gap_rules import validate_branches
         from .integration_sync import record
@@ -1206,6 +1268,12 @@ class GraphGenerator:
                         from .versioning.graphs import graph_revision
 
                         original = graph_revision(self.service, session, pid, record_before)
+                        if proposal.adjusted:
+                            self._guard_adjustment(session, original.graph, proposal, record_before)
+                        if not manual:
+                            protect(original.graph, proposal.graph)
+                        removed = {r.key for r in original.graph.scenarios} - {r.key for r in proposal.graph.scenarios}
+                        check_inbound(self.service, session, pid, tree, root, key, removed)
                         validate_branches(proposal.graph, original.graph)
                         retained = retained_gap_proofs(
                             original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps,
@@ -1239,6 +1307,10 @@ class GraphGenerator:
                                     retained.pop(gap_key, None)
                             if keep:
                                 selection["gap_judgments"] = keep
+                        if proposal.adjusted:
+                            kept = selection.get("gap_judgments", {})
+                            require(all(k in kept for k, v in judgments.items() if v["answerability"] == "answerable"),
+                                    "核实依据已变化，不能采用本次定向调整")
                         reviews = gap_reviews(original.graph, proposal.graph, record_before, retained | (resolved_gaps or {}))
                         for gap_key, decision in selection.get("gap_judgments", {}).items():
                             if decision["answerability"] == "answerable":
@@ -1317,10 +1389,40 @@ class GraphGenerator:
         self._save_file(index_path, next_index)
         return None
 
+    @staticmethod
+    def _guard_adjustment(session, before, proposal, record):
+        from .business_graphs import graph_gap_key
+
+        after = proposal.graph
+        protect(before, after)
+        keys = proposal.added_scenario_keys
+        require(keys and len(keys) == 1, "调整范围不明确，请重新生成")
+        scene = next((sc for sc in after.scenarios if sc.key == keys[0]), None)
+        require(scene and any(sc.key == scene.key for sc in before.scenarios), "调整场景不存在")
+        siblings = [sc for sc in before.scenarios if sc.key != scene.key]
+        shared = {k for sc in siblings for k in (sc.key, *sc.step_keys, *sc.transition_keys)}
+        local = {scene.key, *scene.step_keys, *scene.transition_keys} - shared - {before.graph_key}
+        require(after.gaps[:len(before.gaps)] == before.gaps and
+                all(g.target_key in local for g in after.gaps[len(before.gaps):]),
+                "调整会影响其他场景的缺口，请重新生成")
+        old, new = review_contexts(before), review_contexts(after)
+        require(all(old.get(k) == new.get(k) for k in
+                    (graph_gap_key(before.graph_key, g) for g in before.gaps if g.target_key not in local)),
+                "调整会改变其他场景的核实范围，请缩小调整范围")
+        proofs = proof_map(record)
+        retained = retained_gap_proofs(before, after, proofs, session=session)
+        lost = set(proofs) - retained.keys()
+        for key, decision in record.get("gap_judgments", {}).items():
+            if decision["answerability"] == "answerable" and (key not in old or old[key] != new.get(key)):
+                lost.add(key)
+        require(not lost, f"调整将影响 {len(lost)} 条已核实结论，已拦截。仅修改显示请使用微调")
+
     def _project(self, s, actor, pid, target, proposal):
         from .business_graphs import BusinessGraphProjection
 
-        graph = proposal.graph
+        # A proposal must expose the actual new facts even when the reader uses
+        # a shorter user-authored summary. The saved graph retains its overlays.
+        graph = proposal.graph.model_copy(update={"lettering": {}}) if proposal.adjusted else proposal.graph
         evidence = self.graphs._evidence(s, actor, pid, target.choices, graph.evidence)
         if len(evidence) != len(graph.evidence) or (
             proposal.added_scenario_keys
@@ -1329,8 +1431,14 @@ class GraphGenerator:
             raise DomainError("VKS_INVALID_EVIDENCE", "原文章节发生变化，请重新生成预览", 422)
         projection = BusinessGraphProjection(graph, evidence)
         if proposal.added_scenario_keys:
+            selection, selected = self._workspace_proposal(s, pid, target.release.id, graph.graph_key)
+            if proposal.adjusted and selected:
+                tree, root = selection
+                record = tree.record(tree.find(pid, root, "graphs", graph.graph_key))
+                self._guard_adjustment(s, selected.graph, proposal, record)
             resolve, resolve_impact = self.graphs.reference_resolvers(
                 s, actor, pid, target.analysis, target.release, target.choices,
+                selection=selection if selected else None,
             )
         else:
             allowed_refs = {(row.package_key, row.page_ref) for row in target.prototype_refs}
@@ -1340,11 +1448,11 @@ class GraphGenerator:
         return GraphGenerationPreview(
             preview_id=proposal.preview_id, release_id=target.release.id, release_no=target.release.release_no,
             title=graph.title, step_count=len(graph.steps), has_existing_graph=target.has_existing_graph,
-            added_scenario_keys=proposal.added_scenario_keys,
+            added_scenario_keys=proposal.added_scenario_keys, adjusted=proposal.adjusted,
             scenarios=[
                 GraphPreviewScenario(
                     key=scene.key, label=scene.label,
-                    main_path=[projection.steps[key].label for key in scene.main_path],
+                    main_path=[graph.shown(scene, projection.steps[key]).label for key in scene.main_path],
                 )
                 for scene in details
             ],

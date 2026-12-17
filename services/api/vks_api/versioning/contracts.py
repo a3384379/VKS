@@ -65,6 +65,16 @@ class StudioVersionInfo(VersionInfo):
     actor_name: str | None = None
 
 
+class StudioHistoryPage(VersionHistory):
+    items: list[StudioVersionInfo]
+
+
+class HistoryStatistics(BaseModel):
+    total: int
+    domain_counts: dict[VersionDomain, int]
+    workspace_counts: dict[VersionDomain, int]
+
+
 class StudioVersionHistory(VersionHistory):
     items: list[StudioVersionInfo]
     total: int

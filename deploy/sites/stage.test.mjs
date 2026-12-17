@@ -21,7 +21,7 @@ test("migrates the legacy staged build and keeps one previous generation", async
     const client = join(site, "client");
     await Promise.all([scripts, join(built, ".vite"), join(built, "assets"), join(site, ".openai"), join(client, "assets")]
       .map((path) => mkdir(path, { recursive: true })));
-    for (const item of ["stage.mjs", "build.mjs", "worker.mjs"]) {
+    for (const item of ["stage.mjs", "build.mjs", "worker.mjs", "studio-cache.js"]) {
       await cp(join(root, "deploy/sites", item), join(scripts, item));
     }
     for (const item of ["node_modules", "packages", "services"]) {
@@ -55,6 +55,9 @@ test("migrates the legacy staged build and keeps one previous generation", async
     const modern = await stage();
     assert.deepEqual(JSON.parse(await readFile(join(site, ".openai/hosting.json"), "utf8")).capabilities, ["mcp"]);
     assert.ok(modern.current.includes("/assets/" + worker));
+    const cacheScript = await readFile(join(site, "dist/client/studio-cache.js"), "utf8");
+    assert.ok(cacheScript.includes("/assets/" + first));
+    for (const path of [legacyChunk, worker, legacyEngine, "index.html"]) assert.ok(!cacheScript.includes(path));
     assert.deepEqual(modern.previous, ["/assets/" + legacyEngine, "/assets/" + legacyChunk]);
     for (const file of [legacyChunk, legacyEngine, first]) {
       assert.ok((await stat(join(site, "dist/client/assets", file))).isFile());

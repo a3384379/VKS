@@ -13,15 +13,15 @@
   box-sizing: border-box;
   margin: auto;
   padding: 0;
-  border: 1px solid #cedacf;
+  border: 1px solid var(--vks-line);
   border-radius: 10px;
   background: #fff;
-  color: #28463c;
+  color: var(--vks-ink);
   font-family: inherit;
   overflow: hidden;
 }
 .md-image-dialog::backdrop {
-  background: #13271dcc;
+  background: #192139cc;
 }
 .md-image-toolbar {
   display: flex;
@@ -30,7 +30,7 @@
   flex: 0 0 auto;
   flex-wrap: wrap;
   padding: 10px 14px;
-  border-bottom: 1px solid #e0e8e2;
+  border-bottom: 1px solid var(--vks-line);
 }
 .md-image-title {
   flex: 1;
@@ -43,7 +43,7 @@
 .md-image-toolbar button {
   min-width: 36px;
   min-height: 36px;
-  border: 1px solid #d8e3e1;
+  border: 1px solid var(--vks-line);
   border-radius: 6px;
   background: white;
   color: inherit;
@@ -54,9 +54,9 @@
   white-space: nowrap;
 }
 .md-image-toolbar button[aria-pressed="true"] {
-  background: #e3f3ef;
-  color: #096f65;
-  border-color: #8bc9bc;
+  background: var(--vks-active);
+  color: var(--vks-strong);
+  border-color: var(--vks-focus);
 }
 .md-image-canvas {
   position: relative;
@@ -64,7 +64,7 @@
   min-height: 0;
   margin: 12px 12px 0;
   overflow: hidden;
-  background: #f3f6f4;
+  background: var(--vks-page);
   touch-action: none;
   cursor: grab;
   user-select: none;
@@ -91,7 +91,7 @@
   flex: 0 0 auto;
   font-size: 11px;
   line-height: 1.5;
-  color: #718479;
+  color: var(--vks-muted);
   margin: 8px 12px;
 }
 @media (max-width: 600px) {

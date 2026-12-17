@@ -95,11 +95,11 @@
   text-align: right;
 }
 
-.business-graph-more {
+.business-graph-menu {
   position: relative;
 }
 
-.business-graph-more summary {
+.business-graph-menu summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -112,16 +112,16 @@
   cursor: pointer;
 }
 
-.business-graph-more summary::-webkit-details-marker {
+.business-graph-menu summary::-webkit-details-marker {
   display: none;
 }
 
-.business-graph-more[open] summary,
-.business-graph-more summary:hover {
+.business-graph-menu[open] summary,
+.business-graph-menu summary:hover {
   background: var(--graph-selected);
 }
 
-.business-graph-more > div {
+.business-graph-menu > div {
   position: absolute;
   z-index: 20;
   inset: calc(100% + 6px) 0 auto auto;
@@ -135,14 +135,14 @@
   box-shadow: 0 8px 22px rgb(31 55 44 / 12%);
 }
 
-.business-graph-more > div button {
+.business-graph-menu > div button {
   justify-content: start;
   width: 100%;
   border: 0;
   background: transparent;
 }
 
-.business-graph-more > div button:hover:not(:disabled) {
+.business-graph-menu > div button:hover:not(:disabled) {
   background: var(--graph-selected);
 }
 
@@ -393,11 +393,19 @@
   margin-bottom: 7px;
 }
 
+.business-graph-canvas-actions .graph-view-options summary,
 .business-graph-canvas-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 5px 8px;
   min-height: 32px;
   font-size: 12px;
 }
+
+.graph-view-options[open] summary svg { transform: rotate(180deg); }
+.graph-view-options > div button { padding-inline: 10px; }
+.graph-view-options > div button:focus-visible { background: var(--graph-selected); }
 
 .business-graph-gap-trigger {
   position: relative;
@@ -535,7 +543,7 @@
   padding: 7px 10px;
 }
 
-.business-graph-branches summary {
+.business-graph-branches > button {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -546,16 +554,8 @@
   cursor: pointer;
 }
 
-.business-graph-branches summary::after {
-  content: "";
-  display: block;
-  flex: none;
-  height: 7px;
-  width: 7px;
-  margin-left: auto;
-  border: solid var(--graph-accent);
-  border-width: 0 1px 1px 0;
-  transform: rotate(45deg);
+.business-graph-branches > button[data-selected=true] {
+  background: var(--graph-selected);
 }
 
 .business-graph-branch-summary {
@@ -577,9 +577,6 @@
   overflow-wrap: anywhere;
 }
 
-.business-graph-branches[open] summary::after {
-  transform: rotate(225deg);
-}
 .business-graph-branches ul,
 .business-graph-impact {
   list-style: none;
@@ -781,6 +778,10 @@
   margin-top: 6px;
 }
 
+.business-graph-source[aria-haspopup="dialog"] {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
 .business-graph-source > span {
   min-width: 0;
 }
@@ -945,3 +946,118 @@
 .business-graph-layout[data-hide-details="true"],
 .business-graph-workspace:not(:has(> .business-graph-switcher)) { grid-template-columns: minmax(0, 1fr); }
 .business-graph-layout[data-hide-details="true"] > .business-graph-details-slot { display: none; }
+
+.graph-node-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.graph-node-heading { flex-wrap: wrap; justify-content: flex-start; }
+.graph-node-heading h3 { min-width: 0; flex: 1 0 100%; }
+.graph-node-heading button,
+.business-graph-details .graph-section-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: start;
+  padding: 6px 10px;
+  color: var(--vks-strong);
+  border-color: var(--vks-line);
+  background: var(--vks-hover);
+  font-size: 13px;
+}
+.reference-dialog.graph-node-dialog {
+  width: min(840px, 94vw);
+  height: min(680px, 82dvh);
+  max-height: 96dvh;
+  max-width: 98vw;
+  min-width: min(420px, 94vw);
+  min-height: min(340px, 82dvh);
+  resize: both;
+  overflow: hidden;
+}
+.graph-node-dialog.expanded {
+  width: 98vw !important;
+  height: 96dvh !important;
+  resize: none;
+}
+.graph-node-dialog .reference-dialog-interior {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100%;
+  padding: 0;
+}
+.graph-node-dialog .reference-heading {
+  padding: 16px 20px 10px;
+  margin: 0;
+  max-height: 18dvh;
+  overflow: auto;
+}
+.graph-node-dialog nav {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px 10px;
+  border-bottom: 1px solid var(--vks-line);
+  overflow-x: auto;
+}
+.graph-node-dialog nav button {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--vks-muted);
+  padding: 8px 10px;
+}
+.graph-node-dialog nav button:last-child { margin-left: auto; }
+.graph-node-dialog nav button:is(:hover, [aria-pressed=true]) {
+  background: var(--vks-active);
+  color: var(--vks-strong);
+}
+.graph-node-body {
+  padding: 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.8;
+  color: var(--vks-text);
+}
+.graph-node-body :is(section, dl > div) + :is(section, div) {
+  border-top: 1px solid var(--vks-rule);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.graph-node-body dl { margin-top: 18px; }
+.graph-node-body dt { color: var(--vks-strong); font-size: 14px; font-weight: 600; }
+.graph-node-body dd { margin: 6px 0 0; }
+@media (max-width: 640px) {
+  .reference-dialog.graph-node-dialog {
+    width: 100vw !important;
+    height: 100dvh !important;
+    max-height: 100dvh;
+    max-width: 100vw;
+    border-radius: 0;
+    resize: none;
+  }
+  .graph-node-dialog nav button:last-child { display: none; }
+  .graph-node-dialog nav { padding-inline: 8px; }
+  .graph-node-body { padding: 14px; }
+}
+
+.graph-maintenance {
+  width: min(480px, 92vw);
+  max-height: 86dvh;
+  padding: 24px;
+  border: 1px solid var(--vks-line);
+  border-radius: 16px;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.graph-maintenance::backdrop { background: rgb(22 30 65 / 32%); }
+.graph-maintenance h2 { margin: 0 0 16px; font-size: 18px; }
+.graph-maintenance form { border-block: 1px solid var(--vks-line); margin: 12px 0; padding-bottom: 10px; }
+.graph-maintenance label { display: grid; gap: 6px; margin: 12px 0; }
+.graph-maintenance :is(input, textarea, select) { width: 100%; min-width: 0; padding: 9px; font: inherit; }
+.graph-maintenance button { margin: 4px 6px 4px 0; }
+.graph-maintenance .remove { color: #ab3039; }

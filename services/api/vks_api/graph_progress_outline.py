@@ -55,7 +55,7 @@ def _encode_graph(graph):
         "menu": graph.menu.model_dump(mode="json"),
         "evidence_keys": graph.evidence_keys,
         "evidence": _refs(graph.evidence),
-        **{kind: [[getattr(row, field) for field in fields] for row in getattr(graph, kind)]
+        **{kind: [[getattr(row, field) for field in fields] for row in ([graph.shown(s) for s in graph.scenarios] if kind == "scenarios" else getattr(graph, kind))]
            for kind, fields in FIELDS.items()},
     }
 

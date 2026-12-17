@@ -185,7 +185,7 @@ export class PrototypeMaterial {
   private split = false;
   private entry = false;
   constructor(
-    private url: string, private digest: string, private accountId?: string, private splitSupported = false,
+    private url: string, private digest: string, private accountId?: string, private splitSupported = false, private shellFirst = false,
   ) {}
   get isSplit() { return this.split; }
   get isEntry() { return this.entry; }
@@ -209,7 +209,9 @@ export class PrototypeMaterial {
       return loadShell();
     });
     return (this.pending ??= (this.splitSupported
-      ? initialRoute ? loadEntry(initialRoute) : loadShell()
+      // Preview targets can belong to older packages without entry packets.
+      // The shell endpoint serves either a split shell or the verified original.
+      ? initialRoute && !this.shellFirst ? loadEntry(initialRoute) : loadShell()
       : verifiedMaterial(this.url, this.digest, this.controller.signal, !!this.accountId,
         this.accountId, priority, true, update))
       .catch((error) => {

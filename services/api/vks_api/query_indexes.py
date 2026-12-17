@@ -3,6 +3,7 @@
 from sqlalchemy import inspect
 
 INDEXES = {
+    "v5_commit_change": ("ix_v5_change_project_commit", ["project_id", "commit_id", "collection", "stable_id"]),
     "integration_sync": ("ix_integration_sync_closing", ["state", "close_requested_at", "id"]),
     "integration_request": (
         "ix_integration_request_sync_time", ["project_id", "sync_id", "parent_id", "created_at", "id"],

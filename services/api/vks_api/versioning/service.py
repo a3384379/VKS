@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from itertools import batched
 from urllib.parse import urlencode
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
@@ -311,7 +312,8 @@ class VersionService:
                 },
             )
 
-    def history(self, actor, pid, *, after=None, limit=50, domain=None, kind="all", query=None, statistics=False):
+    def history(self, actor, pid, *, after=None, limit=50, domain=None, kind="all", query=None,
+                statistics=False, summaries=False, statistics_only=False):
         with self.reading.db() as s:
             self._authorize(s, actor, pid)
             commits_feed = select(
@@ -334,6 +336,22 @@ class VersionService:
             ).subquery()
             statement = select(feed)
             category = change_domain_expression()
+
+            def totals():
+                groups = with_change_entity(
+                    select(category, func.count(func.distinct(feed.c.identity)))
+                    .select_from(feed)
+                    .join(CommitChange, and_(CommitChange.commit_id == feed.c.anchor, CommitChange.project_id == pid))
+                    .group_by(category)
+                )
+                return {
+                    "total": s.scalar(select(func.count()).select_from(feed)),
+                    "domain_counts": {**empty_counts(), **dict(s.execute(groups).all())},
+                    "workspace_counts": working_inventory(self.service, s, pid),
+                }
+
+            if statistics_only:
+                return totals()
             if domain:
                 statement = statement.where(with_change_entity(
                     select(CommitChange.commit_id)
@@ -342,7 +360,6 @@ class VersionService:
                         CommitChange.commit_id == feed.c.anchor, CommitChange.project_id == pid, category == domain,
                     )
                 ).correlate(feed).exists())
-            filtered = statement
             if marker := _cursor(after):
                 stamp, identity = marker
                 statement = statement.where(
@@ -371,7 +388,7 @@ class VersionService:
                 {
                     release.id: {
                         **_release_dto(release), "item_kind": "release",
-                        **({"actor_id": release.published_by} if statistics else {}),
+                        **({"actor_id": release.published_by} if statistics or summaries else {}),
                     }
                     for release in s.scalars(select(Release).options(load_only(
                         Release.id, Release.release_no, Release.change_note, Release.created_at,
@@ -385,16 +402,10 @@ class VersionService:
                 "next_cursor": f"{selected[-1].stamp}|{selected[-1].identity}" if len(rows) > limit else None,
                 "has_more": len(rows) > limit,
             }
-            if not statistics:
+            if not (statistics or summaries):
                 return result
             from ..identity import UserIdentity
 
-            groups = with_change_entity(
-                select(category, func.count(func.distinct(feed.c.identity)))
-                .select_from(feed)
-                .join(CommitChange, and_(CommitChange.commit_id == feed.c.anchor, CommitChange.project_id == pid))
-                .group_by(category)
-            )
             anchors = {row.anchor for row in selected if row.anchor}
             by_record = {anchor: empty_counts() for anchor in anchors}
             if anchors:
@@ -415,11 +426,10 @@ class VersionService:
                     item["domain_counts"] = by_record[row.anchor]
                 if author := author_names.get(item.get("actor_id")):
                     item["actor_name"] = author
-            result.update(
-                total=s.scalar(select(func.count()).select_from(filtered.subquery())),
-                domain_counts={**empty_counts(), **dict(s.execute(groups).all())},
-                workspace_counts=working_inventory(self.service, s, pid),
-            )
+            if statistics:
+                result.update(totals())
+                if domain:
+                    result["total"] = result["domain_counts"][domain]
             return result
 
     def version_trash(self, actor, pid, *, after=None, limit=50):
@@ -629,17 +639,28 @@ class VersionService:
             left = self._commit(s, pid, previous) if previous else None
             tree = StateTree(self.service.objects, s)
             page = ChangePage(offset, limit, domain=domain, statistics=statistics, collect=collect)
-            for change in tree.compare(pid, left.root_hash if left else None, right.root_hash, checkpoint=checkpoint):
-                if (
-                    change.collection == "properties" and change.before and change.after
-                    and same_property_definitions(
-                        change.collection, change.stable_id, tree.record(change.before), tree.record(change.after),
-                    )
-                ):
-                    continue
-                category = _tree_change_domain(tree, change) if page.counts is not None else None
-                page.add(category, change_kind(change.before, change.after),
-                         lambda: _change_summary(tree, change, display=display))
+            changes = tree.compare(
+                pid, left.root_hash if left else None, right.root_hash, checkpoint=checkpoint, prefetch=True,
+            )
+            for batch in batched(changes, 400):
+                refs = []
+                for change in batch:
+                    if change.collection == "properties" and change.before and change.after:
+                        refs.extend((change.before, change.after))
+                    elif page.counts is not None and change.collection in {"entities", "artifacts"}:
+                        refs.append(change.after or change.before)
+                tree.prefetch_objects(refs)
+                for change in batch:
+                    if (
+                        change.collection == "properties" and change.before and change.after
+                        and same_property_definitions(
+                            change.collection, change.stable_id, tree.record(change.before), tree.record(change.after),
+                        )
+                    ):
+                        continue
+                    category = _tree_change_domain(tree, change) if page.counts is not None else None
+                    page.add(category, change_kind(change.before, change.after),
+                             lambda change=change: _change_summary(tree, change, display=display))
             return {
                 "from": commit_dto(left) if left else None,
                 "to": commit_dto(right),

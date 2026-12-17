@@ -2269,6 +2269,77 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/history/statistics": {
+      "get": {
+        "summary": "History Statistics",
+        "operationId": "history_statistics_api_v5_projects__pid__history_statistics_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "release",
+                "commit"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 160
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_HistoryStatistics_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/history/page": {
       "get": {
         "summary": "History Page",
@@ -2377,7 +2448,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_VersionHistory_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_StudioHistoryPage_"
                 }
               }
             }
@@ -13833,6 +13904,61 @@
         ],
         "title": "HistoricalQuestion"
       },
+      "HistoryStatistics": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "domain_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "documents",
+                "prototypes",
+                "prototype_points",
+                "graphs",
+                "references",
+                "relations",
+                "evidence",
+                "properties",
+                "other"
+              ]
+            },
+            "type": "object",
+            "title": "Domain Counts"
+          },
+          "workspace_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "documents",
+                "prototypes",
+                "prototype_points",
+                "graphs",
+                "references",
+                "relations",
+                "evidence",
+                "properties",
+                "other"
+              ]
+            },
+            "type": "object",
+            "title": "Workspace Counts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "domain_counts",
+          "workspace_counts"
+        ],
+        "title": "HistoryStatistics"
+      },
       "ImpactOutline": {
         "properties": {
           "kind": {
@@ -15060,6 +15186,24 @@
         ],
         "title": "PrototypeEnvelope[GraphScheduleView]"
       },
+      "PrototypeEnvelope_HistoryStatistics_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/HistoryStatistics"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[HistoryStatistics]"
+      },
       "PrototypeEnvelope_LibraryExportContext_": {
         "properties": {
           "data": {
@@ -15221,6 +15365,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[RestoreResult]"
+      },
+      "PrototypeEnvelope_StudioHistoryPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/StudioHistoryPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[StudioHistoryPage]"
       },
       "PrototypeEnvelope_StudioVersionComparison_": {
         "properties": {
@@ -15395,24 +15557,6 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[VersionAnswer]"
-      },
-      "PrototypeEnvelope_VersionHistory_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/VersionHistory"
-          },
-          "meta": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Meta"
-          }
-        },
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "PrototypeEnvelope[VersionHistory]"
       },
       "PrototypeEnvelope_VersionIndexStatus_": {
         "properties": {
@@ -17019,6 +17163,39 @@
         "type": "object",
         "title": "StudioComparisonInput"
       },
+      "StudioHistoryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StudioVersionInfo"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "title": "StudioHistoryPage"
+      },
       "StudioVersionChange": {
         "properties": {
           "collection": {
@@ -18376,39 +18553,6 @@
           "state"
         ],
         "title": "VersionComparisonTask"
-      },
-      "VersionHistory": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/VersionInfo"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "has_more": {
-            "type": "boolean",
-            "title": "Has More"
-          }
-        },
-        "type": "object",
-        "required": [
-          "items",
-          "next_cursor",
-          "has_more"
-        ],
-        "title": "VersionHistory"
       },
       "VersionIndexStatus": {
         "properties": {

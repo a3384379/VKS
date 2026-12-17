@@ -1,7 +1,14 @@
-import BusinessGraphEvolution, { evolutionPath, type EvolutionFacts } from "./BusinessGraphEvolution";
-import { type ReactNode, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { GraphMaintenance, type Focus } from "./GraphMaintenance";
+import { graphExcerpts, type GraphPagePosition } from "./businessGraph";
+import { ReferenceDialog } from "./ReferencePreview";
+import type { EvolutionFacts } from "./BusinessGraphEvolution";
+import { evolutionPath } from "./graphEvolutionPath";
+import { type ReactNode, lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
+  Eye,
+  Maximize2,
+  Minimize2,
   ArrowLeft,
   ArrowRight,
   BookOpen,
@@ -13,18 +20,20 @@ import {
   ListChecks,
   Network,
   PanelRight,
+  ChevronDown,
+  List,
+  Table2,
+  Settings2,
   PanelsTopLeft,
   Server,
   Sparkles,
   Workflow,
 } from "lucide-react";
-import BusinessGraphGeneration from "./BusinessGraphGeneration";
 import { useGraphDetailsSlot } from "./GraphFullscreenDetails";
 import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
 import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
   graphEndpoint,
-  graphNodeIntroduction,
   graphTransitionCondition,
   primaryGraphDocuments,
   useGraphResource,
@@ -51,6 +60,9 @@ import {
 import { GraphCanvas } from "./graphChunks";
 import "./BusinessGraphView.css";
 import { GraphQuickLook } from "./GraphQuickLook";
+
+const BusinessGraphEvolution = lazy(() => import("./BusinessGraphEvolution"));
+const BusinessGraphGeneration = lazy(() => import("./BusinessGraphGeneration"));
 
 export type GraphLocation = Pick<Route, "view"> & Partial<Pick<Route, "release" | "analysis">> &
   (
@@ -161,7 +173,6 @@ function SourceButton({
           <small>{source.document_label}</small>
           {!compact && source.claim && !hasGraphMarkdown(source.claim) && <small>{source.claim}</small>}
         </span>
-        <ArrowRight size={14} aria-hidden="true" />
       </button>
     );
   }
@@ -179,7 +190,6 @@ function SourceButton({
       <span>
         <b>{source.label}</b>
       </span>
-      <ArrowRight size={14} aria-hidden="true" />
     </button>
   );
 }
@@ -228,6 +238,7 @@ function Flow({
       .filter((edge) => mainSteps.has(edge.from_step) && !mainSteps.has(edge.to_step))
       .map((edge) => edge.to_step),
   );
+  const [showBranches, setShowBranches] = useState(false);
   const selectedBranch = branches.some(
     (edge) => edge.key === edgeKey || edge.to_step === stepKey,
   );
@@ -278,11 +289,8 @@ function Flow({
         </p>
       )}
       {branches.length > 0 && (
-        <details
-          className="business-graph-branches"
-          open={selectedBranch || undefined}
-        >
-          <summary>
+        <div className="business-graph-branches">
+          <button type="button" aria-haspopup="dialog" data-selected={selectedBranch} onClick={() => setShowBranches(true)}>
             <GitBranch size={16} aria-hidden="true" />
             <span className="business-graph-branch-summary">
               分支路径
@@ -290,7 +298,8 @@ function Flow({
                 <span className="business-graph-branch-tag" key={key}>{steps.get(key)?.label}</span>
               ))}
             </span>
-          </summary>
+          </button>
+          {showBranches && <ReferenceDialog title="分支路径" onClose={() => setShowBranches(false)}>
           <ul>
             {branches.map((edge) => (
               <li key={edge.key}>
@@ -298,7 +307,7 @@ function Flow({
                   type="button"
                   className="business-graph-branch-edge"
                   aria-pressed={edgeKey === edge.key}
-                  onClick={() => selectEdge(edge.key)}
+                  onClick={() => { setShowBranches(false); selectEdge(edge.key); }}
                 >
                   <span>
                     <span>{steps.get(edge.from_step)?.label}</span>
@@ -313,14 +322,15 @@ function Flow({
                   type="button"
                   aria-pressed={stepKey === edge.to_step && !edgeKey}
                   aria-label={`查看目标步骤 ${steps.get(edge.to_step)?.label}`}
-                  onClick={() => selectStep(edge.to_step)}
+                  onClick={() => { setShowBranches(false); selectStep(edge.to_step); }}
                 >
                   查看目标步骤
                 </button>
               </li>
             ))}
           </ul>
-        </details>
+          </ReferenceDialog>}
+        </div>
       )}
     </>
   );
@@ -385,24 +395,71 @@ function Impact({
   );
 }
 
-// Collapsed sources can contain hundreds of excerpts and Markdown tables.
-// Mount on first expansion and retain the user's position on subsequent toggles.
-function MoreDetails({ title, children, className }: {
-  title: string;
-  children: () => ReactNode;
-  className?: string;
+function NodeHistory({ path, selectedStep }: { path: string; selectedStep: GraphStep }) {
+  const factResult = useGraphResource<EvolutionFacts | null>(path);
+  return <>
+    {factResult.phase === "unavailable" && <p>当前版本没有可读取的变更记录。</p>}
+        {factResult.phase === "loading" && <p role="status">正在读取变更…</p>}
+        {factResult.phase === "failed" && <p role="alert">当前无法读取变更记录。</p>}
+        {factResult.phase === "ready" && (() => {
+          const groups = factResult.data?.groups?.filter(({ change, evidence_review: review }) =>
+            ("step_key" in change && change.step_key === selectedStep.key) ||
+            review?.affected.some((field) => field.kind === "step" && field.key === selectedStep.key));
+          if (!groups?.length) return <p>当前图谱修订没有此节点的增量变更记录。</p>;
+          const records = groups.map((group) => (
+            <section key={group.id}>
+              <h4>{group.document_label} · {group.section_label}</h4>
+              <p>{group.after}</p>
+              <blockquote>{group.change.source?.quote || group.evidence_review?.quote}</blockquote>
+              {factResult.data?.conflict_resolutions?.filter((decision) => decision.group_id === group.id)
+                .map((decision) => <div key={decision.group_id}>
+                  <p>适用依据及理由：{decision.reason}</p>
+                  {factResult.data?.alternative_groups?.filter((alternative) =>
+                    group.conflict_with.includes(alternative.id)).map((alternative) => <blockquote key={alternative.id}>
+                    <strong>{alternative.document_label} · {alternative.section_label}</strong>
+                    <p>{alternative.change.source?.quote}</p>
+                  </blockquote>)}
+                </div>)}
+            </section>
+          ));
+          if (groups.length <= 3) return records;
+          const chapterCount = new Set(groups.map((group) =>
+            JSON.stringify([group.document_label, group.section_label]))).size;
+          return <>
+            <p>本次变更涉及 {chapterCount} 个关联章节。</p>
+            {records}
+          </>;
+        })()}
+  </>;
+}
+
+type NodeTab = "业务说明" | "数据变化" | "关联资料" | "分支与影响" | "变更记录";
+type NodeResult = {
+  evidence_count?: number;
+  document_ids?: Record<string, string>;
+  pages?: Record<string, GraphPagePosition>;
+  effects: GraphEffect[]; data_objects: GraphScenario["data_objects"]; has_details: boolean; step: GraphStep; module: GraphScenario["modules"][number]; evidence: GraphEvidence[] };
+
+function NodeDialog({ title, tabs, active, onChange, onClose, children }: {
+  title: string; tabs: NodeTab[]; active: NodeTab; onChange: (tab: NodeTab) => void;
+  onClose: () => void; children: ReactNode;
 }) {
-  const [visited, setVisited] = useState(false);
-  return <details className={className} onToggle={event => {
-    if (event.currentTarget.open) setVisited(true);
-  }}>
-    <summary>{title}</summary>
-    {visited && children()}
-  </details>;
+  const [expanded, setExpanded] = useState(false);
+  return <ReferenceDialog title={title} onClose={onClose}
+    className={`graph-node-dialog${expanded ? " expanded" : ""}`}>
+    <nav aria-label="节点详情分类">
+      {tabs.map(tab => <button type="button" key={tab} aria-pressed={active === tab}
+        onClick={() => onChange(tab)}>{tab}</button>)}
+      <button type="button" aria-label={expanded ? "还原窗口" : "最大化窗口"} onClick={() => setExpanded(!expanded)}>
+        {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+      </button>
+    </nav>
+    <div key={active} className="graph-node-body" tabIndex={0}>{children}</div>
+  </ReferenceDialog>;
 }
 
 function Details({
-  scene,
+  edit, node, nodePath, history, scene, gaps, onRelated, relatedPhase,
   step,
   edge,
   effect,
@@ -414,6 +471,13 @@ function Details({
   onOpen,
   onPreview,
 }: {
+  edit?: (ai: boolean) => void;
+  nodePath: string;
+  gaps: GraphScenario["gaps"];
+  onRelated: () => void;
+  relatedPhase: string;
+  node: ReturnType<typeof useGraphResource<NodeResult>>;
+  history?: ReactNode;
   scene: GraphScenario;
   step?: GraphStep;
   edge?: GraphTransition;
@@ -426,31 +490,43 @@ function Details({
   onOpen: (target: GraphLocation) => void;
   onPreview: (source: GraphSource) => void;
 }) {
+  const [tab, setTab] = useState<NodeTab>();
+  const detail = node.phase === "ready" && node.data.step.key === step?.key ? node.data : undefined;
+  const needsSources = (detail?.evidence_count ?? 0) > (detail?.evidence.length ?? 0);
+  const full = useGraphResource<NodeResult>(
+    (tab === "业务说明" && detail?.has_details) || (tab === "关联资料" && needsSources) ? nodePath + "&details=true" : "", 0, 0, undefined, nodePath,
+  );
   if (!step && !edge && !effect && !impact) return <p>选择步骤或连线查看详情。</p>;
-  const module = scene.modules.find((row) => row.key === step?.module_key);
+  const description = detail?.has_details ? full.phase === "ready" ? full.data : undefined : detail;
+  const module = detail?.module ?? scene.modules.find((row) => row.key === step?.module_key);
+  const expanded = full.phase === "ready" ? full.data : detail;
   const sources = new Map(
-    scene.evidence.map((evidence) => [evidence.key, evidence]),
+    (expanded?.evidence ?? scene.evidence).map((item) => [item.key, {
+      ...item, document_id: expanded?.document_ids?.[item.document_revision_id],
+    }]),
   );
   const objects = new Map(
-    scene.data_objects.map((object) => [object.key, object]),
+    (detail?.data_objects ?? scene.data_objects).map((object) => [object.key, object]),
   );
-  const documents = (impact?.evidence_keys || effect?.evidence_keys || edge?.evidence_keys || step?.evidence_keys || [])
+  const documents = (impact?.evidence_keys || effect?.evidence_keys || edge?.evidence_keys || expanded?.step.evidence_keys || [])
     .map((key) => sources.get(key))
     .filter((source) => source !== undefined);
   const hasStepSelection = !!step && !(edge || effect || impact);
-  const knowledge = hasStepSelection ? step.knowledge ?? [] : [];
-  const effects = hasStepSelection ? scene.effects.filter((row) => row.step_key === step?.key) : [];
+  // The canvas carries only a short prefix. Render Markdown from the selected node's complete action.
+  const action = detail?.step.action ?? (step && step.action.length < 121 ? step.action : undefined);
+  const knowledge = description?.step.knowledge ?? [];
+  const effects = hasStepSelection ? detail?.effects ?? [] : [];
   const writes = effects.filter(documentedWrite);
   const reads = effects.filter((row) => row.operation === "read");
   const impacts = (scene.impacts ?? []).filter((row) => effect
     ? row.source_effect_keys.includes(effect.key)
     : hasStepSelection && row.source_step_key === step?.key);
-  const prototypes = hasStepSelection ? module?.prototype_refs || [] : [];
+  const prototypes = hasStepSelection ? (module?.prototype_refs ?? []).map(ref => ({
+    ...ref, position: ref.page_ref ? detail?.pages?.[ref.page_ref] : undefined,
+  })) : [];
   const mainDocuments = hasStepSelection ? primaryGraphDocuments(documents) : documents;
-  const mainDocumentKeys = new Set(mainDocuments.map(({ key }) => key));
-  const moreDocuments = documents.filter(({ key }) => !mainDocumentKeys.has(key));
-  const introduction = hasStepSelection ? graphNodeIntroduction(step.action) : "";
-  const hasMoreIntro = !!introduction && introduction !== step?.action.trim();
+  const documentCount = detail?.evidence_count ?? documents.length;
+
   const mainIndex = step ? scene.main_path.indexOf(step.key) : -1;
   const nextMainStep = mainIndex < 0 ? undefined : scene.main_path[mainIndex + 1];
   const branches = hasStepSelection ? scene.transitions.filter((transition) =>
@@ -491,13 +567,35 @@ function Details({
         </section>
       )}
   </>;
+  const tabs: NodeTab[] = ["业务说明"];
+  if (effects.length) tabs.push("数据变化");
+  if (hasStepSelection) tabs.push("关联资料");
+  if (hasStepSelection) tabs.push("分支与影响");
+  if (history) tabs.push("变更记录");
+  const status = hasStepSelection && !detail && (node.phase === "loading"
+    ? <p role="status">正在读取节点资料…</p>
+    : <p role="alert">无法读取此节点资料，请刷新图谱。</p>);
+  const sourcesList = <>
+    {prototypes.length > 0 && <section><h4>关联原型</h4>{prototypes.map(source =>
+      <SourceButton key={source.package_key + (source.binding_id || source.page_ref)} source={source} onPreview={onPreview} />
+    )}</section>}
+    {documents.length > 0 && <section><h4>关联文档</h4>{documents.map(source =>
+      <SourceButton key={source.key} source={source} onPreview={onPreview} />
+    )}</section>}
+  </>;
   return (
     <>
       <p className="business-graph-kicker">
         {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
       </p>
-      <h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
-      {hasStepSelection ? <p className="business-graph-node-text">{introduction}</p>
+      <div className="graph-node-heading"><h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
+        {hasStepSelection && edit && <button type="button" onClick={() => edit(true)}>AI 调整</button>}
+        {hasStepSelection && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
+        {hasStepSelection && <button type="button" aria-haspopup="dialog" onClick={() => setTab("业务说明")}>
+          <Eye size={15} aria-hidden="true" />详情
+        </button>}
+      </div>
+      {hasStepSelection ? action && <div className="business-graph-node-text"><GraphExcerpt text={action} /></div>
         : edge?.outcome && <div className="business-graph-node-text"><GraphExcerpt text={edge.outcome} /></div>}
       {writes.length > 0 && <section className="business-graph-detail-group" aria-label="本步写入">
         <h4>本步写入</h4>
@@ -508,14 +606,9 @@ function Details({
           {effectText(row.timing) && <small>{row.timing}</small>}
         </li>)}</ul>
       </section>}
-      {reads.length > 0 && <details className="business-graph-detail-group">
-        <summary>读取资料（{reads.length}）</summary>
-        <ul>{reads.map((row) => <li key={row.key}>
-          <button className="business-graph-link" type="button" onClick={() => onSelectEffect(row.key)}>
-            {operationNames[row.operation]} {objects.get(row.object_key)?.label}
-          </button>
-        </li>)}</ul>
-      </details>}
+      {reads.length > 0 && <button className="graph-section-button" type="button" aria-haspopup="dialog"
+        onClick={() => setTab("数据变化")}>读取资料（{reads.length}）</button>}
+      {status}
       {prototypes.length > 0 && (
         <section className="business-graph-detail-group" aria-label="关联原型">
           <h4>关联原型</h4>
@@ -523,11 +616,8 @@ function Details({
             <SourceButton key={`${source.package_key}:${source.binding_id || source.page_ref}`}
               source={source} onPreview={onPreview} />
           ))}
-          {prototypes.length > 2 && <details>
-            <summary>更多原型（{prototypes.length - 2}）</summary>
-            {prototypes.slice(2).map((source) => <SourceButton key={`${source.package_key}:${source.binding_id || source.page_ref}`}
-              source={source} onPreview={onPreview} />)}
-          </details>}
+          {prototypes.length > 2 && <button type="button" className="graph-section-button" aria-haspopup="dialog"
+            onClick={() => setTab("关联资料")}>全部原型（{prototypes.length}）</button>}
         </section>
       )}
       {mainDocuments.length > 0 && (
@@ -536,9 +626,8 @@ function Details({
           {mainDocuments.map((source) => (
             <SourceButton key={source.key} source={source} compact={hasStepSelection} onPreview={onPreview} />
           ))}
-          {moreDocuments.length > 0 && <MoreDetails title={`更多文档依据（${moreDocuments.length}）`}>
-            {() => moreDocuments.map((source) => <SourceButton key={source.key} source={source} compact onPreview={onPreview} />)}
-          </MoreDetails>}
+          {documentCount > mainDocuments.length && <button type="button" className="graph-section-button" aria-haspopup="dialog"
+            onClick={() => setTab("关联资料")}>全部文档依据（{documentCount}）</button>}
         </section>
       )}
       {edge?.condition && (
@@ -558,7 +647,7 @@ function Details({
             {impact.basis && <><dt>{impact.kind === "handoff" ? "衔接规则" : "统计口径"}</dt><dd><GraphExcerpt text={impact.basis} /></dd></>}
             {impact.timing && <><dt>可见时点</dt><dd>{impact.timing}</dd></>}
           </dl>
-          {scene.gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实").map((gap) => (
+          {gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实").map((gap) => (
             <p key={gap.question} className="business-graph-metric-gap">
               <b>{gap.status === "待验证" && "待验证 · "}{gap.question}</b> {gap.missing_evidence}
             </p>
@@ -582,19 +671,48 @@ function Details({
           {!effectText(effect.before) && !effectText(effect.after) && <><dt>结果</dt><dd>具体结果待补</dd></>}
         </dl>
       )}
-      {hasStepSelection ? (hasMoreIntro || knowledge.length > 0 || branches.length > 0 || impacts.length > 0) &&
-        <MoreDetails className="business-graph-detail-group" title="更多节点详情">
-          {() => <>
-            {hasMoreIntro && <div className="business-graph-node-text"><GraphExcerpt text={step.action} /></div>}
-            {knowledge.length > 0 && <dl aria-label="业务知识">
-              {visibleKnowledge(knowledge, sources).map((item) => <div key={`${item.kind}:${item.evidence_key}:${item.condition || ""}`}>
-                <dt>{knowledgeLabels[item.kind]}</dt>
-                <dd><GraphExcerpt text={item.text} /></dd>
-              </div>)}
-            </dl>}
-            {related}
-          </>}
-        </MoreDetails> : related}
+      {!hasStepSelection && related}
+      {history && <button type="button" className="graph-section-button" aria-haspopup="dialog"
+        onClick={() => setTab("变更记录")}>节点变更记录</button>}
+      {tab && <NodeDialog title={step ? `节点详情 · ${step.label}` : "关联资料"}
+        tabs={hasStepSelection ? tabs : ["关联资料"]} active={tab} onChange={next => {
+          if (next === "分支与影响") onRelated();
+          setTab(next);
+        }} onClose={() => setTab(undefined)}>
+        {tab === "业务说明" && <>
+          {status}
+          {detail && !description && (full.phase === "loading"
+            ? <p role="status">正在读取业务说明…</p> : <p role="alert">无法读取完整业务说明。</p>)}
+          {description && <GraphExcerpt text={description.step.action} />}
+          {knowledge.length > 0 && <dl aria-label="业务知识">
+            {visibleKnowledge(knowledge, sources).map((item, index) => <div key={index}>
+              <dt>{knowledgeLabels[item.kind]}</dt>
+              {item.condition && !hasGraphMarkdown(item.condition) && !item.condition.includes("|") && <dd>{item.condition}</dd>}
+              <dd><GraphExcerpt text={item.text} /></dd>
+            </div>)}
+          </dl>}
+        </>}
+        {tab === "数据变化" && effects.map(row => <section key={row.key}>
+          <button type="button" className="business-graph-link" onClick={() => onSelectEffect(row.key)}>
+            {operationNames[row.operation]} {objects.get(row.object_key)?.label}
+          </button>
+          {[row.field, row.timing, row.condition].map((value, index) => effectText(value) &&
+            <p key={index}>{["字段", "发生时点", "触发条件"][index]} · {value}</p>)}
+          {effectText(row.before) && <p>变化前 · {row.before}</p>}
+          {effectText(row.after) && <p>变化后 · {row.after}</p>}
+        </section>)}
+        {tab === "关联资料" && <>{status}{sourcesList}
+          {needsSources && full.phase !== "ready" && (full.phase === "loading"
+            ? <p role="status">正在读取全部文档依据…</p> : <p role="alert">无法读取全部文档依据。</p>)}
+          {!status && !documents.length && !prototypes.length && <p>暂无关联资料。</p>}
+        </>}
+        {tab === "分支与影响" && <>{related}
+          {relatedPhase === "loading" && <p role="status">正在读取下游影响…</p>}
+          {relatedPhase === "ready" && !branches.length && !impacts.length && <p>没有可显示的分支或下游影响。</p>}
+          {["failed", "unavailable"].includes(relatedPhase) && <p role="alert">暂时无法读取下游影响。</p>}
+        </>}
+        {tab === "变更记录" && history}
+      </NodeDialog>}
     </>
   );
 }
@@ -625,6 +743,41 @@ function InfluenceList({ scene, onSelectEffect, onSelectImpact }: {
         ))}</ul>
       </section>}
     </div>
+  );
+}
+
+function GraphViewOptions({ children }: { children: ReactNode }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  function close() {
+    if (!menu.current) return;
+    menu.current.open = false;
+    menu.current.querySelector("summary")?.focus();
+  }
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      const el = menu.current;
+      if (el?.open && event.target instanceof Node && !el.contains(event.target)) el.open = false;
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, []);
+  return (
+    <details ref={menu} className="business-graph-menu graph-view-options"
+      onBlur={event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+      }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && event.currentTarget.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }
+      }}>
+      <summary>视图<ChevronDown size={14} aria-hidden="true" /></summary>
+      <div onClick={event => {
+        if (event.target instanceof Element && event.target.closest("button")) close();
+      }}>{children}</div>
+    </details>
   );
 }
 
@@ -742,8 +895,10 @@ export default function BusinessGraphView({
   generationAnalysis,
   canEditGraph = false,
   onEvolutionApplied,
+  onWarmPreview,
   refreshKey = 0,
   assessmentRevision,
+  onSummary,
   onRead,
   onNavigate,
   onRememberPosition,
@@ -761,8 +916,10 @@ export default function BusinessGraphView({
   generationAnalysis: string;
   canEditGraph?: boolean;
   onEvolutionApplied?: () => void;
+  onWarmPreview?: (hasDocument: boolean) => void;
   refreshKey?: number;
   assessmentRevision?: number;
+  onSummary?: () => void;
   onRead?: (sequence: number) => void;
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
   onRememberPosition: (position: GraphReadPosition) => void;
@@ -780,7 +937,7 @@ export default function BusinessGraphView({
   const [exportResult, setExportResult] = useState<{ target: string; status: "loading" | "complete" | "failed" }>();
   const [generationGraph, setGenerationGraph] = useState("");
   const [evolutionGraph, setEvolutionGraph] = useState("");
-  const [factsGraph, setFactsGraph] = useState("");
+
   const [readingMode, setReadingMode] = useState(restorePosition?.readingMode ?? "canvas");
   const [compactCanvas, setCompactCanvas] = useState(false);
   const compact = useSyncExternalStore(subscribeToCompactGraph, isCompactGraph, () => false);
@@ -799,26 +956,45 @@ export default function BusinessGraphView({
   if (route.graph_revision && route.graph_update) query.set("update_job_id", route.graph_update);
   const graphPath = `${base}?${query}`;
   const diagnostic = graphDiagnostics(route);
+  const [editing, setEditing] = useState<Focus>();
+  function adjustWithAI(target: Focus) {
+    setEditing(undefined);
+    setFocus(target);
+    setGenerationGraph(graphPath);
+  }
+  const [focus, setFocus] = useState<Focus>();
+  useEffect(() => { setEditing(undefined); setFocus(undefined); }, [graphPath]);
   const canEvolve = diagnostic && canEditGraph && !!route.analysis && !route.release && !route.graph_revision;
-  const factResult = useGraphResource<EvolutionFacts | null>(
-    factsGraph === graphPath && !route.graph_revision ? `${evolutionPath(route.project)}/facts/${encodeURIComponent(route.graph)}?${query}` : "",
-    `${refreshKey}:${retry}`,
-  );
   const initialGraphPath = useRef(graphPath);
   const settledPosition = useRef("");
   const requestKey = `${refreshKey}:${retry}`;
-  const summaryRequest = useGraphResource<GraphSummary>(graphPath, requestKey, 0, onRead);
+  // The first visit can read the default canvas in the summary transaction.
+  // Keep this decision stable as node selection adds a scenario to the URL.
+  const [entry, setEntry] = useState({ graphPath, combine: !route.scenario });
+  if (entry.graphPath !== graphPath) setEntry({ graphPath, combine: !route.scenario });
+  const readScope = `${route.project}?${query}`;
+  const summaryRequest = useGraphResource<GraphSummary>(
+    entry.combine ? graphPath + "&canvas=true" : graphPath, requestKey, 0, onRead, readScope,
+  );
   const summary =
     summaryRequest.phase === "ready" &&
     summaryRequest.data.graph_key === route.graph &&
     (route.release ? summaryRequest.data.release_id === route.release : summaryRequest.data.analysis_set_id === route.analysis)
       ? summaryRequest.data
       : undefined;
+  useEffect(() => {
+    if (summaryRequest.phase === "loading" || !onSummary) return;
+    // Allow first-node reads to finish before projecting all accessible modules.
+    const timer = window.setTimeout(onSummary, 300);
+    return () => window.clearTimeout(timer);
+  }, [summaryRequest.phase, onSummary]);
+  const maintain = canEditGraph && !quickLook && !!route.analysis && !route.release && !route.graph_revision &&
+    !!summary?.source_release_id;
   const generationEndpoint = `${base}/generation`;
   const generationScope: GraphScope = generationAnalysis
     ? { analysis_set_id: generationAnalysis }
     : scope;
-  const canCheckGeneration = !quickLook && !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length)
+  const canCheckGeneration = !quickLook && !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length || generationGraph === graphPath)
     && !(route.release && summary.source_release_id);
   const generationRequest = useGraphResource<GraphGenerationAvailability>(
     canCheckGeneration ? `${generationEndpoint}?${new URLSearchParams(generationScope)}` : "",
@@ -844,20 +1020,38 @@ export default function BusinessGraphView({
   const scenarioKnown = summary?.scenarios.some(
     (row) => row.key === scenarioKey,
   );
+  const initial = summary?.initial_scene;
+  const combined = initial && initial.key === scenarioKey;
+  const scenarioPath = `${base}/scenarios/${encodeURIComponent(scenarioKey)}`;
   const scenarioRequest = useGraphResource<GraphScenario>(
-    (scenarioKnown || (!summary && !!route.scenario))
-      ? `${base}/scenarios/${encodeURIComponent(scenarioKey)}?${query}`
+    !combined && (scenarioKnown || (!entry.combine && !summary && !!route.scenario))
+      ? `${scenarioPath}?${query}&canvas=true`
       : "",
     requestKey,
-    assessmentRevision,
-    onRead,
+    0, onRead, readScope,
   );
-  const scene =
+  const topology = combined ? initial :
     scenarioKnown && scenarioRequest.phase === "ready" &&
     scenarioRequest.data.key === scenarioKey
       ? scenarioRequest.data
       : undefined;
-  const openGaps = scene?.gaps.filter(({ status }) => status !== "已核实") ?? [];
+  const [relatedPath, setRelatedPath] = useState("");
+  const resource = `${scenarioPath}?${query}`;
+  const needsRelated = panel !== "flow" || !!route.edge || !!route.effect || !!route.impact;
+  const related = useGraphResource<GraphScenario>(
+    topology && (needsRelated || relatedPath === resource) ? resource + "&part=related" : "",
+    requestKey, 0, onRead, readScope,
+  );
+  const extra = related.phase === "ready" ? related.data : undefined;
+  const scene = useMemo(() => !topology || !extra ? topology : ({
+    ...topology, effects: extra.effects, data_objects: extra.data_objects,
+    evidence: extra.evidence, impacts: extra.impacts,
+  }), [topology, extra]);
+  // Gap reassessment changes neither the canvas object nor the selected node.
+  const gapRead = useGraphResource<GraphScenario>(
+    topology && !quickLook ? resource + "&part=gaps" : "", requestKey, assessmentRevision, onRead, readScope,
+  );
+  const openGaps = gapRead.phase === "ready" ? gapRead.data.gaps.filter(({ status }) => status !== "已核实") : [];
   const viewportKey = `${graphPath}:${encodeURIComponent(scenarioKey)}:${showImpacts}`;
   const detailSlot = useGraphDetailsSlot();
   const [hideDetails, setHideDetails] = useState(false);
@@ -865,7 +1059,7 @@ export default function BusinessGraphView({
   const exportStatus = exportResult?.target === panelPosition ? exportResult.status : undefined;
   const listMode = compact ? !compactCanvas : readingMode === "list";
   const loadingSummary = summaryRequest.phase === "loading";
-  const loadingScene = scenarioKnown && scenarioRequest.phase === "loading";
+  const loadingScene = !combined && scenarioKnown && scenarioRequest.phase === "loading";
   const hasScenarioTabs = !!summary?.scenarios.length;
   const loadingGraph = loadingSummary || loadingScene;
   const savedPosition = restorePosition &&
@@ -926,7 +1120,10 @@ export default function BusinessGraphView({
   }
 
   const open = (target: GraphLocation) => onOpen(target, readingPosition());
-  const preview = (source: GraphSource) => onPreview(source, {
+  const excerpts = useMemo(() => graphExcerpts(route.project), [readScope, requestKey]);
+  const preview = (source: GraphSource) => onPreview(
+    "document_id" in source && source.document_id
+      ? { ...source, excerpt: (release: string) => excerpts(source, release) } : source, {
     ...sourceLocation(source),
     ...(summary?.source_release_id && { release: summary.source_release_id, analysis: "" }),
   }, readingPosition());
@@ -934,6 +1131,36 @@ export default function BusinessGraphView({
   const selectedStep = scene?.steps.find(
     (row) => row.key === (route.step || defaultStep),
   );
+  const nodePath = selectedStep && !route.edge && !route.impact && !route.effect
+      ? `${scenarioPath}/nodes/${encodeURIComponent(selectedStep.key)}?${query}&compact=true` : "";
+  const nextStep = selectedStep && scene?.main_path[scene.main_path.indexOf(selectedStep.key) + 1];
+  const adjacent = nodePath && nextStep && scene?.transitions.some(edge =>
+    edge.from_step === selectedStep?.key && edge.to_step === nextStep && forwardTransitions.has(edge.kind))
+    ? `${scenarioPath}/nodes/${encodeURIComponent(nextStep)}?${query}&compact=true` : "";
+  const node = useGraphResource<NodeResult>(
+    nodePath, requestKey, 0, onRead, readScope, adjacent,
+  );
+  const firstDocument = node.phase === "ready" ? node.data.evidence[0] : undefined;
+  const documentId = node.phase === "ready" && firstDocument
+    ? node.data.document_ids?.[firstDocument.document_revision_id] : undefined;
+  const savedRelease = summary?.source_release_id;
+  useEffect(() => {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes("2g") || quickLook ||
+        node.phase !== "ready") return;
+    // Keep preview parsing and its fetches off the canvas critical path.
+    const warm = window.setTimeout(() => {
+      if (!document.hidden) onWarmPreview?.(!!firstDocument);
+    }, 300);
+    if (!savedRelease || !firstDocument || !documentId) return () => window.clearTimeout(warm);
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) void excerpts({ ...firstDocument, document_id: documentId }, savedRelease).catch(() => {});
+    }, 1250);
+    return () => {
+      window.clearTimeout(warm);
+      window.clearTimeout(timer);
+    };
+  }, [node.phase, nodePath, firstDocument, documentId, savedRelease, excerpts, quickLook, onWarmPreview]);
   const selectedEdge = scene?.transitions.find((row) => row.key === route.edge);
   const selectedEffect = scene?.effects.find((row) => row.key === route.effect);
   const selectedImpact = scene?.impacts?.find((row) => row.key === route.impact);
@@ -953,7 +1180,7 @@ export default function BusinessGraphView({
   );
 
   async function exportImage() {
-    if (!scene || !summary || exportStatus === "loading") return;
+    if (!scene || !summary || (showImpacts && !extra) || exportStatus === "loading") return;
     setExportResult({ target: panelPosition, status: "loading" });
     try {
       const { exportBusinessGraphPng } = await import("./businessGraphExport");
@@ -980,7 +1207,7 @@ export default function BusinessGraphView({
       <GraphCanvas
         key={viewportKey}
         inPreview={!!quickLook}
-        scene={scene}
+        scene={showImpacts ? scene : topology!}
         stepKey={selectedStep?.key || ""}
         edgeKey={route.edge}
         effectKey={route.effect}
@@ -1004,13 +1231,22 @@ export default function BusinessGraphView({
     tabIndex={-1}
     hidden={!scene && !loadingGraph}
   >
-    {scene && (missingTarget ? (
+    {scene && needsRelated && !extra && (related.phase === "loading"
+      ? <p role="status">正在读取关联资料…</p>
+      : <p role="alert">关联资料暂时无法读取。<button type="button" onClick={() => setRetry(value => value + 1)}>重试</button></p>)}
+    {scene && (!needsRelated || extra) && (missingTarget ? (
       <p role="status">
         当前版本中无法读取该位置。可选择其他步骤。
       </p>
     ) : (
       <Details
-        key={`${scene.key}:${(selectedImpact || selectedEffect || selectedEdge || selectedStep)?.key || ""}`}
+        edit={maintain && selectedStep ? (ai) => (ai ? adjustWithAI : setEditing)({ scene_key: scene.key,
+          node_key: selectedStep.key, title: selectedStep.label }) : undefined}
+        node={node} nodePath={nodePath} gaps={openGaps}
+        onRelated={() => setRelatedPath(resource)} relatedPhase={related.phase}
+        history={selectedStep && !route.graph_revision && <NodeHistory selectedStep={selectedStep}
+          path={`${evolutionPath(route.project)}/facts/${encodeURIComponent(route.graph)}?${query}`} />}
+        key={`${graphPath}:${requestKey}:${scene.key}:${(selectedImpact || selectedEffect || selectedEdge || selectedStep)?.key || ""}`}
         scene={scene}
         step={selectedStep}
         edge={selectedEdge}
@@ -1024,45 +1260,6 @@ export default function BusinessGraphView({
         onPreview={preview}
       />
     ))}
-    {selectedStep && !route.graph_revision && (
-      <details onToggle={(event) => setFactsGraph(event.currentTarget.open ? graphPath : "")}>
-        <summary>节点变更记录</summary>
-        {factResult.phase === "loading" && <p role="status">正在读取变更…</p>}
-        {factResult.phase === "failed" && <p role="alert">当前无法读取变更记录。</p>}
-        {factResult.phase === "ready" && (() => {
-          const groups = factResult.data?.groups?.filter(({ change, evidence_review: review }) =>
-            ("step_key" in change && change.step_key === selectedStep.key) ||
-            review?.affected.some((field) => field.kind === "step" && field.key === selectedStep.key));
-          if (!groups?.length) return <p>当前图谱修订没有此节点的增量变更记录。</p>;
-          const records = groups.map((group) => (
-            <section key={group.id}>
-              <h4>{group.document_label} · {group.section_label}</h4>
-              <p>{group.after}</p>
-              <blockquote>{group.change.source?.quote || group.evidence_review?.quote}</blockquote>
-              {factResult.data?.conflict_resolutions?.filter((decision) => decision.group_id === group.id)
-                .map((decision) => <div key={decision.group_id}>
-                  <p>适用依据及理由：{decision.reason}</p>
-                  {factResult.data?.alternative_groups?.filter((alternative) =>
-                    group.conflict_with.includes(alternative.id)).map((alternative) => <blockquote key={alternative.id}>
-                    <strong>{alternative.document_label} · {alternative.section_label}</strong>
-                    <p>{alternative.change.source?.quote}</p>
-                  </blockquote>)}
-                </div>)}
-            </section>
-          ));
-          if (groups.length <= 3) return records;
-          const chapterCount = new Set(groups.map((group) =>
-            JSON.stringify([group.document_label, group.section_label]))).size;
-          return <>
-            <p>本次变更涉及 {chapterCount} 个关联章节。</p>
-            <details>
-              <summary>查看完整变更依据</summary>
-              {records}
-            </details>
-          </>;
-        })()}
-      </details>
-    )}
   </aside>, detailSlot.content);
   if (quickLook) {
     return <section className="business-graph business-graph-preview-host">
@@ -1122,7 +1319,7 @@ export default function BusinessGraphView({
                 </button>
               )}
               <details
-                className="business-graph-more"
+                className="business-graph-menu business-graph-more"
                 ref={more}
                 onBlur={(event) => {
                   if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
@@ -1141,7 +1338,7 @@ export default function BusinessGraphView({
                 <div>
                   {!!summary.scenarios.length && (
                     <button type="button" onClick={() => { closeMore(); void exportImage(); }}
-                      disabled={!scene || missingTarget || exportStatus === "loading"}>
+                      disabled={!scene || (showImpacts && !extra) || missingTarget || exportStatus === "loading"}>
                       <Download size={15} aria-hidden="true" />
                       导出 PNG
                     </button>
@@ -1233,30 +1430,39 @@ export default function BusinessGraphView({
                 {panel === "flow" ? listMode ? "主路径" : "流程画布" : panelNames[panel]}
               </h2>
               <div className="business-graph-canvas-actions">
-                {scene && <button type="button" aria-expanded={!hideDetails}
-                  aria-label={hideDetails ? "展开节点详情" : "收起节点详情"}
-                  title={hideDetails ? "展开节点详情" : "收起节点详情"}
-                  onClick={() => setHideDetails(!hideDetails)}>
-                  <PanelRight size={16} />
-                </button>}
-                {scene && (scene.effects.length > 0 || panel === "data") && (
-                  <button type="button" onClick={() => switchPanel(panel === "data" ? "flow" : "data")}>
-                    {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
-                  </button>
+                {canEditGraph && generationAnalysis && (route.release || route.graph_revision) &&
+                  <button type="button" onClick={() => onNavigate({ analysis: generationAnalysis, release: "",
+                    graph_revision: "", scenario: "", step: "", edge: "", impact: "" }, readingPosition())}>前往工作区编辑</button>}
+                {maintain && scene && (
+                  <button type="button" onClick={() => setEditing({ scene_key: scene.key, title: scene.label })}
+                    aria-haspopup="dialog"><Settings2 size={15} aria-hidden="true" />场景设置</button>
                 )}
-                {panel !== "data" && (
-                  <button type="button" onClick={() => {
-                    if (compact) {
-                      setCompactCanvas(listMode);
-                      return;
-                    }
-                    const next = listMode ? "canvas" : "list";
-                    setReadingMode(next);
-                    onRememberPosition({ ...readingPosition(), readingMode: next });
-                  }}>
-                    {listMode ? "切换为画布" : "切换为列表"}
-                  </button>
+                {scene && (
+                  <GraphViewOptions key={scene.key}>
+                    {panel !== "data" && (
+                      <button type="button" onClick={() => {
+                        if (compact) {
+                          setCompactCanvas(listMode);
+                          return;
+                        }
+                        const next = listMode ? "canvas" : "list";
+                        setReadingMode(next);
+                        onRememberPosition({ ...readingPosition(), readingMode: next });
+                      }}>
+                        {listMode ? <Workflow size={15} /> : <List size={15} />}
+                        {listMode ? "切换为画布" : "切换为列表"}
+                      </button>
+                    )}
+                    <button type="button" aria-expanded={!hideDetails} onClick={() => setHideDetails(!hideDetails)}>
+                      <PanelRight size={15} />{hideDetails ? "展开节点详情" : "收起节点详情"}
+                    </button>
+                    <button type="button" onClick={() => switchPanel(panel === "data" ? "flow" : "data")}>
+                      {panel === "data" ? <ArrowLeft size={15} /> : <Table2 size={15} />}
+                      {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
+                    </button>
+                  </GraphViewOptions>
                 )}
+                {scene && gapRead.phase === "failed" && <span role="alert">缺口读取失败</span>}
                 {scene && openGaps.length > 0 && <ScenarioGaps key={viewportKey} scene={scene} gaps={openGaps} />}
               </div>
             </div>
@@ -1294,7 +1500,7 @@ export default function BusinessGraphView({
                     <Impact scene={scene} stepKey={route.edge ? "" : selectedStep?.key || ""} selectStep={selectStep} />
                   </>
                 )}
-                {panel === "data" && (
+                {panel === "data" && extra && (
                   <DataOverview scene={scene} onSource={preview} onSelect={selectEffect} />
                 )}
               </>
@@ -1303,39 +1509,53 @@ export default function BusinessGraphView({
           <div className="business-graph-details-slot" ref={detailSlot.attach} />
           {detailView}
         </div>
-        {canEvolve && evolutionGraph === graphPath && scene && (
-          <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}
-            graph={route.graph} scene={scene} initialStep={selectedStep?.key}
-            onClose={() => setEvolutionGraph("")} onApplied={(step) => {
-              setEvolutionGraph("");
-              onNavigate({ step, edge: "", effect: "", impact: "" }, readingPosition());
+        <Suspense fallback={<p role="status">正在加载图谱工具…</p>}>
+          {canEvolve && evolutionGraph === graphPath && scene && (
+            <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}
+              graph={route.graph} scene={scene} initialStep={selectedStep?.key}
+              onClose={() => setEvolutionGraph("")} onApplied={(step) => {
+                setEvolutionGraph("");
+                onNavigate({ step, edge: "", effect: "", impact: "" }, readingPosition());
+                onEvolutionApplied?.();
+              }} />
+          )}
+          {editing && maintain && appendRelease && <GraphMaintenance endpoint={base} release={appendRelease}
+            focus={editing} close={() => setEditing(undefined)}
+            ai={() => adjustWithAI(editing)}
+            saved={scenario => {
+              setEditing(undefined);
+              setRetry(n => n + 1);
+              if (scenario !== scenarioKey) onNavigate({ scenario, step: "", edge: "", effect: "", impact: "" }, readingPosition());
               onEvolutionApplied?.();
-            }} />
-        )}
-        {generationOpen && summary && (
-          <BusinessGraphGeneration
-            key={route.graph_job || graphPath}
-            initialJob={route.graph_job}
-            route={route}
-            endpoint={generationEndpoint}
-            scope={generationScope}
-            status={generation}
-            appendRelease={appendRelease}
-            appendStatus={appendStatus}
-            appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
-            readReleaseNo={summary.release_no}
-            onClose={() => {
-              setGenerationGraph("");
-              if (route.graph_job) onNavigate({ graph_job: "" }, readingPosition());
-            }}
-            onSaved={(saved) => {
-              setGenerationGraph("");
-              setRetry((value) => value + 1);
-              onSaved(summary.source_release_id && route.analysis
-                ? { ...saved, analysis_set_id: route.analysis } : saved, summary.menu);
-            }}
-          />
-        )}
+            }} />}
+          {generationOpen && summary && (
+            <BusinessGraphGeneration
+              key={route.graph_job || graphPath}
+              focus={focus}
+              initialJob={route.graph_job}
+              route={route}
+              endpoint={generationEndpoint}
+              scope={generationScope}
+              status={generation}
+              appendRelease={appendRelease}
+              appendStatus={appendStatus}
+              appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
+              readReleaseNo={summary.release_no}
+              onClose={() => {
+                setFocus(undefined);
+                setGenerationGraph("");
+                if (route.graph_job) onNavigate({ graph_job: "" }, readingPosition());
+              }}
+              onSaved={(saved) => {
+                setFocus(undefined);
+                setGenerationGraph("");
+                setRetry((value) => value + 1);
+                onSaved(summary.source_release_id && route.analysis
+                  ? { ...saved, analysis_set_id: route.analysis } : saved, summary.menu);
+              }}
+            />
+          )}
+        </Suspense>
       </div>
     </section>
   );

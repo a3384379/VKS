@@ -266,11 +266,12 @@ class StateTree:
         )
 
     def _prefetch_nodes(self, refs):
-        keys = [
-            ref.hash
-            for ref in refs
-            if ref.hash not in self._cache and ref.hash not in (self._pending_inline or {})
-        ]
+        self.prefetch_objects(ref.hash for ref in refs)
+
+    def prefetch_objects(self, keys):
+        keys = [key for key in keys if key not in self._cache and key not in (self._pending_inline or {})]
+        if not keys:
+            return
         try:
             payloads = self.store.read_many(self.session, keys, limit=64 * 1024 * 1024)
         except ObjectLimitExceeded:
@@ -426,6 +427,30 @@ class StateTree:
             depth += 1
         return output
 
+    def _warm_changes(self, before, after, checkpoint):
+        """Batch changed trie paths by depth. Keep comparison order and verified reads untouched."""
+        pairs = [(before, after)]
+        for depth in range(65):
+            children = []
+            for batch in batched(pairs, 200):
+                if checkpoint is not None:
+                    checkpoint()
+                self._prefetch_nodes(ref for pair in batch for ref in pair if ref)
+                for old, new in batch:
+                    left = self._node(old, depth) if old else (None, {})
+                    right = self._node(new, depth) if new else (None, {})
+                    a = left[1] if left[0] == "index" else {}
+                    b = right[1] if right[0] == "index" else {}
+                    for prefix in a.keys() | b.keys():
+                        if a.get(prefix) != b.get(prefix):
+                            children.append((NodeRef(*a[prefix]) if prefix in a else None,
+                                             NodeRef(*b[prefix]) if prefix in b else None))
+                            if len(children) >= 8192:
+                                return
+            if not children:
+                return
+            pairs = children
+
     def _changed_entries(self, before, after, depth, same_layout, checkpoint):
         if before == after:
             return
@@ -445,12 +470,14 @@ class StateTree:
             if old.get(stable_id) != new.get(stable_id):
                 yield stable_id, old.get(stable_id), new.get(stable_id)
 
-    def compare(self, project_id, before_root, after_root, *, checkpoint=None):
+    def compare(self, project_id, before_root, after_root, *, checkpoint=None, prefetch=False):
         if before_root == after_root:
             return
         before_schema, before = self._root(project_id, before_root)
         after_schema, after = self._root(project_id, after_root)
         for name in sorted(before.keys() | after.keys()):
+            if prefetch and before_schema == after_schema and before.get(name) != after.get(name):
+                self._warm_changes(before.get(name), after.get(name), checkpoint)
             for stable_id, old, new in self._changed_entries(
                 before.get(name), after.get(name), 0, before_schema == after_schema, checkpoint
             ):

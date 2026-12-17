@@ -1,9 +1,10 @@
 import { lazy, Suspense, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  graphNodeIntroduction, graphTransitionCondition, primaryGraphDocuments,
+  graphTransitionCondition, primaryGraphDocuments,
   type GraphEvidence, type GraphScenario, type GraphStep,
 } from "./businessGraph";
+import { GraphExcerpt } from "./GraphExcerpt";
 import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
 import { useGraphDetailsSlot } from "./GraphFullscreenDetails";
 import { exactLocationUrl, type GraphPanel, type Route } from "./studioNavigation";
@@ -45,7 +46,7 @@ function ScenarioText({ scene, route }: { scene: GraphScenario; route: Route }) 
       <li key={step.key}>
         <b>{step.label}</b>
         <small>{modules.get(step.module_key)}</small>
-        <p>{step.action}</p>
+        <div><GraphExcerpt text={step.action} /></div>
       </li>
     );
   }
@@ -174,7 +175,8 @@ function ScenarioContent({ scene, route, stepKey, edgeKey, effectKey, impactKey,
         <h5>{impact?.label || (effect ? objects.get(effect.object_key) :
           edge ? `${idToLabel(edge.from_step)} → ${idToLabel(edge.to_step)}` : step?.label)}</h5>
         {module && <small>{module.label}</small>}
-        {(edge || step) && <p>{graphTransitionCondition(edge?.condition || "") || graphNodeIntroduction(step?.action || "")}</p>}
+        {edge?.condition ? <p>{graphTransitionCondition(edge.condition)}</p>
+          : step && <div><GraphExcerpt text={step.action} /></div>}
         {edge?.outcome && <p>{edge.outcome}</p>}
         {writes.length > 0 && <><h6>本步写入</h6><ul>{writes.map((row) => <li key={row.key}>
           {operationNames[row.operation]} {objects.get(row.object_key)}

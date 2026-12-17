@@ -637,15 +637,15 @@ export default function BusinessGraphGapsPanel({
                   onClick={() => void reviewSelected()}>AI 重新核实</button>}
                 {canUpdate && retryGaps.size > 0 && <button type="button" disabled={reviewing}
                   onClick={() => void reviewSelected(true)}>重试未完成项</button>}
-                {onGeneratePreviews && selected.length === 1 && <button type="button" disabled={busy}
-                  onClick={() => setAiTarget(selected[0])}>{selectedGraphs.length ? "AI 补充场景" : "AI 生成图谱"}</button>}
                 {onGeneratePreviews && <button type="button" className="primary"
-                  disabled={busy || !selectedGraphs.length || tooMany} onClick={() => void generate()}>
-                  生成图谱预览
+                  disabled={busy || !selected.length || tooMany || (selected.length > 1 && !selectedGraphs.length)}
+                  onClick={() => selected.length === 1 ? setAiTarget(selected[0]) : void generate()}>
+                  AI 生成图谱
                 </button>}
               </div>
-              {!!selectedGraphs.length && !tooMany && <p className="graph-gap-overview-note">
-                生成预览会补充有依据的场景和数据变化，确认后才保存。
+              {selected.length > 1 && <p className="graph-gap-overview-note">
+                批量智能完善 {selectedGraphs.length} 张已有图谱，确认后才保存。
+                {selected.length > selectedGraphs.length && "未建图模块请单独生成。"}
               </p>}
               {tooMany && <p role="alert">请选择全部模块，或将本次选择减至 {maxSelectedModules} 个模块以内。</p>}
             </div>}
@@ -731,7 +731,10 @@ export default function BusinessGraphGapsPanel({
               }} />
           </ReferenceDialog>}
           {aiModule && canSelect && <Suspense fallback={<p role="status">正在读取图谱生成设置…</p>}>
-            <ModuleGraphGeneration project={project} scope={scope} module={aiModule} onClose={() => setAiTarget(undefined)}
+            <ModuleGraphGeneration smart={aiModule.has_graph ? () => {
+              setAiTarget(undefined);
+              void generate([aiModule.graph_key]);
+            } : undefined} project={project} scope={scope} module={aiModule} onClose={() => setAiTarget(undefined)}
               onSaved={(saved) => {
                 setAiTarget(undefined);
                 setRetry(n => n + 1);

@@ -1131,7 +1131,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(page.get_by_role("dialog", name="图谱资料缺口")).to_have_count(0)
             panel.get_by_role("combobox", name="筛选模块状态").select_option("all")
             analyze = panel.get_by_role("button", name="分析缺口", exact=True)
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             expect(analyze).to_be_disabled()
             expect(generate).to_be_disabled()
             scope_search = panel.get_by_role("searchbox", name="搜索图谱资料缺口")
@@ -1164,6 +1164,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as queued:
                 generate.click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             assert queued.value.request.post_data_json["graph_keys"] == ["example"]
             assert queued.value.request.post_data_json["preview"] is True
             assert not queued.value.request.post_data_json.get("analyze_only")
@@ -1283,6 +1284,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             assert "view=links" in page.url and "graph_revision=" not in page.url
             graph_preview.get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile(r"graph_revision=[0-9a-f-]{36}"))
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="查看全部数据变化", exact=True).click()
             changes = page.get_by_role("region", name="数据变化表")
             effect = changes.get_by_role("row").filter(has_text="已批准")
@@ -1296,9 +1298,10 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(document.get_by_text("请使用支持 5.0 状态根的读取入口")).to_have_count(0)
             document.press("Escape")
             expect(document).to_have_count(0)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="返回业务流程", exact=True).click()
             expect(page.get_by_label("业务知识")).not_to_be_visible()
-            page.get_by_text("更多节点详情", exact=True).click()
+            page.get_by_role("button", name="详情", exact=True).click()
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
             expect(knowledge.get_by_role("table")).to_have_count(1)
@@ -1313,6 +1316,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             if captures:
                 page.get_by_label("业务知识").scroll_into_view_if_needed()
                 page.screenshot(path=Path(captures) / "graph-node-mobile.png")
+            page.keyboard.press("Escape")
             page.get_by_role("button", name="返回业务完整性", exact=True).click()
             expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
             expect(panel.get_by_role("region", name="图谱更新结果").get_by_role("status")).to_have_text("图谱已更新")
@@ -1348,7 +1352,7 @@ def test_selecting_two_modules_opens_one_batch_preview_without_analyzing_first(a
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
             panel = page.get_by_role("region", name="资料缺口", exact=True)
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             panel.get_by_role("combobox", name="筛选模块状态").select_option("all")
             expect(generate).to_be_disabled()
             panel.get_by_role("checkbox", name="全选当前结果", exact=True).check()
@@ -1464,10 +1468,11 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             panel = page.get_by_role("region", name="资料缺口", exact=True)
             panel.get_by_role("combobox", name="筛选模块状态").select_option("all")
             panel.get_by_role("checkbox", name=re.compile(r"^选择模块：")).check()
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as posted:
                 generate.click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             assert posted.value.request.post_data_json["graph_keys"] == ["example"]
             new_id = posted.value.json()["data"]["id"]
             expect(status.get_by_text("等待分析", exact=True)).to_be_visible()
@@ -1492,7 +1497,7 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             status.get_by_role("button", name="查看更新后的图谱").click()
             page.get_by_role("dialog", name=re.compile("图谱预览")).get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile("graph_revision=" + old["updates"][0]["revision_id"]))
-            page.get_by_text("更多节点详情", exact=True).click()
+            page.get_by_role("button", name="详情", exact=True).click()
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text(first, exact=True)).to_be_visible()
             expect(knowledge.get_by_text(second, exact=True)).to_have_count(0)
@@ -1553,7 +1558,7 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             assert checklist["project_id"] == pid
             assert [row["graph_key"] for row in checklist["modules"]] == ["example"]
             assert len(checklist["modules"][0]["gaps"]) == 1
-            expect(missing.get_by_role("button", name="生成图谱预览")).to_have_count(0)
+            expect(missing.get_by_role("button", name="AI 生成图谱")).to_have_count(0)
             selected_gap.uncheck()
             missing.get_by_role("button", name="收起清单", exact=True).click()
             expect(missing).to_be_hidden()
@@ -1611,7 +1616,8 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             choose.check()
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as generated:
-                panel.get_by_role("button", name="生成图谱预览").click()
+                panel.get_by_role("button", name="AI 生成图谱").click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             assert generated.value.request.post_data_json["preview"] is True
             service.process_job(generated.value.json()["data"]["id"])
             preview = page.get_by_role("dialog", name="图谱预览", exact=True)
@@ -1714,10 +1720,11 @@ def test_history_allows_current_preview_with_gap_and_keeps_filter(auto, tmp_path
             search.fill("审批退款")
             select = panel.get_by_role("checkbox", name=re.compile("^选择模块："))
             select.check()
-            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            generate = panel.get_by_role("button", name="AI 生成图谱", exact=True)
             expect(generate).to_be_enabled()
             with page.expect_response(lambda r: r.url.endswith("/graphs/automatic") and r.request.method == "POST") as queued:
                 generate.click()
+                page.get_by_role("dialog", name="AI 图谱生成").get_by_role("button", name="生成预览", exact=True).click()
             expect(banner).to_have_count(0)
             expect(search).to_have_value("审批退款")
             expect(select).to_be_checked()
@@ -1869,9 +1876,9 @@ def test_scenario_coverage_analysis_to_preview_browser(auto, tmp_path, monkeypat
             page.get_by_role("button", name="打开交互工作台").click()
             panel = page.get_by_role("region", name="资料缺口", exact=True)
             panel.get_by_role("checkbox", name="全选当前结果", exact=True).check()
-            panel.get_by_role("button", name="AI 补充场景", exact=True).click()
+            panel.get_by_role("button", name="AI 生成图谱", exact=True).click()
             ai = page.get_by_role("dialog", name="AI 图谱生成")
-            expect(ai.get_by_role("button", name="新增场景", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(ai.get_by_role("button", name="智能完善", exact=True)).to_have_attribute("aria-pressed", "true")
             ai.get_by_role("button", name="关闭图谱生成").click()
 
             def process(name):
@@ -2082,6 +2089,32 @@ def test_shared_terms_do_not_route_foreign_rules_to_large_steps():
     assert graph_auto_evolution._rank([row], assertion, "收费台") is None
     assertion.quote = "扫码提交后必须查询原订单。"
     assert graph_auto_evolution._rank([row], assertion, "收费台") is target
+
+
+@pytest.mark.parametrize("auto", ["outcome"], indirect=True)
+def test_scoped_inspection_preserves_results_without_checklist_lookup(auto, monkeypatch):
+    from vks_api import graph_inspection
+
+    pilot, _, aid, _, csrf, _, _ = auto
+    original = graph_inspection.gap_overview
+    calls = []
+
+    def observe(*args, **kwargs):
+        calls.append(kwargs.get("include_checklist", True))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(graph_inspection, "gap_overview", observe)
+    for action in ("inspection", "improvement-plan"):
+        def request(**scope):
+            return data(pilot["web"].post(
+                pilot["prefix"] + "/" + action, json={"analysis_set_id": aid, **scope},
+                headers={"X-CSRF-Token": csrf},
+            ))["modules"]
+
+        expected = next(row for row in request() if row["graph_key"] == "example")
+        assert request(graph_key="example") == [expected]
+        assert request(graph_keys=["example"], summary=True) == [{**expected, "findings": []}]
+    assert calls == [False] * 6
 
 
 @pytest.mark.parametrize("auto", ["outcome"], indirect=True)
@@ -2405,3 +2438,207 @@ def test_repeated_document_graph_edits_and_safe_proof_restore(auto):
     changed = checkpoint("opposite-rule")
     assert authoring(pilot, headers, changed["release_id"])["pending_evidence"]
     assert authoring(pilot, headers, saved["release_id"])["graph"]["title"] == "核对退款 2"
+
+
+def test_manual_words_survive_real_automatic_update_and_snapshot(auto):
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    web = pilot["web"]
+    path = pilot["prefix"] + "/example"
+    rid = pilot["raw"]["release_id"]
+    author = path + "/authoring"
+    raw = data(web.get(author, params={"release_id": rid}))
+    form = {"release_id": rid, "base_graph_version": raw["graph_version"],
+            "patch": {"maintenance": {"operation_id": "df179543-d9a3-4f2e-b9c1-5e8b5f14ac04", "kind": "text", "scene": "normal",
+                                      "step": "secret_step", "label": "手动标题", "action": "人工摘要"}}}
+    headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "wording-test"}
+    data(web.put(author, headers=headers, json=form))
+    data(web.put(author, headers=headers, json=form))
+    job = import_document(auto, "# 退款操作说明\n\n审批退款时必须核对原实收单。\n审批退款成功后不得重复发起。\n")
+    pilot["service"].process_job(job)
+    assert data(web.get(base + "/automatic/" + job))["state"] == "applied"
+    workspace = data(web.get(path, params={"analysis_set_id": aid}))
+    updated = data(web.get(author, params={"release_id": workspace["source_release_id"]}))
+    step = next(s for s in updated["graph"]["steps"] if s["key"] == "secret_step")
+    assert step["action"] == "审批退款" and step["knowledge"]
+    form["release_id"] = workspace["source_release_id"]
+    form["patch"]["maintenance"]["kind"] = "restore"
+    headers["Idempotency-Key"] = "stale-wording"
+    assert web.put(author, headers=headers, json=form).status_code == 412
+    frozen = versions.save_workspace(pilot["owner"], pid, {"name": "微调", "analysis_set_id": aid}, "words")
+    for params in ({"analysis_set_id": aid}, {"release_id": frozen["release_id"]}):
+        scene = data(web.get(path + "/scenarios/normal", params=params))
+        shown = next(s for s in scene["steps"] if s["key"] == "secret_step")
+        assert (shown["label"], shown["action"]) == ("手动标题", "人工摘要")
+
+
+def test_graph_maintenance_actions_in_browser(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, *_ = auto
+    with native_studio(pilot["web"].app, tmp_path, monkeypatch) as url, sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=chromium_path(pw)) as browser:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.set_default_timeout(7000)
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graph&graph=example&scenario=normal&step=secret_step")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            edit = page.get_by_role("button", name="微调", exact=True)
+            edit.click()
+            dialog = page.get_by_role("dialog", name="节点调整")
+            dialog.get_by_label("节点名称").fill("核对退款")
+            note = "1. **选准接收人。** 再确认收款范围。\n2. " + "核对收款记录。" * 22 + "最后确认 `金额`。"
+            dialog.get_by_label("节点说明").fill(note)
+            dialog.get_by_role("button", name="保存文字").click()
+            expect(page.locator(".graph-node-heading h3")).to_have_text("核对退款")
+            intro = page.locator(".business-graph-node-text")
+            expect(intro.locator("ol li strong")).to_have_text("选准接收人。")
+            expect(intro.locator("li")).to_have_count(2)
+            expect(intro.locator("code")).to_have_text("金额")
+            expect(intro).not_to_contain_text("**")
+            page.get_by_role("button", name="AI 调整", exact=True).click()
+            expect(page.get_by_role("button", name="精简描述")).to_be_visible()
+            page.get_by_role("button", name="关闭图谱生成").click()
+            expect(page.get_by_role("button", name="AI 调整场景")).to_have_count(0)
+            options = page.locator(".graph-view-options summary")
+            options.click()
+            data_toggle = page.get_by_role("button", name="查看全部数据变化")
+            expect(data_toggle).to_be_visible()
+            data_toggle.press("Escape")
+            expect(options).to_be_focused()
+            expect(data_toggle).not_to_be_visible()
+            page.set_viewport_size({"width": 390, "height": 844})
+            options.click()
+            expect(data_toggle).to_be_in_viewport()
+            page.get_by_role("button", name="场景设置").click()
+            expect(page.get_by_role("button", name="AI 调整场景")).to_be_visible()
+            expect(page.get_by_role("button", name="删除场景")).to_be_visible()
+
+
+def test_restore_then_reapply_same_caption_is_a_new_edit(auto):
+    from uuid import uuid4
+
+    pilot, _, _, _, csrf, *_ = auto
+    web, rid = pilot["web"], pilot["raw"]["release_id"]
+    path = pilot["prefix"] + "/example/authoring"
+    for kind in ("text", "restore", "text"):
+        current = data(web.get(path, params={"release_id": rid}))
+        operation = str(uuid4())
+        change = {"kind": kind, "scene": "normal", "operation_id": operation}
+        if kind == "text":
+            change["label"] = "退款"
+        payload = {"release_id": rid, "base_graph_version": current["graph_version"], "patch": {"maintenance": change}}
+        data(web.put(path, headers={"X-CSRF-Token": csrf, "Idempotency-Key": operation}, json=payload))
+    result = data(web.get(path, params={"release_id": rid}))
+    assert result["graph"]["lettering"]["normal"]["@"]["label"] == "退款"
+
+
+@pytest.mark.parametrize("case", ["wrong_scene", "global_gap", "node_reuse", "scene_reuse"])
+def test_adjustment_rejects_out_of_scope_proposals(auto, monkeypatch, case):
+    from uuid import uuid4
+
+    from vks_api import ai_gateway
+
+    from tests.interactive.test_business_graphs import configure_graph_model, graph_model_response
+
+    pilot = auto[0]
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    endpoint = f"{pilot['prefix']}/example/generation"
+    node = case in ("wrong_scene", "node_reuse")
+    author = endpoint.removesuffix("/generation") + "/authoring"
+    if case.endswith("reuse"):
+        raw = web.get(author, params=scope).json()["data"]
+        patch = {"maintenance": {"kind": "text", "scene": "private_scenario", "step": "wait",
+                                 "label": "人工标题", "action": "人工说明", "operation_id": str(uuid4())}}
+        assert web.put(author, headers={**headers, "Idempotency-Key": str(uuid4())},
+                       json={**scope, "base_graph_version": raw["graph_version"], "patch": patch}).is_success
+    before = web.get(author, params=scope).json()["data"]
+    calls = []
+
+    def model(_config, body):
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        draft = json.loads(output["text"])
+        draft["scenarios"][0]["key"] = "private_scenario"
+        draft["steps"][0]["key"] = draft["scenarios"][0]["start_step"] = "wait"
+        if case == "wrong_scene":
+            draft["scenarios"][0]["key"] = "normal"
+        if case == "global_gap":
+            draft["gaps"] = [{"target_key": "example", "question": "是否适用全部业务流程？",
+                              "missing_evidence": "需要补充适用范围", "evidence_keys": draft["steps"][0]["evidence_keys"]}]
+        output["text"] = json.dumps(draft)
+        calls.append(body)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    form = {**scope, "operation": "append", "scene_key": "private_scenario", "instruction": "精简流程"}
+    assert web.post(endpoint, json={**form, "node_key": "start"}, headers=headers).status_code == 409
+    assert not calls
+    if node:
+        form["node_key"] = "wait"
+    original = web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"]
+    result = web.post(endpoint, json=form, headers=headers)
+    assert result.status_code == 409, result.text
+    assert web.get(author, params=scope).json()["data"] == before
+    assert web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"] == original
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_targeted_adjustment_protects_shared_proofs(auto):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from vks_api.business_graph_contracts import BusinessGraphInput
+    from vks_api.business_graph_generation import GraphGenerator
+    from vks_api.business_graphs import graph_gap_key
+    from vks_api.graph_maintenance import adjust
+
+    pilot = auto[0]
+    base = BusinessGraphInput.model_validate(pilot["raw"])
+    key = graph_gap_key(base.graph_key, base.gaps[0])
+    scene = next(s for s in base.scenarios if s.key == "private_scenario")
+    step = next(s for s in base.steps if s.key == "wait")
+    if "public" not in step.evidence_keys:
+        step.evidence_keys.append("public")
+    ref = next(e for e in base.evidence if e.key == "public")
+    form = SimpleNamespace(scene_key=scene.key, node_key=step.key)
+
+    def check(label, action):
+        draft = SimpleNamespace(scenarios=[scene], steps=[step.model_copy(update={
+            "label": label, "action": action, "knowledge": [], "evidence_keys": ["public"],
+        })], evidence=[ref], effects=[], transitions=[], data_objects=[], gaps=[])
+        graph, keys = adjust(base, draft, form, uuid4())
+        proposal = SimpleNamespace(graph=graph, added_scenario_keys=keys)
+        GraphGenerator._guard_adjustment(None, base, proposal, {"gap_proof_sets": {key: "public"}})
+        return graph
+
+    assert check(step.label + "。", step.action) == base
+    with pytest.raises(DomainError, match="已核实"):
+        check(step.label, "改为发起退款")
+
+
+def test_adjustment_resolves_links_against_selected_workspace(auto, monkeypatch):
+    from vks_api.business_graph_authoring import GraphAuthoring
+    from vks_api.business_graph_generation import GraphGenerationRequest, GraphGenerator
+    from vks_api.business_graphs import BusinessGraphService
+
+    pilot, pid, *_ = auto
+    generator = GraphGenerator(BusinessGraphService(pilot["service"]))
+    form = GraphGenerationRequest(release_id=pilot["raw"]["release_id"], operation="append",
+                                  scene_key="private_scenario", node_key="wait", instruction="精简描述")
+    original = GraphAuthoring._validate_links
+    selections = []
+
+    def validate(self, *args, **kwargs):
+        selections.append(kwargs.get("selection"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GraphAuthoring, "_validate_links", validate)
+    with generator.graphs.reading.db() as session:
+        generator._generation_target(session, pilot["owner"], pid, "example", form)
+        assert selections and selections[-1]
+        tree, root = selections[-1]
+        assert tree.find(pid, root, "graphs", "example")

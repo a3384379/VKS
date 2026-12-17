@@ -44,3 +44,15 @@
   font-weight: 400;
   margin-top: 3px;
 }
+
+.graph-data-dialog {
+  width: min(1080px, 94vw);
+  max-height: 90dvh;
+  border: 1px solid var(--vks-border, #dce2ed);
+  border-radius: 14px;
+  color: inherit;
+  background: var(--vks-surface, white);
+  padding: 18px;
+}
+.graph-data-dialog::backdrop { background: rgb(15 23 42 / 38%); }
+.graph-data-dialog > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }

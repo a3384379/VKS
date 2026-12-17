@@ -68,6 +68,9 @@ def append_scenarios(base, addition, namespace):
     for field, references in REFERENCES.items():
         for row in incoming[field]:
             row["key"] = remap[field][row["key"]]
+            if field == "steps":
+                for entry in row.get("knowledge", []):
+                    entry["evidence_key"] = remap["evidence"][entry["evidence_key"]]
             for name, collection in references.items():
                 value = row[name]
                 mapping = remap[collection]

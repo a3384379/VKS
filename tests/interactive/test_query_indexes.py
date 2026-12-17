@@ -5,6 +5,7 @@ from vks_api.integration_models import AccessRequest
 from vks_api.models import uid
 from vks_api.query_indexes import INDEXES
 from vks_api.service import Service
+from vks_api.versioning.service import VersionService
 
 from tests.interactive import test_materials
 
@@ -15,6 +16,8 @@ def immutable_rows(connection):
     return {
         table: connection.exec_driver_sql(f'SELECT * FROM "{table}" ORDER BY 1,2').mappings().all()
         for table in (
+            "project_commit",
+            "v5_commit_change",
             "entity",
             "entity_revision",
             "analysis_set_entity",
@@ -33,6 +36,8 @@ def test_existing_sqlite_upgrade_adds_only_indexes_and_is_repeatable(materials):
     pid, aid = projects[0]
     prototype, _documents = test_materials.install(service, owner, manager, pid, aid)
     test_materials.bind(service, owner, pid, aid, prototype, model=True)
+    # ANALYZE writes no statistics for an empty index. Capture real workspace changes.
+    VersionService(service).save_named(owner, pid, {"name": "Before upgrade"}, 0, "index-version")
     credential = service.create_token(owner, pid, {
         "name": "index fixture", "scopes": ["knowledge:read", "knowledge:edit"],
     })
@@ -49,6 +54,7 @@ def test_existing_sqlite_upgrade_adds_only_indexes_and_is_repeatable(materials):
         ))
     with service.engine.begin() as connection:
         before = immutable_rows(connection)
+        assert before["v5_commit_change"]
         connection.exec_driver_sql("DROP INDEX ix_integration_request_checks")
         for table in ("integration_client", "integration_request"):
             connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN check_kind")

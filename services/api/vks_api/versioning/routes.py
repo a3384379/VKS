@@ -17,16 +17,17 @@ from .backup import latest_backup_manifest_status, newest_records
 from .comparison_jobs import ComparisonJobs
 from .contracts import (
     DocumentSnippet,
+    HistoryStatistics,
     ObjectHistory,
     PrototypeFiles,
     RestorePlanOutput,
     RestoreResult,
+    StudioHistoryPage,
     StudioVersionComparison,
     StudioVersionHistory,
     VersionAnswer,
     VersionComparisonTask,
     VersionDomain,
-    VersionHistory,
     VersionIndexStatus,
     VersionInfo,
     VersionSearch,
@@ -195,13 +196,22 @@ def install_versioning(app, service, actor, envelope):
             a, pid, after=after, limit=limit, domain=domain, kind=kind, query=query, statistics=True,
         ))
 
-    @app.get(base + "/history/page", response_model=PrototypeEnvelope[VersionHistory], response_model_exclude_unset=True)
+    @app.get(base + "/history/statistics", response_model=PrototypeEnvelope[HistoryStatistics])
+    def history_statistics(
+        pid: str, request: Request, a: ActorDep, kind: Literal["all", "release", "commit"] = "all",
+        query: Annotated[str | None, Query(max_length=160)] = None,
+    ):
+        return envelope(request, versions.history(a, pid, kind=kind, query=query, statistics_only=True))
+
+    @app.get(base + "/history/page", response_model=PrototypeEnvelope[StudioHistoryPage], response_model_exclude_unset=True)
     def history_page(
         pid: str, request: Request, a: ActorDep, after: str | None = None, limit: Limit = 50,
         domain: VersionDomain | None = None, kind: Literal["all", "release", "commit"] = "all",
         query: Annotated[str | None, Query(max_length=160)] = None,
     ):
-        return envelope(request, versions.history(a, pid, after=after, limit=limit, domain=domain, kind=kind, query=query))
+        return envelope(request, versions.history(
+            a, pid, after=after, limit=limit, domain=domain, kind=kind, query=query, summaries=True,
+        ))
 
     @app.get(base + "/commits/{cid}", response_model=PrototypeEnvelope[VersionInfo], response_model_exclude_unset=True)
     def commit(pid: str, cid: str, request: Request, a: ActorDep):

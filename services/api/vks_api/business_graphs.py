@@ -6,7 +6,7 @@ import os
 from collections import defaultdict
 from functools import cache, partial
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import BackgroundTasks, Depends, Query, Request
@@ -19,6 +19,7 @@ from .business_graph_contracts import (
     BusinessGraphInput,
     GraphDataObject,
     GraphDigest,
+    GraphDirectory,
     GraphEntryResult,
     GraphEvidence,
     GraphEvidenceInput,
@@ -27,6 +28,8 @@ from .business_graph_contracts import (
     GraphImpactSidecar,
     GraphKey,
     GraphMenu,
+    GraphNodeResult,
+    GraphPagePosition,
     GraphScenarioResult,
     GraphScenarioSummary,
     GraphSummary,
@@ -36,7 +39,9 @@ from .business_graph_contracts import (
     indexed,
     walk,
 )
-from .models import Analysis, Release
+from .graph_read_facts import read_facts
+from .models import Analysis, Release, Revision
+from .reading import chunks
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_previews import PrototypePreviews
 from .service import Actor, DomainError, canonical, sha
@@ -253,12 +258,12 @@ class BusinessGraphProjection:
 
     def scenarios(self):
         return [
-            scene
+            self.graph.shown(scene) if isinstance(self.graph, BusinessGraphInput) else scene
             for scene in self.graph.scenarios
             if self.supported(scene) and self.supported(self.steps[scene.start_step])
         ]
 
-    def scenario(self, scene, resolve_prototype, resolve_impact=None, *, gaps_only=False):
+    def scenario(self, scene, resolve_prototype, resolve_impact=None, *, gaps_only=False, canvas=False, node=None, details=False, part=None):
         visible_steps = {key for key in scene.step_keys if self.supported(self.steps[key])}
         adjacency = defaultdict(set)
         edges = []
@@ -270,11 +275,27 @@ class BusinessGraphProjection:
         # A visible node beyond a hidden dependency is not an impact of this
         # scenario unless a separate visible path reaches it.
         reached = walk(scene.start_step, adjacency)
+        if node is not None:
+            if node not in reached:
+                raise missing()
+            step = self.graph.shown(scene, self.steps[node])
+            writes = [] if details else [row for row in self.graph.effects
+                                         if row.step_key == node and self.supported(row)]
+            return GraphNodeResult(
+                effects=writes,
+                data_objects=[self._object(key) for key in dict.fromkeys(row.object_key for row in writes)],
+                has_details=bool(step.knowledge) or len(step.action) > 121,
+                # Only the canvas uses a truncated action. Keep knowledge lazy on the selected node.
+                step=step if details else step.model_copy(update={"knowledge": []}),
+                module=(self.modules[step.module_key].model_copy(update={"prototype_refs": []}) if details
+                        else self._module(step.module_key, resolve_prototype)),
+                evidence=[self.evidence[key] for key in dict.fromkeys(step.evidence_keys)],
+            )
         steps = [self.steps[key] for key in scene.step_keys if key in reached]
         edges = [edge for edge in edges if edge.from_step in reached]
-        effects = [row for row in self.graph.effects if row.step_key in reached and self.supported(row)]
+        effects = [] if canvas else [row for row in self.graph.effects if row.step_key in reached and self.supported(row)]
         effect_keys = {row.key for row in effects}
-        impacts = [
+        impacts = [] if canvas else [
             row for row in self.graph.impacts
             if resolve_impact and row.scenario_key == scene.key and row.source_step_key in reached
             and set(row.source_effect_keys) <= effect_keys and self.supported(row) and resolve_impact(row)
@@ -290,13 +311,18 @@ class BusinessGraphProjection:
             | effect_keys
             | {row.key for row in impacts}
         )
-        gaps = [GraphGapState(key=graph_gap_key(self.graph.graph_key, gap), target_key=gap.target_key,
+        gaps = [] if canvas or part == "related" else [GraphGapState(key=graph_gap_key(self.graph.graph_key, gap), target_key=gap.target_key,
                               question=gap.question, missing_evidence=gap.missing_evidence,
                               progress_note=getattr(gap, "progress_note", None))
                 for gap in self.graph.gaps if gap.target_key in visible_keys and self.supported(gap)]
         if gaps_only:
             return gaps
-        source_keys = {key for row in (scene, *steps, *edges, *effects, *impacts) for key in row.evidence_keys}
+        steps = [self.graph.shown(scene, step) for step in steps]
+        source_keys = set()
+        if part == "related":
+            source_keys = {key for row in (*edges, *effects, *impacts) for key in row.evidence_keys}
+        elif not canvas and not part:
+            source_keys = {key for row in (scene, *steps, *edges, *effects, *impacts) for key in row.evidence_keys}
         forward = {(edge.from_step, edge.to_step) for edge in edges if edge.kind not in ("check", "retry")}
         main_path = [scene.start_step]
         for target in scene.main_path[1:]:
@@ -305,20 +331,25 @@ class BusinessGraphProjection:
             main_path.append(target)
         return GraphScenarioResult(
             key=scene.key,
-            label=scene.label,
+            label=self.graph.shown(scene).label,
             applicability=scene.applicability,
             start_step=scene.start_step,
             terminal_steps=[key for key in scene.terminal_steps if key in reached],
             main_path=main_path,
-            modules=[self._module(key, resolve_prototype) for key in module_keys],
-            steps=steps,
-            transitions=edges,
-            data_objects=[self._object(key) for key in object_keys],
-            effects=effects,
-            impacts=impacts,
+            modules=[] if part else [self.modules[key].model_copy(update={"prototype_refs": []}) if canvas
+                                     else self._module(key, resolve_prototype) for key in module_keys],
+            steps=[] if part else [self._brief(step) for step in steps] if canvas else steps,
+            transitions=[] if part else edges,
+            data_objects=[] if part == "gaps" else [self._object(key) for key in object_keys],
+            effects=[] if part == "gaps" else effects,
+            impacts=[] if part == "gaps" else impacts,
             evidence=[source for key, source in self.evidence.items() if key in source_keys],
             gaps=gaps,
         )
+
+    @staticmethod
+    def _brief(step):
+        return step.model_copy(update={"action": step.action[:121], "knowledge": []})
 
     def _object(self, key):
         obj = self.objects[key]
@@ -343,6 +374,13 @@ def _graph_read_sequence(service, s, actor, pid):
     return None
 
 
+def _document_entities(s, pid, ids):
+    for batch in chunks(dict.fromkeys(ids)):
+        yield from s.execute(select(Revision.id, Revision.entity_id).where(
+            Revision.project_id == pid, Revision.id.in_(batch),
+        ))
+
+
 class BusinessGraphService:
     def __init__(self, service):
         self.previews = PrototypePreviews(service)
@@ -365,6 +403,14 @@ class BusinessGraphService:
 
     def _evidence(self, s, actor, pid, choices, refs):
         ids = {str(key) for row in refs for key in (row.document_revision_id, row.section_revision_id)}
+        facts = s.info.get("vks_graph_read_facts")
+        if facts and all(self.links.service._can(s, actor, pid, scope) for scope in ("source:read", "trace:read")):
+            from .graph_progress_evidence import live_revisions, project_evidence
+
+            current = live_revisions(s, pid, ids)
+            selected = {rid: row for rid, row in current.items() if choices.get(row.entity_id) == rid}
+            verified = project_evidence(self, s, actor, pid, {ref.key: ref for ref in refs}, selected, facts)
+            return {key: row[2] for key, row in verified.items()}
         rows = self.links._rows(
             s, actor, pid, choices, types={"document", "section"}, revision_ids=ids, metadata_only=True,
         )
@@ -422,16 +468,34 @@ class BusinessGraphService:
             self.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
         return tree, root
 
-    def _load_selection(self, s, actor, pid, selection, graph_key, *, entry_target=None):
-        from .versioning.graphs import graph_origin, graph_revision
+    def _load_selection(self, s, actor, pid, selection, graph_key, *, entry_target=None, narrow=False):
+        from .versioning.graphs import graph_revision
 
         tree, root = selection
         ref = tree.find(pid, root, "graphs", graph_key) if graph_key else None
         if ref is None:
             return None
         record = tree.record(ref)
-        analysis, release, choices = graph_origin(self, s, actor, pid, record["release_id"])
+        analysis, release = self.reading.baseline(s, actor, pid, release_id=record["release_id"], graph=True)
         stored = graph_revision(self.links.service, s, pid, record)
+        choices = None
+        if narrow and getattr(release, "graph_read", False):
+            # Request only package roots and cited revisions. Binding projections
+            # and legacy archives can depend on the full selection.
+            from .interactive_targets import package_root_ids, selected_roots
+
+            candidates = [g for g in (stored.graph, getattr(stored, "fallback_graph", None)) if g]
+            if not any(ref.binding_id for g in candidates for module in g.modules for ref in module.prototype_refs):
+                service = self.links.service
+                refs = [*stored.inputs, *(ref for g in candidates for ref in g.evidence)]
+                ids = {str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)}
+                entities = set(package_root_ids(service, s, pid))
+                entities.update(entity for _, entity in _document_entities(s, pid, ids))
+                scoped = release.selections_for(tree, entities)
+                if selected_roots(service, s, pid, scoped):
+                    choices = scoped
+        if choices is None:
+            choices, _ = self.reading.selections(s, analysis, release)
 
         def menu_page(menu):
             page = self._menu_page(s, actor, pid, choices, menu)
@@ -809,8 +873,8 @@ class BusinessGraphService:
         return tree, commit.root_hash
 
     def summary(self, actor, pid, release_id, graph_key, *, aid=None, revision_id=None,
-                 update_job_id=None, meta=None):
-        with self.reading.db() as s:
+                 update_job_id=None, meta=None, canvas=False):
+        with self.reading.db() as s, read_facts(s, pid):
             selection = (self._task_graph_selection(s, actor, pid, aid, graph_key, revision_id, update_job_id)
                          if update_job_id else None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid))
             if meta is not None and aid and not revision_id:
@@ -818,10 +882,10 @@ class BusinessGraphService:
             if revision_id and not update_job_id:
                 loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
             elif selection:
-                loaded = self._load_selection(s, actor, pid, selection, graph_key)
+                loaded = self._load_selection(s, actor, pid, selection, graph_key, narrow=True)
             else:
                 loaded = (
-                    self._load(s, actor, pid, release_id, graph_key, pinned=False) if not aid else None
+                    self._load(s, actor, pid, release_id, graph_key, include_impacts=canvas, pinned=False) if not aid else None
                 )
             if not loaded and revision_id:
                 raise missing()
@@ -850,8 +914,12 @@ class BusinessGraphService:
             scenarios = projection.scenarios()
             keys = {scene.key for scene in scenarios}
             default = graph.default_scenario_key if graph.default_scenario_key in keys else scenarios[0].key
+            initial = self._read_scene(
+                s, actor, pid, loaded, selection, release_id, graph_key, default, aid, revision_id, update_job_id,
+                canvas=True,
+            ) if canvas else None
             return GraphSummary(
-                graph_key=graph.graph_key,
+                initial_scene=initial, graph_key=graph.graph_key,
                 title=graph.title,
                 menu=GraphMenu(
                     label=graph.menu.label, package_key=graph.menu.package_key, page_ref=graph.menu.page_ref
@@ -865,10 +933,8 @@ class BusinessGraphService:
             )
 
     def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None, revision_id=None,
-                 update_job_id=None, meta=None):
-        from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
-
-        with self.reading.db() as s:
+                 update_job_id=None, meta=None, canvas=False, node=None, details=False, part=None, compact=False):
+        with self.reading.db() as s, read_facts(s, pid):
             selection = (self._task_graph_selection(s, actor, pid, aid, graph_key, revision_id, update_job_id)
                          if update_job_id else None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid))
             if meta is not None and aid and not revision_id:
@@ -876,54 +942,81 @@ class BusinessGraphService:
             if revision_id and not update_job_id:
                 loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
             elif selection:
-                loaded = self._load_selection(s, actor, pid, selection, graph_key)
+                loaded = self._load_selection(s, actor, pid, selection, graph_key, narrow=bool(canvas or node))
             else:
                 loaded = (
                     self._load(s, actor, pid, release_id, graph_key, include_impacts=True, pinned=False) if not aid else None
                 )
             if not loaded:
                 raise missing()
-            analysis, release, choices, _, projection = loaded
-            scene = next((item for item in projection.scenarios() if item.key == scenario_key), None)
-            if not scene:
-                raise missing()
-            resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices, selection=selection)
-            result = projection.scenario(scene, resolve, resolve_impact)
-            if result.gaps and (not revision_id or update_job_id):
-                if selection:
-                    tree, root = selection
-                    record = tree.record(tree.find(pid, root, "graphs", graph_key))
-                    if not update_job_id:
-                        workspace, saved = self.reading.baseline(
-                            s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True,
-                        )
-                        choices, _ = self.reading.selections(s, workspace, saved)
-                if not (selection and (release_id or update_job_id)):
-                    target = GraphSupplementTarget(
-                        release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
-                        workspace_graph=(projection.graph, record, choices) if selection else None,
-                    )
-                    GraphSupplements(self).apply_statuses(s, actor, pid, [target])
-                if selection:
-                    current_ids = set(choices.values()) if aid and not update_job_id and not release_id else None
-                    evidence = review_evidence(self, s, actor, pid, choices, record, projection.evidence)
-                    if current_ids is not None:
-                        from .graph_review_sources import proof_evidence
+            return self._read_scene(
+                s, actor, pid, loaded, selection, release_id, graph_key, scenario_key, aid, revision_id,
+                update_job_id, canvas=canvas, node=node, details=details, part=part, compact=compact,
+            )
 
-                        evidence = proof_evidence(self, s, actor, pid, choices, record, evidence)
-                    pending = GraphSupplements(self).pending_reviews(
-                        s, actor, pid, projection.graph, record, choices,
-                    ) if current_ids is not None else set()
-                    for gap in result.gaps:
-                        if gap.key in pending or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)):
-                            gap.status = "待验证"
-                            continue
-                        gap.status = selected_gap_status(
-                            record, gap, evidence, frozen=bool(release_id or update_job_id),
-                        )
+    def _read_scene(self, s, actor, pid, loaded, selection, release_id, graph_key, scenario_key,
+                    aid, revision_id, update_job_id, *, canvas, node=None, details=False, part=None, compact=False):
+        from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
+
+        analysis, release, choices, _, projection = loaded
+        scene = next((item for item in projection.scenarios() if item.key == scenario_key), None)
+        if not scene:
+            raise missing()
+        positions = {} if compact and node and getattr(release, "state_root_hash", None) else None
+        resolve, resolve_impact = self.reference_resolvers(
+            s, actor, pid, analysis, release, choices, selection=selection, positions=positions,
+        )
+        result = projection.scenario(scene, resolve, resolve_impact, canvas=canvas, node=node, details=details, part=part)
+        if node is not None:
+            if compact:
+                result.evidence_count = len(result.evidence)
+                if not details:
+                    primary = {}
+                    for ref in result.evidence:
+                        primary.setdefault(ref.document_revision_id, ref)
+                        if len(primary) == 3:
+                            break
+                    result.evidence = list(primary.values())
+                    result.step = result.step.model_copy(update={"evidence_keys": [r.key for r in result.evidence]})
+                ids = [str(r.document_revision_id) for r in result.evidence]
+                result.document_ids = {UUID(rid): UUID(eid) for rid, eid in _document_entities(s, pid, ids)}
+                result.pages = positions
             return result
+        if result.gaps and (not revision_id or update_job_id):
+            if selection:
+                tree, root = selection
+                record = tree.record(tree.find(pid, root, "graphs", graph_key))
+                if not update_job_id:
+                    workspace, saved = self.reading.baseline(
+                        s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True,
+                    )
+                    choices, _ = self.reading.selections(s, workspace, saved)
+            if not (selection and (release_id or update_job_id)):
+                target = GraphSupplementTarget(
+                    release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
+                    workspace_graph=(projection.graph, record, choices) if selection else None,
+                )
+                GraphSupplements(self).apply_statuses(s, actor, pid, [target])
+            if selection:
+                current_ids = set(choices.values()) if aid and not update_job_id and not release_id else None
+                evidence = review_evidence(self, s, actor, pid, choices, record, projection.evidence)
+                if current_ids is not None:
+                    from .graph_review_sources import proof_evidence
 
-    def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None):
+                    evidence = proof_evidence(self, s, actor, pid, choices, record, evidence)
+                pending = GraphSupplements(self).pending_reviews(
+                    s, actor, pid, projection.graph, record, choices,
+                ) if current_ids is not None else set()
+                for gap in result.gaps:
+                    if gap.key in pending or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)):
+                        gap.status = "待验证"
+                        continue
+                    gap.status = selected_gap_status(
+                        record, gap, evidence, frozen=bool(release_id or update_job_id),
+                    )
+        return result
+
+    def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None, positions=None):
         pages = {}
         packages = None
 
@@ -941,10 +1034,16 @@ class BusinessGraphService:
             if ref.page_ref:
                 if key not in pages:
                     pages[key] = {
-                        row.page["page_ref"]
+                        row.page["page_ref"]: row
                         for row in self.previews._html_pages(s, actor, pid, choices, package_key=key)
                     }
-                return ref if ref.page_ref in pages[key] else None
+                target = pages[key].get(ref.page_ref)
+                if target and positions is not None:
+                    positions[ref.page_ref] = GraphPagePosition(
+                        release_id=release.id, package_id=target.package["id"], sha256=target.package["sha256"],
+                        format=target.package["format"], route=target.page["route"], frame_path=target.page["frame_path"],
+                    )
+                return ref if target else None
             if packages is None:
                 packages = self.links._packages(s, actor, pid, choices, kind="prototype")
             package = next(
@@ -1008,18 +1107,17 @@ def install_business_graphs(app, service, actor, envelope):
     def business_graph_versions(pid: UUID, request: Request, a: ActorDep):
         return envelope(request, graphs.versions(a, str(pid)))
 
-    @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview], response_model_exclude_none=True)
+    @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview | GraphDirectory], response_model_exclude_none=True)
     def business_graph_gap_overview(
         pid: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
-        construction: bool = False, summary: bool = False,
+        construction: bool = False, summary: bool = False, directory: bool = False,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
         service = graphs.links.service
-        from .graph_read_facts import read_facts
 
         with graphs.reading.db() as s, read_facts(s, str(pid), enabled=summary) as facts:
-            result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, session=s)
+            result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, directory=directory, session=s)
             if rid and result.versioned and not summary:
                 checks = workspace_checks(graphs, s, a, str(pid), rid, {m.graph_key for m in result.modules if m.has_graph})
                 for module in result.modules:
@@ -1058,13 +1156,14 @@ def install_business_graphs(app, service, actor, envelope):
         pid: UUID, graph_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
         revision_id: UUID | None = None, update_job_id: UUID | None = None,
+        canvas: bool = False,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
         if update_job_id and (not aid or not revision_id) or revision_id and not (rid or update_job_id):
             raise missing()
         meta = {}
         result = graphs.summary(
-            a, str(pid), rid, graph_key, aid=aid,
+            a, str(pid), rid, graph_key, aid=aid, canvas=canvas,
             revision_id=str(revision_id) if revision_id else None,
             update_job_id=str(update_job_id) if update_job_id else None, meta=meta,
         )
@@ -1079,13 +1178,38 @@ def install_business_graphs(app, service, actor, envelope):
         pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
         revision_id: UUID | None = None, update_job_id: UUID | None = None,
+        canvas: bool = False, part: Literal["gaps", "related"] | None = None,
+    ):
+        if canvas and part:
+            raise DomainError("VKS_INVALID_INPUT", "画布和补充资料须分别读取")
+        rid, aid = require_scope(release_id, analysis_set_id)
+        if update_job_id and (not aid or not revision_id) or revision_id and not (rid or update_job_id):
+            raise missing()
+        meta = {}
+        result = graphs.scenario(
+            a, str(pid), rid, graph_key, scenario_key, aid=aid, canvas=canvas, part=part,
+            revision_id=str(revision_id) if revision_id else None,
+            update_job_id=str(update_job_id) if update_job_id else None, meta=meta,
+        )
+        return envelope(request, result, **meta)
+
+    @app.get(
+        prefix + "/{graph_key}/scenarios/{scenario_key}/nodes/{node_key}",
+        response_model=PrototypeEnvelope[GraphNodeResult],
+        response_model_exclude_none=True,
+    )
+    def business_graph_node(
+        pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, node_key: GraphKey, request: Request, a: ActorDep,
+        release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+        revision_id: UUID | None = None, update_job_id: UUID | None = None,
+        details: bool = False, compact: bool = False,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
         if update_job_id and (not aid or not revision_id) or revision_id and not (rid or update_job_id):
             raise missing()
         meta = {}
         result = graphs.scenario(
-            a, str(pid), rid, graph_key, scenario_key, aid=aid,
+            a, str(pid), rid, graph_key, scenario_key, aid=aid, node=node_key, details=details, compact=compact,
             revision_id=str(revision_id) if revision_id else None,
             update_job_id=str(update_job_id) if update_job_id else None, meta=meta,
         )

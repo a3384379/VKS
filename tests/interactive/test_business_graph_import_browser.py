@@ -131,6 +131,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             expect(gaps.get_by_role("button", name="查看补充资料")).to_have_count(0)
             gap_action.press("Escape")
             expect(gaps).not_to_be_visible()
+            graph_view.locator(".graph-view-options summary").click()
             graph_view.get_by_role("button", name="查看全部数据变化", exact=True).click()
             expect(graph_view.get_by_role("region", name="数据变化表", exact=True)).to_be_visible()
             expect(gaps).not_to_be_visible()

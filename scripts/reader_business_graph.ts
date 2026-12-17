@@ -415,16 +415,40 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     return button;
   }
 
-  function sources(keys: string[], prototypes: PrototypeSource[] = []) {
+  function popupButton(label: string, title: string, render: (body: HTMLElement) => void) {
+    const button = action(label, () => {
+      const dialog = node("dialog", "offline-node-dialog");
+      dialog.setAttribute("aria-label", title);
+      const header = node("div", "offline-graph-panel-title");
+      const maximize = action("最大化", () => {
+        maximize.textContent = dialog.classList.toggle("expanded") ? "还原窗口" : "最大化";
+        dialog.style.removeProperty("width");
+        dialog.style.removeProperty("height");
+      });
+      header.append(node("h2", "", title), maximize, action("关闭", () => dialog.close()));
+      const body = node("div", "offline-node-body");
+      render(body);
+      dialog.append(header, body);
+      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      inspector.append(dialog);
+      dialog.showModal();
+    }, "offline-node-open");
+    button.setAttribute("aria-haspopup", "dialog");
+    return button;
+  }
+
+  function sources(keys: string[], prototypes: PrototypeSource[] = [], all = false) {
     const section = node("section", "offline-graph-sources");
     const local = prototypes.filter(reader.hasPrototype);
     if (local.length) {
       const entries = node("section", "offline-graph-inspector-section");
       entries.setAttribute("aria-label", "关联原型");
       entries.append(node("h3", "", "关联原型"));
-      for (const source of local) {
-        entries.append(sourceCard("prototype", source.label, (opener) => reader.previewPrototype(source, opener)));
-      }
+      const card = (source: PrototypeSource) => sourceCard("prototype", source.label,
+        (opener) => reader.previewPrototype(source, opener));
+      entries.append(...(all ? local : local.slice(0, 2)).map(card));
+      if (!all && local.length > 2) entries.append(popupButton(`全部原型（${local.length}）`, "关联原型",
+        body => body.append(...local.map(card))));
       section.append(entries);
     }
     const wanted = new Set(keys);
@@ -433,13 +457,11 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
       const entries = node("section", "offline-graph-inspector-section");
       entries.setAttribute("aria-label", "关联文档");
       entries.append(node("h3", "", "关联文档"));
-      const more = node("details", "offline-graph-more");
-      if (permitted.length > 3) more.append(node("summary", "", "更多文档依据（" + (permitted.length - 3) + "）"));
-      permitted.forEach((source, index) => {
-        (index < 3 ? entries : more).append(sourceCard("book", source.label,
-          (opener) => reader.previewSection(source, opener), source.document_label, source.claim));
-      });
-      if (permitted.length > 3) entries.append(more);
+      const card = (source: GraphEvidence) => sourceCard("book", source.label,
+        (opener) => reader.previewSection(source, opener), source.document_label, source.claim);
+      entries.append(...(all ? permitted : permitted.slice(0, 3)).map(card));
+      if (!all && permitted.length > 3) entries.append(popupButton(`全部文档依据（${permitted.length}）`, "关联文档",
+        body => body.append(...permitted.map(card))));
       section.append(entries);
     }
     return section.childElementCount ? section : null;
@@ -468,8 +490,56 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
 
   function inspectStep(step: GraphStep) {
     const module = activeScene.modules.find((item) => item.key === step.module_key);
-    inspector.append(node("p", "offline-graph-eyebrow", module?.label ?? "业务步骤"), node("h2", "", step.label));
-    if (step.action) inspector.append(node("p", "offline-graph-description", step.action));
+    const heading = node("div", "offline-graph-panel-title");
+    function details(label: string, first = "业务说明") {
+      return popupButton(label, "节点详情 · " + step.label, body => {
+        const nav = node("nav");
+        nav.setAttribute("aria-label", "节点详情分类");
+        const content = node("div", "offline-node-content");
+        const views = new Map<string, () => void>();
+        views.set("业务说明", () => {
+          const labels = { purpose: "业务说明", precondition: "前置条件", rule: "业务规则", input: "输入", output: "输出",
+            exception: "异常处理", permission: "权限约束", idempotency: "防重复约束" };
+          content.append(node("p", "offline-graph-description", step.action));
+          for (const item of step.knowledge ?? []) appendDetails(content, [[labels[item.kind], item.text]]);
+        });
+        if (changes.length) views.set("数据变化", () => {
+          for (const effect of changes) {
+            content.append(effectLinks([effect]));
+            appendDetails(content, [["字段", effect.field], ["触发条件", effectText(effect.condition)],
+              ["变化前", effectText(effect.before)], ["变化后", effectText(effect.after)]]);
+          }
+        });
+        views.set("关联资料", () => content.append(sources(step.evidence_keys, module?.prototype_refs, true)
+          ?? node("p", "", "此成品未包含相关资料。")));
+        views.set("分支与影响", () => {
+          for (const edge of links) {
+            const target = activeScene.steps.find(row => row.key === edge.to_step);
+            content.append(action(target?.label ?? "下一步", () => select({ kind: "step", key: edge.to_step })),
+              node("p", "offline-graph-description", edge.condition));
+          }
+          for (const impact of activeScene.impacts ?? []) {
+            if (impact.source_step_key === step.key)
+              content.append(sourceCard("graph", impact.label, () => select({ kind: "impact", key: impact.key }), impact.target_label));
+          }
+          if (!content.childElementCount) content.append(node("p", "", "没有可显示的分支或下游影响。"));
+        });
+        function showTab(name: string) {
+          content.replaceChildren();
+          content.scrollTop = 0;
+          for (const tab of nav.querySelectorAll("button")) tab.setAttribute("aria-pressed", String(tab.textContent === name));
+          views.get(name)?.();
+        }
+        for (const name of views.keys()) nav.append(action(name, () => showTab(name)));
+        body.append(nav, content);
+        showTab(first);
+      });
+    }
+    heading.append(node("h2", "", step.label), details("详情"));
+    inspector.append(node("p", "offline-graph-eyebrow", module?.label ?? "业务步骤"), heading);
+    const intro = step.action.split(/(?<=[。！？])|[\r\n]/u, 1)[0];
+    if (intro) inspector.append(node("p", "offline-graph-description",
+      intro.length > 120 ? intro.slice(0, 119) + "…" : intro));
     const changes = activeScene.effects.filter((effect) => effect.step_key === step.key);
     const writes = changes.filter(documentedWrite);
     const reads = changes.filter((effect) => effect.operation === "read");
@@ -491,9 +561,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
       inspector.append(section);
     }
     if (reads.length) {
-      const folded = node("details", "offline-graph-inspector-section business-graph-data-group");
-      folded.append(node("summary", "", `读取资料（${reads.length}）`), effectLinks(reads));
-      inspector.append(folded);
+      inspector.append(details(`读取资料（${reads.length}）`, "数据变化"));
     }
     const links = activeScene.transitions.filter((edge) => edge.from_step === step.key);
     if (links.length) {

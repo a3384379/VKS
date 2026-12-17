@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { ApiError, apiPage } from "../../web/src/api";
+import { useMemo, useEffect, useRef, useState } from "react";
+import { ApiError, api, apiPage } from "../../web/src/api";
 import type { Route } from "./studioNavigation";
 
 type EvidenceKeys = { evidence_keys: string[] };
 
 export type GraphEvidence = {
+  document_id?: string;
+  excerpt?: (release: string) => Promise<GraphExcerptData>;
   key: string;
   label: string;
   document_label: string;
@@ -13,12 +15,46 @@ export type GraphEvidence = {
   section_revision_id: string;
 };
 
+export type GraphPagePosition = {
+  release_id: string; package_id: string; sha256: string; format: string; route: string; frame_path: string[];
+};
+
 export type GraphPrototype = {
+  position?: GraphPagePosition;
   label: string;
   package_key: string;
   page_ref?: string;
   binding_id?: string;
 };
+
+type GraphExcerptData = {
+  document_id: string; document_revision_id: string; section_revision_id: string;
+  markdown: string; next_offset: number | null;
+};
+
+// Short-lived and local to the mounted graph, never shared between accounts.
+export function graphExcerpts(project: string) {
+  const reads = new Map<string, { at: number; promise: Promise<GraphExcerptData> }>();
+  return (source: GraphEvidence, release: string) => {
+    const key = [release, source.document_id, source.document_revision_id, source.section_revision_id].join(":");
+    const prior = reads.get(key);
+    if (prior && performance.now() - prior.at < 30000) return prior.promise;
+    const query = new URLSearchParams({
+      release_id: release, section_revision_id: source.section_revision_id, max_chars: "30000",
+    });
+    const path = `/api/v5/projects/${encodeURIComponent(project)}/documents/${encodeURIComponent(source.document_id!)}/excerpt?${query}`;
+    const promise = api<GraphExcerptData>(path).then(row => {
+      if (row.document_id !== source.document_id || row.document_revision_id !== source.document_revision_id ||
+          row.section_revision_id !== source.section_revision_id) throw new Error("保存版章节与引用不一致。");
+      return row;
+    });
+    reads.delete(key);
+    if (reads.size >= 12) reads.delete(reads.keys().next().value!);
+    reads.set(key, { at: performance.now(), promise });
+    void promise.catch(() => { if (reads.get(key)?.promise === promise) reads.delete(key); });
+    return promise;
+  };
+}
 
 export type GraphMenu = {
   label: string;
@@ -27,6 +63,7 @@ export type GraphMenu = {
 };
 
 export type GraphSummary = {
+  initial_scene?: GraphScenario;
   graph_key: string;
   title: string;
   release_id?: string;
@@ -110,12 +147,6 @@ export function graphTransitionCondition(condition: string) {
   return condition.trim().replace(/^[0-9]{1,9}[.)][ \t]+/u, "");
 }
 
-export function graphNodeIntroduction(action: string) {
-  const text = action.trim();
-  const first = text.match(/^[^\r\n]*?[。！？]/u)?.[0] || text.split(/\r?\n/u, 1)[0];
-  return first.length > 120 ? `${first.slice(0, 119)}…` : first;
-}
-
 export function primaryGraphDocuments(evidence: GraphEvidence[]) {
   const documents = new Set<string>();
   return evidence.filter((source) => {
@@ -149,6 +180,7 @@ export type GraphGenerationAvailability = {
 };
 
 export type GraphGenerationPreview = {
+  adjusted?: boolean;
   stale?: boolean;
   preview_id: string;
   release_id: string;
@@ -343,12 +375,72 @@ export function graphDestination(
   };
 }
 
+// Shared only by a mounted graph reader. A foreground click can take
+// ownership of a pending idle read without issuing a second request.
+function graphReads<T>() {
+  const ready = new Map<string, GraphResult<T>>();
+  const pending = new Map<string, {
+    controller: AbortController;
+    promise: ReturnType<typeof apiPage<T>>;
+    readers: number;
+  }>();
+  function subscribe(path: string, receive: (result: GraphResult<T>, sequence?: number) => void) {
+    const cached = ready.get(path);
+    if (cached) {
+      receive(cached);
+      return;
+    }
+    let entry = pending.get(path);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = apiPage<T>(path, { cache: "no-store", signal: controller.signal });
+      entry = { controller, promise, readers: 0 };
+      pending.set(path, entry);
+    }
+    const active = entry;
+    active.readers++;
+    let released = false;
+    const finish = () => {
+      if (pending.get(path) === active) pending.delete(path);
+    };
+    void active.promise.then(({ data, meta }) => {
+      finish();
+      if (released) return;
+      const result: GraphResult<T> = { phase: "ready", data,
+        snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined };
+      if (ready.size >= 32 && !ready.has(path)) ready.delete(ready.keys().next().value!);
+      ready.set(path, result);
+      receive(result, typeof meta.graph_read_sequence === "number" ? meta.graph_read_sequence : undefined);
+    }, (error: unknown) => {
+      finish();
+      if (!released) receive({ phase: error instanceof ApiError && [403, 404].includes(error.status)
+        ? "unavailable" : "failed" });
+    });
+    return () => {
+      released = true;
+      active.readers--;
+      queueMicrotask(() => {
+        if (!active.readers && pending.get(path) === active) {
+          finish();
+          active.controller.abort();
+        }
+      });
+    };
+  }
+  return { subscribe, ready };
+}
+
 export function useGraphResource<T>(
   path: string,
   retry: string | number = 0,
   backgroundRevision: number | string = 0,
-    onRead?: (sequence: number) => void,
+  onRead?: (sequence: number) => void,
+  cacheScope?: string,
+  adjacent = "",
 ): GraphResult<T> {
+  // Paths include graph and revision. Scope and refresh changes evict the whole reader.
+  const cache = useMemo(() => cacheScope ? graphReads<T>() : undefined,
+    [cacheScope, retry, backgroundRevision]);
   const read = useRef(onRead);
   useEffect(() => { read.current = onRead; }, [onRead]);
   const [request, setRequest] = useState<{
@@ -361,6 +453,10 @@ export function useGraphResource<T>(
   if (!current) setRequest({ path, retry, result: { phase: "loading" } });
   useEffect(() => {
     if (!path) return;
+    if (cache) return cache.subscribe(path, (result, sequence) => {
+      setRequest({ path, retry, result });
+      if (sequence !== undefined) read.current?.(sequence);
+    });
     const controller = new AbortController();
     const resolve = (result: GraphResult<T>) => {
       if (controller.signal.aborted) return;
@@ -383,7 +479,27 @@ export function useGraphResource<T>(
         resolve({ phase: unavailable ? "unavailable" : "failed" });
       });
     return () => controller.abort();
-  }, [path, retry, backgroundRevision]);
+  }, [path, retry, backgroundRevision, cache]);
+  const settled = current && request.result.phase === "ready";
+  useEffect(() => {
+    if (!settled || !cache || !adjacent || cache.ready.has(adjacent) || document.hidden) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+    let release: (() => void) | undefined;
+    let idle: number | undefined;
+    const load = () => {
+      if (!document.hidden) release = cache.subscribe(adjacent, () => {});
+    };
+    const timer = window.setTimeout(() => {
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(load);
+      else load();
+    }, 750);
+    return () => {
+      clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      release?.();
+    };
+  }, [cache, adjacent, settled]);
   return current ? request.result : { phase: "loading" };
 }
 

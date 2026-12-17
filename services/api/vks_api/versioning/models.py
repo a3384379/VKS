@@ -72,7 +72,10 @@ class ProjectHead(Base):
 
 class CommitChange(Base):
     __tablename__ = "v5_commit_change"
-    __table_args__ = (Index("ix_v5_change_history", "project_id", "stable_id", "sequence"),)
+    __table_args__ = (
+        Index("ix_v5_change_history", "project_id", "stable_id", "sequence"),
+        Index("ix_v5_change_project_commit", "project_id", "commit_id", "collection", "stable_id"),
+    )
 
     commit_id: Mapped[str] = mapped_column(ForeignKey("project_commit.id"), primary_key=True)
     collection: Mapped[str] = mapped_column(String(64), primary_key=True)

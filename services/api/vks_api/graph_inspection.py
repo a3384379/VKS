@@ -268,7 +268,10 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
         scenes = {}
         # Resolve downstream targets against all readable menus, even for a single requested source.
         selected = {form.graph_key} if form.graph_key else set(form.graph_keys)
-        overview = gap_overview(graphs, actor, pid, rid, aid, session=s, scene_sink=scenes, scene_keys=selected)
+        # Inspection never links to the editable checklist. Resolving it can
+        # otherwise reopen every historical source snapshot in the project.
+        overview = gap_overview(graphs, actor, pid, rid, aid, session=s, scene_sink=scenes,
+                                scene_keys=selected, include_checklist=False)
         modules = [m for m in overview.modules if (not selected or m.graph_key in selected)
                    and (not (form.scenario_key or form.step_key) or any(
             (not form.scenario_key or x.key == form.scenario_key)

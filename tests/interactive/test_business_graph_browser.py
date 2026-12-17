@@ -211,8 +211,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(module_search).not_to_be_visible()
             module_list.get_by_role("button", name="展开图谱模块").click()
             expect(module_search).to_be_visible()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="收起节点详情", exact=True).click()
             expect(page.locator(".business-graph-details-slot")).not_to_be_visible()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="展开节点详情", exact=True).click()
             expect(page.locator(".business-graph-details-slot")).to_be_visible()
             opened = parse_qs(urlsplit(page.url).fragment)
@@ -796,6 +798,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(effect_node).to_have_attribute("aria-pressed", "true")
             assert parse_qs(urlsplit(page.url).fragment)["panel"] == ["impact"]
             flow_tab.click()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为列表", exact=True).click()
             node = page.get_by_role("button", name=f"试点菜单 {long_step}", exact=True)
             expect(node).to_be_visible()
@@ -823,10 +826,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                             Math.abs((rect[before] + rect[after]) / 2 - midpoint) <= 1
                         );
                 }""", width == 390)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为画布", exact=True).click()
             canvas.get_by_role("button", name="全屏查看", exact=True).click()
             expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
             fullscreen.get_by_role("button", name="退出全屏", exact=True).click()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为列表", exact=True).click()
             expect(edge).to_be_visible()
             page.set_viewport_size({"width": 1330, "height": 840})
@@ -837,21 +842,27 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(scenarios.get_by_role("button", name="收款待确认")).to_have_count(0)
             main_path = page.get_by_role("list", name="主路径", exact=True)
             expect(main_path.get_by_text("收款待确认", exact=True)).to_have_count(0)
-            branch_summary = page.locator(".business-graph-branches summary")
+            branch_summary = page.locator(".business-graph-branches > button")
             expect(branch_summary).to_contain_text("收款待确认")
             branch_summary.click()
             page.get_by_role("button", name="查看目标步骤 收款待确认", exact=True).click()
             expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="查看全部数据变化", exact=True).click()
             expect(page.get_by_role("region", name="数据变化表")).to_contain_text("收款待确认 · 分支")
             page.get_by_role("button", name="业务流程", exact=True).click()
             node.click()
             # Native details hide descendants but do not normally defer their rendering.
             expect(details.locator('[aria-label="此步骤的分支"]')).to_have_count(0)
-            details.get_by_text("更多节点详情", exact=True).click()
-            expect(details.get_by_role("region", name="此步骤的分支").get_by_role(
+            details.get_by_role("button", name="详情", exact=True).click()
+            node_dialog = page.get_by_role("dialog", name=re.compile("节点详情"))
+            node_dialog.get_by_role("button", name="分支与影响").click()
+            expect(node_dialog.get_by_role("region", name="此步骤的分支").get_by_role(
                 "button", name="收款待确认", exact=False,
             )).to_be_visible()
+            node_dialog.get_by_role("button", name="最大化窗口").click()
+            page.keyboard.press("Escape")
+            expect(node_dialog).to_have_count(0)
             expect(prototypes.get_by_role("button", name="打开详情原型", exact=True)).to_be_visible()
             expect(documents.get_by_role("button")).to_have_count(1)
             expect(prototypes.get_by_role("button")).to_have_count(1)
@@ -860,6 +871,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert graph_hash["release"] == [new_release_id] and graph_hash["step"] == ["check"]
             original_url = page.url
             document_source = documents.get_by_role("button", name="原单核对", exact=False)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为画布", exact=True).click()
             canvas.get_by_role("button", name="全屏查看", exact=True).click()
             fullscreen.get_by_role("button", name="打开节点详情", exact=True).click()
@@ -867,11 +879,13 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             document_source.click()
             document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)
             expect(document_preview.locator("#section-" + section_id)).to_be_in_viewport()
+            expect(document_preview.locator("header")).to_have_css("background-color", "rgb(246, 247, 251)")
             page.keyboard.press("Escape")
             expect(document_preview).to_have_count(0)
             expect(document_source).to_be_focused()
             page.keyboard.press("Escape")
             expect(fullscreen).to_have_count(0)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为列表", exact=True).click()
             document_source.scroll_into_view_if_needed()
             graph_scroll = page.locator(".business-graph").evaluate("node => node.scrollTop")
@@ -1124,6 +1138,48 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             mobile_switch.click()
             expect(pilot_module).to_have_attribute("aria-current", "page")
             assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+            # Simulate an older source release while retaining the real API for
+            # catalog, package content and read-only positioning.
+            def use_older_source(route):
+                response = route.fetch()
+                payload = response.json()
+                payload["data"]["source_release_id"] = release_id
+                route.fulfill(response=response, json=payload)
+
+            page.set_viewport_size({"width": 1330, "height": 840})
+            page.route("**/business-graphs/browser-pilot?*", use_older_source)
+            page.goto(url + "/?cross=preview#" + urlencode({**direct_saved_graph, "release": new_release_id}))
+            expect(prototype_source).to_be_visible()
+            before_preview = page.url
+            with page.expect_request(lambda request: "/interactive/catalog?" in request.url and
+                                     parse_qs(urlsplit(request.url).query).get("release_id") == [release_id]):
+                prototype_source.click()
+            expect(preview_frame.get_by_role("heading", name="收款详情", exact=True)).to_be_visible(timeout=10000)
+            assert page.url == before_preview
+            page.keyboard.press("Escape")
+            expect(prototype_source).to_be_focused()
+
+            # Delay the next node while the user returns to the already cached
+            # one. Highlighting and the old node's sources must not wait for it.
+            graph_reads.clear()
+            page.on("request", remember_graph_read)
+            delayed = "**/scenarios/second/nodes/pending?*"
+            held.clear()
+            page.route(delayed, lambda route: held.append(route))
+            try:
+                with page.expect_request(delayed):
+                    branch.click()
+                expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+                expect(details.get_by_text("正在读取节点资料…")).to_be_visible()
+                long_node.click()
+                expect(details.get_by_role("heading", name=long_step, exact=True)).to_be_visible()
+                expect(prototype_source).to_be_visible()
+                assert graph_reads == ["browser-pilot/scenarios/second/nodes/pending"]
+            finally:
+                for interrupted in held:
+                    interrupted.abort()
+                page.unroute(delayed)
+                page.remove_listener("request", remember_graph_read)
             assert not page_errors
         finally:
             browser.close()

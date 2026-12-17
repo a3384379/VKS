@@ -100,7 +100,7 @@ await writeFile(
   resolve(checkout, "client/index.html"),
   html.replace("</head>", `${hostedMarker}<meta name="vks-document-assistant" content="/assets/${shellFile}">${diagramMeta.map(({ meta }) => meta).join("")}</head>`),
 );
-for (const item of ["worker.mjs", "build.mjs"]) {
+for (const item of ["worker.mjs", "build.mjs", "studio-cache.js"]) {
   await cp(new URL(item, import.meta.url), resolve(checkout, item));
 }
 await writeFile(resolve(checkout, "package.json"), JSON.stringify({
