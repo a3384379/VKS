@@ -73,7 +73,7 @@ export function isStudioApi(path, method) {
 }
 
 export function isStudioAsset(path) {
-  return path === "/" || path === "/index.html" || path === "/diagram-frame.html" || ASSET.test(path);
+  return path === "/" || path === "/studio-cache.js" || path === "/index.html" || path === "/diagram-frame.html" || ASSET.test(path);
 }
 
 function problem(status, code, message) {

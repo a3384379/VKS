@@ -99,6 +99,21 @@ export default defineConfig(({ mode, command }) => ({
   build: {
     manifest: true,
     rollupOptions: {
+      output: {
+        // Keep the framework independent of changing application hashes and
+        // avoid a separate network request for each shared icon.
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (/\/node_modules\/(react|react-dom|scheduler|lucide-react)\//.test(id)
+              || id.includes("commonjsHelpers.js") || id.includes("vite/preload-helper") || id.includes("vite/modulepreload-polyfill")) {
+            return "studio-runtime";
+          }
+          if (/\/studio\/src\/(GraphFullscreenDetails|GraphDataChanges|graphEvolutionPath|businessGraphCanvasLayout)\.(css|tsx?)$/.test(id)
+              || /\/studio\/src\/BusinessGraph(Canvas|View)\.css$/.test(id)) return "graph-shared";
+          if (/\/studio\/src\/(TaskTiming|taskEstimate|dialogFocus)\.tsx?$/.test(id)
+              || id.endsWith("/assistant-runtime/src/floating.ts")) return "studio-controls";
+        },
+      },
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         diagram: fileURLToPath(

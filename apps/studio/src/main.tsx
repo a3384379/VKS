@@ -11,6 +11,27 @@ import { parseStudioRoute, useStudioNavigation } from "./studioNavigation";
 import { DirectorySession } from "./DirectorySession";
 import "./entry.css";
 
+// Scope registration to the hosted build. Browser policy or a deployment
+// without service workers must never block startup.
+if (document.querySelector('meta[name="vks-hosted-studio"]') && "serviceWorker" in navigator) {
+  const workers = navigator.serviceWorker;
+  const firstVisit = !workers.controller;
+  void workers.register("/studio-cache.js", { updateViaCache: "none" }).then(async () => {
+    if (!firstVisit) return;
+    const registration = await workers.ready;
+    // Assets that started before the worker took control may already be in
+    // the HTTP cache. Only send static paths, never page or API URLs.
+    window.setTimeout(() => {
+      const paths = performance.getEntriesByType("resource").flatMap(({ name }) => {
+        const url = new URL(name, location.href);
+        return url.origin === location.origin && !url.search && url.pathname.startsWith("/assets/")
+          ? [url.pathname] : [];
+      });
+      registration.active?.postMessage({ type: "warm-static", paths });
+    }, 1000);
+  }).catch(() => {});
+}
+
 const loadWorkspace = () => import("./Workspace");
 
 {

@@ -1,7 +1,8 @@
 import { graphExcerpts, type GraphPagePosition } from "./businessGraph";
 import { ReferenceDialog } from "./ReferencePreview";
-import BusinessGraphEvolution, { evolutionPath, type EvolutionFacts } from "./BusinessGraphEvolution";
-import { type ReactNode, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { EvolutionFacts } from "./BusinessGraphEvolution";
+import { evolutionPath } from "./graphEvolutionPath";
+import { type ReactNode, lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   Eye,
@@ -23,7 +24,6 @@ import {
   Sparkles,
   Workflow,
 } from "lucide-react";
-import BusinessGraphGeneration from "./BusinessGraphGeneration";
 import { useGraphDetailsSlot } from "./GraphFullscreenDetails";
 import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
 import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
@@ -56,6 +56,9 @@ import {
 import { GraphCanvas } from "./graphChunks";
 import "./BusinessGraphView.css";
 import { GraphQuickLook } from "./GraphQuickLook";
+
+const BusinessGraphEvolution = lazy(() => import("./BusinessGraphEvolution"));
+const BusinessGraphGeneration = lazy(() => import("./BusinessGraphGeneration"));
 
 export type GraphLocation = Pick<Route, "view"> & Partial<Pick<Route, "release" | "analysis">> &
   (
@@ -851,6 +854,7 @@ export default function BusinessGraphView({
   generationAnalysis,
   canEditGraph = false,
   onEvolutionApplied,
+  onWarmPreview,
   refreshKey = 0,
   assessmentRevision,
   onSummary,
@@ -871,6 +875,7 @@ export default function BusinessGraphView({
   generationAnalysis: string;
   canEditGraph?: boolean;
   onEvolutionApplied?: () => void;
+  onWarmPreview?: (hasDocument: boolean) => void;
   refreshKey?: number;
   assessmentRevision?: number;
   onSummary?: () => void;
@@ -1090,13 +1095,21 @@ export default function BusinessGraphView({
   const savedRelease = summary?.source_release_id;
   useEffect(() => {
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (!savedRelease || !firstDocument || !documentId || connection?.saveData ||
-        connection?.effectiveType?.includes("2g") || quickLook) return;
+    if (connection?.saveData || connection?.effectiveType?.includes("2g") || quickLook ||
+        node.phase !== "ready") return;
+    // Keep preview parsing and its fetches off the canvas critical path.
+    const warm = window.setTimeout(() => {
+      if (!document.hidden) onWarmPreview?.(!!firstDocument);
+    }, 300);
+    if (!savedRelease || !firstDocument || !documentId) return () => window.clearTimeout(warm);
     const timer = window.setTimeout(() => {
       if (!document.hidden) void excerpts({ ...firstDocument, document_id: documentId }, savedRelease).catch(() => {});
     }, 1250);
-    return () => window.clearTimeout(timer);
-  }, [firstDocument, documentId, savedRelease, excerpts, quickLook]);
+    return () => {
+      window.clearTimeout(warm);
+      window.clearTimeout(timer);
+    };
+  }, [node.phase, nodePath, firstDocument, documentId, savedRelease, excerpts, quickLook, onWarmPreview]);
   const selectedEdge = scene?.transitions.find((row) => row.key === route.edge);
   const selectedEffect = scene?.effects.find((row) => row.key === route.effect);
   const selectedImpact = scene?.impacts?.find((row) => row.key === route.impact);
@@ -1435,39 +1448,41 @@ export default function BusinessGraphView({
           <div className="business-graph-details-slot" ref={detailSlot.attach} />
           {detailView}
         </div>
-        {canEvolve && evolutionGraph === graphPath && scene && (
-          <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}
-            graph={route.graph} scene={scene} initialStep={selectedStep?.key}
-            onClose={() => setEvolutionGraph("")} onApplied={(step) => {
-              setEvolutionGraph("");
-              onNavigate({ step, edge: "", effect: "", impact: "" }, readingPosition());
-              onEvolutionApplied?.();
-            }} />
-        )}
-        {generationOpen && summary && (
-          <BusinessGraphGeneration
-            key={route.graph_job || graphPath}
-            initialJob={route.graph_job}
-            route={route}
-            endpoint={generationEndpoint}
-            scope={generationScope}
-            status={generation}
-            appendRelease={appendRelease}
-            appendStatus={appendStatus}
-            appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
-            readReleaseNo={summary.release_no}
-            onClose={() => {
-              setGenerationGraph("");
-              if (route.graph_job) onNavigate({ graph_job: "" }, readingPosition());
-            }}
-            onSaved={(saved) => {
-              setGenerationGraph("");
-              setRetry((value) => value + 1);
-              onSaved(summary.source_release_id && route.analysis
-                ? { ...saved, analysis_set_id: route.analysis } : saved, summary.menu);
-            }}
-          />
-        )}
+        <Suspense fallback={<p role="status">正在加载图谱工具…</p>}>
+          {canEvolve && evolutionGraph === graphPath && scene && (
+            <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}
+              graph={route.graph} scene={scene} initialStep={selectedStep?.key}
+              onClose={() => setEvolutionGraph("")} onApplied={(step) => {
+                setEvolutionGraph("");
+                onNavigate({ step, edge: "", effect: "", impact: "" }, readingPosition());
+                onEvolutionApplied?.();
+              }} />
+          )}
+          {generationOpen && summary && (
+            <BusinessGraphGeneration
+              key={route.graph_job || graphPath}
+              initialJob={route.graph_job}
+              route={route}
+              endpoint={generationEndpoint}
+              scope={generationScope}
+              status={generation}
+              appendRelease={appendRelease}
+              appendStatus={appendStatus}
+              appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
+              readReleaseNo={summary.release_no}
+              onClose={() => {
+                setGenerationGraph("");
+                if (route.graph_job) onNavigate({ graph_job: "" }, readingPosition());
+              }}
+              onSaved={(saved) => {
+                setGenerationGraph("");
+                setRetry((value) => value + 1);
+                onSaved(summary.source_release_id && route.analysis
+                  ? { ...saved, analysis_set_id: route.analysis } : saved, summary.menu);
+              }}
+            />
+          )}
+        </Suspense>
       </div>
     </section>
   );

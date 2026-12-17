@@ -4,8 +4,8 @@ import type { GraphScenario } from "./businessGraph";
 import { ReferenceDialog } from "./ReferencePreview";
 import "./BusinessGraphEvolution.css";
 
-export const evolutionPath = (project: string) =>
-  `/api/v5/projects/${encodeURIComponent(project)}/graph-evolution`;
+import { evolutionPath } from "./graphEvolutionPath";
+export { evolutionPath };
 
 const kinds = {
   rule: "补充业务规则",

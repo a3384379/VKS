@@ -390,6 +390,14 @@ const GraphPrototypePreview = preloadable<React.ComponentProps<typeof import("./
   import("./BusinessGraphSourcePreview").then(({ GraphPrototypePreview }) => ({ default: GraphPrototypePreview })),
 );
 const PrototypeDirectory = lazy(() => import("./PrototypeDirectory"));
+function warmGraphPreview(hasDocument: boolean) {
+  GraphPrototypePreview.preload();
+  if (hasDocument) {
+    GraphDocumentPreview.preload();
+    preloadMarkdown();
+  }
+}
+
 const BusinessGraphView = preloadable(() => import("./BusinessGraphView"));
 const GraphManagementPanel = lazy(() => import("./GraphManagementPanel"));
 const BusinessGraphSwitcher = preloadable(() => import("./BusinessGraphSwitcher"));
@@ -436,16 +444,6 @@ export default function Workspace({
     if (!route.graph_revision) BusinessGraphSwitcher.preload();
     if (!window.matchMedia("(max-width: 759px)").matches) GraphCanvas.preload();
   }, [inGraphLanding, inBusinessGraph, route.graph_revision]);
-  useEffect(() => {
-    if (!inBusinessGraph) return;
-    const timer = window.setTimeout(() => {
-      if (document.hidden) return;
-      GraphDocumentPreview.preload();
-      GraphPrototypePreview.preload();
-      preloadMarkdown();
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [inBusinessGraph]);
   const [projectTasksOpen, setProjectTasksOpen] = useState(0);
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
@@ -4848,6 +4846,7 @@ export default function Workspace({
                 }}
               />}
               <BusinessGraphView
+                onWarmPreview={warmGraphPreview}
                 key={`${accountId}:${route.project}`}
                 route={route}
                 generationAnalysis={graphGapsAnalysis}
