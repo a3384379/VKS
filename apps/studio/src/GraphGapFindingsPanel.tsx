@@ -1,3 +1,4 @@
+import { GapEvidenceList } from "./GapEvidenceList";
 import { useState } from "react";
 import { ArrowRight, Clipboard } from "lucide-react";
 import { useGraphResource, type GraphGapItem, type GraphGapLocation, type GraphGapModule, type GraphGapOverview } from "./businessGraph";
@@ -205,15 +206,9 @@ export function GraphGapFindingsPanel({ project, projectName, overview, run, mod
                 })}>{finding.document_label} · {finding.section_label}</button>
               </div>)}
             </details>}
-            {!!row.gap?.evidence.length && <details>
-              <summary>现有资料线索</summary>
-              <ul>{row.gap.evidence.map((source) => <li key={source.key}>
-                {release && moduleKey ? <button type="button" onClick={() => onSource({
-                  view: "documents", analysis: "", release, doc: source.document_revision_id,
-                  section: source.section_revision_id, reader: "standard",
-                })}>{source.document_label} · {source.label}</button> : <>{source.document_label} · {source.label}</>}
-              </li>)}</ul>
-            </details>}
+            {row.gap && <GapEvidenceList title="现有资料线索" evidence={row.gap.evidence}
+              onSource={onSource} analysis={overview.analysis_set_id}
+              release={overview.release_id || (overview.analysis_set_id ? "" : release)} />}
           </li>;
         })}
       </ul>;

@@ -59,6 +59,7 @@ export function buildBusinessGraphGapPrompt(
         review_detail: gap.review_detail,
         locations: gap.locations,
         evidence: gap.evidence.map((source) => ({
+          evidence_key: source.key,
           document_label: source.document_label,
           section_label: source.label,
           document_revision_id: source.document_revision_id,

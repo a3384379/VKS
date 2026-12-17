@@ -239,7 +239,7 @@ class BusinessGraphProjection:
         # visibility must not make the combined summary discoverable.
         return all(key in self.evidence for key in record.evidence_keys)
 
-    def gap_evidence(self, evidence=None):
+    def gap_evidence(self, evidence=None, *, by_chapter=True):
         evidence = self.evidence if evidence is None else evidence
         sources = defaultdict(dict)
         for gap in self.graph.gaps:
@@ -247,7 +247,8 @@ class BusinessGraphProjection:
                 visible = sources[graph_gap_key(self.graph.graph_key, gap)]
                 for key in gap.evidence_keys:
                     row = evidence[key]
-                    visible.setdefault((row.document_revision_id, row.section_revision_id), row)
+                    identity = (row.document_revision_id, row.section_revision_id) if by_chapter else key
+                    visible.setdefault(identity, row)
         return {key: list(rows.values()) for key, rows in sources.items()}
 
     def scenarios(self):

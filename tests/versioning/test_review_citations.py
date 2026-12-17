@@ -45,6 +45,7 @@ def test_focus_changes_for_same_chapter_and_round_trips(x, monkeypatch):
     calls = model(monkeypatch, lambda item, n: focused(item))
     first, _ = x.submit(rid, dict(ev, claim=ANSWER))
     assert first["status"] == "已核实", first.get("review_notice")
+    assert [v["claim"] for v in first["evidence"] if v["key"] == "receipt"] == [ANSWER]
     second, _ = x.submit(rid, dict(ev, claim=SECOND, key="second"))
     assert second["gap_id"] == first["gap_id"] and second["key"] == first["key"]
     assert len(calls) == 2 and calls[0]["excerpts"] == calls[1]["excerpts"]
@@ -55,6 +56,9 @@ def test_focus_changes_for_same_chapter_and_round_trips(x, monkeypatch):
     assert not receipt["auto_evolution_triggered"]
     frozen = overview(x, x.snapshot("verified"))["gaps"][0]
     for row in (second, x.read(), frozen):
+        same_section = [v for v in row["evidence"] if v["section_revision_id"] == ev["section_revision_id"]]
+        assert [(v["key"], v["claim"]) for v in same_section] == [("receipt", ANSWER), ("second", SECOND)]
+        assert (row["gap_id"], row["key"]) == (first["gap_id"], first["key"])
         assert row["status"] == "已核实"
         assert {v["key"]: v["claim"] for v in row["verification_evidence"]} == {"receipt": ANSWER, "second": SECOND}
         state = row["assessment_state"]
@@ -210,3 +214,21 @@ def test_multi_chapter_evidence_survives_background_scan(x, monkeypatch):
         assert {v["key"]: v["claim"] for v in row["verification_evidence"]} == expected
         assert row["assessment_state"]["validity"] == "current"
     assert len(calls) == 1
+
+
+@gap
+def test_open_gap_lists_each_same_chapter_reference_without_reassessment(x):
+    ev, _ = x.add_doc(ANSWER + "\n" + SECOND)
+    rid = x.snapshot("base")
+    x.change(rid, x.public)
+    before = x.read()
+    refs = [dict(ev, key="first", claim=ANSWER), dict(ev, key="second", claim=SECOND)]
+    submitted, _ = x.submit(rid, ev, evidence=refs, reassess=False)
+    workspace = overview(x)["gaps"][0]
+    frozen = overview(x, x.snapshot("supplemented"))["gaps"][0]
+    expected = [(v["key"], v["claim"]) for v in before["evidence"] + refs]
+    for row in (submitted, x.read(), workspace, frozen):
+        assert row["status"] != "已核实"
+        assert (row["gap_id"], row["key"]) == (before["gap_id"], before["key"])
+        assert [(v["key"], v["claim"]) for v in row["evidence"]] == expected
+    assert not x.calls
