@@ -75,6 +75,12 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     assert.equal(received[7].path, preview);
     assert.equal(received[7].headers["x-csrf-token"], "csrf");
     assert.equal(received.length, 8);
+    for (const endpoint of ["page", "statistics"]) {
+      const path = "/api/v5/projects/fixture/history/" + endpoint;
+      assert.equal((await fetch(new URL(path + "?limit=10", url), { headers })).status, 200);
+      assert.equal(received.at(-1).path, path + "?limit=10");
+      assert.equal((await call(path, {})).status, 404);
+    }
   } finally {
     lines.close();
     gateway.kill();

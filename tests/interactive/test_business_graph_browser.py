@@ -104,6 +104,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
         "evidence": [{"key": "handbook", "claim": "读原单规则", "document_revision_id": document_id,
                       "section_revision_id": section_id, "content_sha256": section_hash}],
     }
+    graph["steps"][1]["action"] = "flowchart LR\n A[核对订单] --> B[完成]"
+    graph["steps"][1]["knowledge"] = [{
+        "kind": "rule", "evidence_key": "handbook", "text": "```mermaid\nflowchart TD\n A --> B\n```",
+    }]
     graph_dir = service.data_dir / "business-graphs"
     graph_dir.mkdir(mode=0o700)
     write_private_file(graph_dir / f"{release_id}.json", BusinessGraphInput.model_validate(graph).model_dump_json().encode())
@@ -856,6 +860,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(details.locator('[aria-label="此步骤的分支"]')).to_have_count(0)
             details.get_by_role("button", name="详情", exact=True).click()
             node_dialog = page.get_by_role("dialog", name=re.compile("节点详情"))
+            expect(node_dialog.get_by_role("img", name="Mermaid 图表")).to_have_count(2, timeout=15000)
             node_dialog.get_by_role("button", name="分支与影响").click()
             expect(node_dialog.get_by_role("region", name="此步骤的分支").get_by_role(
                 "button", name="收款待确认", exact=False,

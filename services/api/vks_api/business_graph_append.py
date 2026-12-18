@@ -90,12 +90,13 @@ def append_scenarios(base, addition, namespace):
     return graph, list(remap["scenarios"].values())
 
 
-def append_inputs(existing, incoming):
+def append_inputs(existing, incoming, *, scoped=False):
     inputs = {}
     for row in (*existing, *incoming):
         identity = (row.document_revision_id, row.section_revision_id, row.content_sha256)
         inputs.setdefault(identity, row)
-    if len(inputs) > 120:
+    # Scoped previews retain the complete, already authorized graph.
+    if not scoped and len(inputs) > 120:
         raise DomainError("VKS_LIMIT_EXCEEDED", "合并后的来源记录超过容量，请缩小新增场景的范围", 413)
     return [
         row.model_copy(update={"key": f"input-{index}"})

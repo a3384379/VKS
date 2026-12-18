@@ -5,7 +5,7 @@ import type { Viewport } from "@xyflow/react";
 import { GraphQuickLook } from "../apps/studio/src/GraphQuickLook";
 import BusinessGraphCanvas from "../apps/studio/src/BusinessGraphCanvas";
 import { DataOverview, documentedWrite, effectText, operationNames } from "../apps/studio/src/GraphDataChanges";
-import { isTableRow } from "../apps/studio/src/graphExcerptSyntax";
+import { graphMarkdownSource, hasGraphMarkdown, isTableRow } from "../apps/studio/src/graphExcerptSyntax";
 import "./reader_business_graph.css";
 import type {
   GraphEffect,
@@ -475,7 +475,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     // A single evidence row may be extracted without the table header.
     const columns = isTableRow(text) ? text.trim().split(/(?<!\\)\|/).length - 2 : 0;
     const source = columns > 0 ? `|${" |".repeat(columns)}\n|${" --- |".repeat(columns)}\n${text.trim()}` : text;
-    const body = reader.renderExcerpt(source);
+    const body = reader.renderExcerpt(graphMarkdownSource(source));
     if (columns > 0) body.querySelector("thead")?.remove();
     body.classList.add("offline-graph-excerpt");
     return body;
@@ -663,7 +663,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     const row = node("li");
     const button = action("", () => select(item), "offline-graph-list-row");
     button.append(node("strong", "", label));
-    if (detail) button.append(node("small", "", detail));
+    if (detail && !hasGraphMarkdown(detail)) button.append(node("small", "", detail));
     button.dataset.kind = item.kind;
     button.dataset.key = item.key;
     row.append(button);

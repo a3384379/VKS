@@ -555,9 +555,14 @@ class VectorRag:
         with self.store.db() as db:
             db.execute("CREATE TEMP TABLE allowed(id TEXT PRIMARY KEY)")
             db.executemany("INSERT INTO allowed VALUES (?)", ((cid,) for cid in expected))
+            # Order only the integer rowids, then read the large embeddings
+            # in storage order instead of seeking by hash for every chunk.
             rows = db.execute(
-                "SELECT id,revision,start,content,embedding FROM chunks "
-                "WHERE project=? AND space=? AND id IN (SELECT id FROM allowed)",
+                "WITH selected AS MATERIALIZED ("
+                "SELECT rowid AS rid FROM chunks WHERE project=? AND space=? "
+                "AND id IN (SELECT id FROM allowed) ORDER BY rowid) "
+                "SELECT c.id,c.revision,c.start,c.content,c.embedding FROM selected "
+                "CROSS JOIN chunks c ON c.rowid=selected.rid",
                 (pid, space),
             )
             for cid, revision, start, content, blob in rows:
@@ -1047,6 +1052,24 @@ class VectorRag:
         if settings.enabled:
             self.store.query_vectors(pid, space, keys)
 
+    def _index_counts(self, pid, space, chunks, dimensions):
+        # Only totals are reusable. Callers resolve permissions and the exact
+        # readable revision set afresh, including on every polling request.
+        with self.store.db() as db:
+            epoch = db.execute(
+                "SELECT value FROM chunk_scope_epoch WHERE project=? AND space=?", (pid, space)
+            ).fetchone()
+        key = (pid, space, dimensions, epoch, sha(canonical([c["id"] for c in chunks])))
+        with self.lock:
+            cached = getattr(self.store, "_last_counts", None)
+            if cached and cached[0] == key:
+                return cached[1]
+        known = self._export_vectors(pid, space, chunks, dimensions, encode=False)
+        counts = len(known), len({c["revision"] for c in chunks if c["id"] in known})
+        with self.lock:
+            self.store._last_counts = key, counts
+        return counts
+
     def document_status(self, actor, pid, form):
         """Status for an exact readable Markdown corpus, with no prototype dependency."""
         from .jobs import job_timing
@@ -1071,15 +1094,11 @@ class VectorRag:
         try:
             settings, _, space = self.config(actor, pid)
             data["settings"] = settings.model_dump()
-            known = self._export_vectors(pid, space, chunks, settings.dimensions)
-            data.update(
-                completed=len(known),
-                indexed_chunks=len(known),
-                indexed_sections=len({c["revision"] for c in chunks if c["id"] in known}),
-            )
-            if chunks and len(known) == len(chunks):
+            count, sections = self._index_counts(pid, space, chunks, settings.dimensions)
+            data.update(completed=count, indexed_chunks=count, indexed_sections=sections)
+            if chunks and count == len(chunks):
                 data.update(state="ready", phase="文档向量索引已就绪")
-            elif known:
+            elif count:
                 data.update(state="partial", phase="文档或嵌入模型已更新，需要增量索引")
         except DomainError as error:
             data.update(state="unavailable", phase="请先完成嵌入连接配置", configuration_error=error.message)

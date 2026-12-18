@@ -340,6 +340,7 @@ test("routes VKS 5 version operations through the authenticated Site", async (co
   const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
   const project = "/api/v5/projects/fixture";
   for (const [path, method] of [
+    [project + "/history/page", "GET"], [project + "/history/statistics", "GET"],
     [project + "/history", "GET"], [project + "/versions", "POST"],
     [project + "/versions/workspace", "POST"],
     [project + "/comparisons/queue", "GET"], [project + "/restore-plans/plan/apply", "POST"],
