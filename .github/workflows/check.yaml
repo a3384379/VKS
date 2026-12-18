@@ -1,89 +1,16 @@
-name: VKS checks
+name: VKS full checks
 on:
-  pull_request:
-  push:
-    branches: [main]
-    tags: ['v*']
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      scope: ${{ steps.scope.outputs.scope }}
-      shards: ${{ steps.scope.outputs.shards }}
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 2}
-      - id: scope
-        run: python3 -m scripts.ci_scope
-  windows-collector:
-    needs: plan
-    if: needs.plan.outputs.scope == 'full'
-    runs-on: windows-latest
-    timeout-minutes: 15
-    env:
-      PYTHONUTF8: '1'
-      VKS_TASK_MODE: local
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - uses: astral-sh/setup-uv@v6
-        with: {enable-cache: true}
-      - run: uv sync --frozen --python "$env:pythonLocation/python.exe"
-      - run: uv run python scripts/build_demo.py
-      - run: uv run pytest -q tests/collector tests/v2/test_sync.py tests/v2/test_collector_agent.py tests/v2/test_collector_distribution.py
-      - name: Verify version storage and file-in-use recovery on Windows
-        run: uv run --frozen pytest -q tests/versioning/test_object_store.py tests/versioning/test_commits.py tests/versioning/test_prototype_files.py tests/versioning/test_storage_governance.py
-      - run: uv run python scripts/build_collector_agent.py
-      - name: Install and start the packaged Windows Agent in isolation
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $packageRoot = Join-Path $env:RUNNER_TEMP "vks-agent-$env:GITHUB_RUN_ID"
-          New-Item -ItemType Directory -Path $packageRoot | Out-Null
-          $archives = @(Get-ChildItem output/collector -File -Filter 'vks-collector-*.zip')
-          if ($archives.Count -ne 1) { throw "Expected one collector package" }
-          $archive = $archives[0].FullName
-          $declared = (Get-Content ([IO.Path]::ChangeExtension($archive, '.sha256'))).Split(' ')[0]
-          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
-          if ($declared -ne $actual) { throw 'Agent archive SHA-256 differs' }
-          Expand-Archive $archive -DestinationPath $packageRoot
-          py -3.12 -m venv "$packageRoot/.venv"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$packageRoot/.venv/Scripts/python.exe" -m pip install --require-hashes -r "$packageRoot/requirements.lock.txt"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location $packageRoot
-          & "$packageRoot/.venv/Scripts/python.exe" -c "from pathlib import Path; import tkinter as tk; import packages.collector.agent_gui as gui; assert Path(gui.__file__).resolve().is_relative_to(Path.cwd()); root = tk.Tk(); root.withdraw(); app = gui.CollectorWindow(root, directory=Path('.vks/collector')); app.root.update_idletasks(); app.root.update(); assert not app.consent.get() and not app.schedule.get(); app.close(); print('PACKAGED_AGENT_STARTUP_OK')"
-          $agentExit = $LASTEXITCODE
-          Pop-Location
-          if ($agentExit -ne 0) { exit $agentExit }
-      # Tests, packaging and isolated startup above remain mandatory. Archiving
-      # the verified package may be unavailable when the account storage is full.
-      - name: Archive the verified Windows collector package
-        id: collector_artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: vks-collector-windows
-          path: output/collector/*
-      - name: Report optional collector archive failure
-        if: steps.collector_artifact.outcome == 'failure'
-        shell: pwsh
-        run: |
-          Write-Output '::warning::Windows collector tests, packaging and isolated startup passed, but optional artifact archiving failed. Check the Actions storage quota or artifact service.'
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'Windows collector verification passed. Optional artifact archiving failed; no downloadable CI package is available for this run.'
+  windows:
+    uses: ./.github/workflows/collector.yaml
+  connector:
+    uses: ./.github/workflows/vks-connector.yaml
   frontend:
-    needs: plan
-    if: needs.plan.outputs.scope == 'full' || needs.plan.outputs.scope == 'frontend'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -95,14 +22,12 @@ jobs:
       - run: npm run build
       - run: npm audit --audit-level=high
   verify:
-    needs: plan
-    if: needs.plan.outputs.scope != 'docs'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        pytest-shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+        pytest-shard: [core-a, core-b, core-c, core-d, graph, ui, interactive-a, interactive-b, interactive-c, interactive-d]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -136,8 +61,6 @@ jobs:
       - run: uv run python scripts/build_demo.py
       - run: uv run python -m pytest -p scripts.pytest_ci_shards --vks-ci-shard=${{ matrix.pytest-shard }} -q --durations=15
   rabbitmq:
-    needs: plan
-    if: needs.plan.outputs.scope == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:

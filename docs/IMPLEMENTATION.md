@@ -74,8 +74,6 @@ Mermaid/PlantUML代码块在客户端隔离iframe内渲染，以过滤后的SVG�
 
 ## GitHub 持续集成范围
 
-开发分支推送由 PR 验证，后续提交取消同一 PR 的旧检查。两个工作流都保留 main、v 开头的标签和手动全量运行入口。主线仍提供连接器下载。手动全量检查需分别运行 VKS checks 与 VKS connector packages。
+开发分支在 PR 上执行快速验证。同一 PR 更新后自动取消旧检查。Python 静态检查、契约和少量业务冒烟用例每次执行，涉及前端代码或依赖时再执行 TypeScript 类型检查。合并前在本地获取最新 main，用 git merge-tree --write-tree HEAD origin/main 检查冲突，运行受影响的回归并复核 PR 当前提交和审查意见。
 
-PR 按合并结果对第一父提交的完整路径差异选择任务。仅 README、AGENTS 和升级说明的 Markdown 变更只执行范围判定。限定的图谱核实与演进文件及自用手册保留全部核心、图谱交互和 UI 测试。仅 Web 或 Studio 前端源码变更保留全部 Python 分片与前端验证。其他变更、无法确定差异或变更范围混合且不在同一规则内时执行全量验证。具体范围见 scripts/ci_scope.py。
-
-核心测试按文件路径稳定拆分为四组，图谱及版本交互单独分组，前端测试、构建和依赖审计独立运行。合并前按最新提交逐项核对所选任务与实际结论，不能只看检查数量。
+本地完整回归使用 make check。GitHub 完整回归在 Actions 手动运行 VKS full checks，含全部 Python 分片、前端、RabbitMQ 和两类跨平台打包。核心按文件路径拆成四组，图谱和版本交互单独分组，前端测试、构建和依赖审计独立运行。主线仅在相关路径变更时打包 Windows 采集器或 VKL 连接器，也可以分别手动打包。

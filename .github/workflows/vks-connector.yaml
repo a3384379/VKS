@@ -1,33 +1,31 @@
 name: VKS connector packages
-
 on:
-  pull_request:
+  workflow_call:
+  workflow_dispatch:
   push:
     branches: [main]
-    tags: ['v*']
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    paths:
+      - 'packages/vks-connect/**'
+      - 'packages/contracts/**'
+      - 'packages/analyzers/**'
+      - 'plugins/vkl/**'
+      - 'services/api/vks_api/reader_assets/**'
+      - 'scripts/build_vks_connector.py'
+      - 'scripts/smoke_vks_connector.py'
+      - 'scripts/fetch_vks_local_model.py'
+      - 'tests/mcp/test_connector*.py'
+      - 'docs/upgrades/library-plugin-next/README.md'
+      - 'docs/upgrades/v3.1-plugin/windows-codex.md'
+      - 'docs/upgrades/v3.1-plugin/chatgpt-plan.md'
+      - '.github/workflows/vks-connector.yaml'
+      - 'pyproject.toml'
+      - 'uv.lock'
 
 permissions:
   contents: read
 
 jobs:
-  plan:
-    name: Select connector verification
-    runs-on: ubuntu-latest
-    outputs:
-      scope: ${{ steps.scope.outputs.scope }}
-    steps:
-      - uses: actions/checkout@v4
-        with: {fetch-depth: 2}
-      - id: scope
-        run: python3 -m scripts.ci_scope
   package:
-    needs: plan
-    if: needs.plan.outputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:

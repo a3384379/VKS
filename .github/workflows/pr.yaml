@@ -1,0 +1,43 @@
+name: VKS PR
+on:
+  pull_request:
+
+concurrency:
+  group: vks-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - run: uv sync --frozen --python 3.12
+      - run: uv run --frozen ruff check --select E9,F63,F7,F82 services tests scripts packages
+      - name: Smoke tests
+        run: |
+          uv run --frozen pytest -q tests/test_ci_scope.py tests/contracts/test_contracts.py \
+            tests/versioning/test_gap_rules.py::test_explicit_scopes_on_both_sides_and_unrelated_followup \
+            tests/versioning/test_review_focus.py::test_priority_preserves_chapter_ids_and_all_originals
+      - id: changes
+        name: Check frontend inputs
+        run: |
+          if git rev-parse --verify HEAD^2 >/dev/null && git diff --quiet HEAD^1 HEAD -- apps packages scripts deploy package.json package-lock.json .github/workflows/pr.yaml; then
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.frontend == 'true'
+        with: {node-version: '22', cache: npm}
+      - if: steps.changes.outputs.frontend == 'true'
+        run: |
+          npm ci
+          ./node_modules/.bin/tsc --noEmit -p apps/web
+          ./node_modules/.bin/tsc --noEmit -p apps/studio

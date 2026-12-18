@@ -1,60 +1,32 @@
-import subprocess
+"""Keep full coverage available while the pull request path stays small."""
 from pathlib import Path
 
-import pytest
+import yaml
 
-from scripts.ci_scope import FULL, GRAPH, changed_paths, scope
-from scripts.pytest_ci_shards import TESTS, shard_for_path
-
-
-@pytest.mark.parametrize(
-    "path,expected",
-    [
-        ("README.md", "docs"),
-        ("docs/upgrades/v5.2/GAP_REASSESSMENT.md", "docs"),
-        ("docs/vks-self-guide/manual/使用说明.md", "graph"),
-        ("services/api/vks_api/graph_gap_review.py", "graph"),
-        ("tests/versioning/test_review_focus.py", "graph"),
-        ("apps/studio/src/main.tsx", "frontend"),
-        ("apps/web/src/theme.css", "frontend"),
-        ("apps/web/package.json", "full"),
-        ("services/api/vks_api/service.py", "full"),
-        ("packages/vks-connect/new.py", "full"),
-        (".github/workflows/check.yaml", "full"),
-        ("uv.lock", "full"),
-        ("unknown", "full"),
-    ],
-)
-def test_selection(path, expected):
-    assert scope(["README.md", path]) == expected
-    assert scope([path, "scripts/pytest_ci_shards.py"]) == "full"
+from scripts.pytest_ci_shards import CORE_SHARDS, INTERACTIVE_SHARDS, TESTS, shard_for_path
 
 
-def test_merge_diff_and_fallback(monkeypatch):
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
-    assert scope(changed_paths()) == "full"
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-
-    def diff(args):
-        if args[1] == "rev-parse":
-            return b"parent"
-        assert "--no-renames" in args and "-z" in args
-        return b"README.md\0old\nfile.py\0"
-
-    monkeypatch.setattr(subprocess, "check_output", diff)
-    assert changed_paths() == ["README.md", "old\nfile.py"]
-    assert scope(changed_paths()) == "full"
-
-    def fail(args):
-        raise subprocess.CalledProcessError(1, args)
-
-    monkeypatch.setattr(subprocess, "check_output", fail)
-    assert scope(changed_paths()) == "full"
+def workflow(name):
+    path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / f"{name}.yaml"
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
-def test_shard_coverage():
-    assert len(set(FULL)) == len(FULL)
-    assert {shard_for_path(p) for p in TESTS.rglob("test_*.py")} == set(FULL)
-    for name in ("interactive/test_business_graph_browser.py", "ui/test_readonly_business_graph.py",
-                 "versioning/test_review_focus.py", "versioning/test_graph_auto_evolution.py"):
-        assert shard_for_path(TESTS / Path(name)) in GRAPH
+def test_manual_matrix_covers_all_partitions():
+    jobs = workflow("check")["jobs"]
+    shards = jobs["verify"]["strategy"]["matrix"]["pytest-shard"]
+    assert len(set(shards)) == len(shards)
+    assert set(shards) == {*CORE_SHARDS, *INTERACTIVE_SHARDS, "graph", "ui"}
+    assert {shard_for_path(p) for p in TESTS.rglob("test_*.py")} == set(shards)
+    for job, name in (("windows", "collector"), ("connector", "vks-connector")):
+        assert jobs[job]["uses"] == f"./.github/workflows/{name}.yaml"
+        assert "workflow_call" in workflow(name)["on"]
+
+
+def test_pr_and_package_triggers_are_separate():
+    assert set(workflow("pr")["on"]) == {"pull_request"}
+    assert set(workflow("check")["on"]) == {"workflow_dispatch"}
+    for name in ("collector", "vks-connector"):
+        triggers = workflow(name)["on"]
+        assert "pull_request" not in triggers
+        assert triggers["push"]["branches"] == ["main"]
+        assert triggers["push"]["paths"]
