@@ -4,7 +4,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-_MARKUP = re.compile(r"^(?:>\s*)*(?:(?:[-*+] |\d+[.)、]\s*)|\[[ xX]\]\s*)*")
+_MARKUP = re.compile(r"^(?:>\s*)*(?:(?:[-*+] |\d+(?:\.(?!\d)|[)、])\s*)|\[[ xX]\]\s*)*")
 # Generated checklists and pasted task receipts have explicit routing fields.
 # Only recognize a field at a structural boundary, never a keyword in prose.
 _ROUTING = re.compile(

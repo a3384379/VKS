@@ -91,6 +91,8 @@ MODEL_INSTRUCTIONS = (
     "逐场景核对入口、对象、校验、执行、结果、下游影响和异常恢复。明确区分并列、可选与先后关系，"
     "不可把失败回查、禁止事项或其他模块的同名操作串入成功主线。相同场景合并证据。"
     "每个步骤、连线和数据变化引用 1 到 2 个直接支持该事实的 passages.key，使用 evidence_keys。无需抄写原文。"
+    "各步骤 action 说明该步独有的操作和结果，不复制场景介绍。无独立规则时 knowledge 留空数组，"
+    "每条 knowledge.evidence_key 必须选自本步骤 evidence_keys。填写 correlation_keys 必须提供该对象的 evidence_keys。"
     "数据变化只记录某一步明确读取、创建、更新、衍生或删除的对象，并引用支持其结果和适用条件的原文。"
     "资料中被提及或用于核对的对象不能写成新建或更新。算例只作为示例，不能推导通用金额、时点或状态。"
     "只依据明确的资料写条件、字段、状态、接口和金额。缺少依据的部分列入 gaps，并指向已有步骤或场景；"
@@ -395,7 +397,7 @@ def model_schema(*, node=False, scene_key=None):
                 value["required"] = list(properties)
                 if "evidence_keys" in properties:
                     properties["evidence_keys"]["items"] = PASSAGE_KEY_SCHEMA
-                if node and "evidence_key" in properties:
+                if "evidence_key" in properties:
                     properties["evidence_key"] = PASSAGE_KEY_SCHEMA
             for child in value.values():
                 require_fields(child)
@@ -503,10 +505,27 @@ def decode_draft(protocol, response, *, node_key=None, scene=None):
                 data_objects=[], effects=[], gaps=[],
             )
         return ModelGraphDraft.model_validate(value)
-    except ValidationError:
+    except ValidationError as exc:
+        # Do not persist model values or arbitrary extra key names in job diagnostics.
+        issue = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        path = list(issue["loc"])
+        if issue["type"] == "extra_forbidden":
+            path.pop()
+        field = "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in path).lstrip(".")
+        reason = {
+            "missing": "缺少必填字段", "extra_forbidden": "包含未定义字段",
+            "string_too_short": "内容为空", "string_pattern_mismatch": "编号格式错误",
+            "literal_error": "取值不在允许范围", "too_short": "列表项不足", "too_long": "列表项过多",
+        }.get(issue["type"], "字段格式不符合要求")
+        if issue["type"] == "value_error":
+            if path[:1] == ["steps"]:
+                reason = "规则引用须属于该步骤的证据列表"
+            elif path[:1] == ["data_objects"]:
+                reason = "关联字段缺少数据对象的原文依据"
+        diagnosis = f"{field or '图谱'}，{reason}"
         raise DomainError(
-            "VKS_INVALID_INPUT", "模型回复缺少图谱字段或字段不符合要求。可缩小生成范围后重试。",
-            details={"reason": "response_schema"},
+            "VKS_INVALID_INPUT", f"模型回复缺少图谱字段或字段不符合要求（{diagnosis}）。请重新生成预览。",
+            details={"reason": "response_schema", "diagnosis": diagnosis},
         ) from None
 
 
@@ -1071,6 +1090,7 @@ class GraphGenerator:
             ) and (stem in row["name"] or "sequenceDiagram" in row["content"][:2400]
                    or "flowchart " in row["content"][:2400])}
             node_quotes = {}
+            source_steps = {}
             scene = None
             contextual = [] if form.node_key else self.assistant._index(corpus, chapters).search(
                 query.target, context, preferred=workflow_sections, limit=source_limit, per_document=6, excerpt=excerpt_limit,
@@ -1089,12 +1109,14 @@ class GraphGenerator:
                     source_limit = len(selected)
                 preferred = selected[:source_limit]
                 allowed = {e.key: str(e.section_revision_id) for e in base.evidence if e.key in refs}
-                associations = {step.key: sorted({preferred.index(allowed[k]) + 1 for k in step.evidence_keys
-                                                  if allowed.get(k) in preferred})
-                                for step in base.steps if step.key in keys}
+                for step in base.steps:
+                    if step.key in keys:
+                        for rid in {allowed.get(k) for k in step.evidence_keys}:
+                            if rid in preferred:
+                                source_steps.setdefault(rid, []).append(step.key)
                 direction = (f"只生成一个场景，场景 key 必须为 {scene.key}。"
                              f"原有步骤编号 {keys}，含义未变时保留原编号。"
-                             f"步骤与优先章节位置（从1开始）{associations}，以实际提供的片段为准。"
+                             "sources 中的 step_keys 仅提示原步骤与章节的关联，以实际提供的片段为准。"
                              "对照以下原文章节。")
                 if form.node_key:
                     # Prefer the node's exact citations, even beyond the chapter prefix.
@@ -1128,6 +1150,8 @@ class GraphGenerator:
                 source = {
                     "document_title": row["document_name"], "section_title": row["name"], "passages": passages,
                 }
+                if not form.node_key and row["revision_id"] in source_steps:
+                    source["step_keys"] = source_steps[row["revision_id"]]
                 if not form.node_key and (supplement := supplements.get(row["revision_id"])):
                     source["supplement"] = supplement
                 trial = model_body(

@@ -6,6 +6,7 @@ a missing value or an operation, and a measurement cannot migrate across clauses
 
 import re
 from dataclasses import dataclass
+from datetime import date, time
 from typing import Literal
 
 from .graph_gap_rules import _ACTION, _PROCEDURE, Evidence, classify, conflicts_with_quotes, sentences
@@ -346,12 +347,77 @@ def grounded_fact(fact, quote):
     return fact_issue(fact, quote) is None
 
 
-def fact_issue(fact, quote):
+# Match a complete calendar or clock value before looking for individual
+# numbers. Month/day components cannot serve as amounts, flags or identifiers.
+_FACT_VALUE = re.compile(
+    r"(?P<date>(?<![0-9])(?:[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|"
+    r"[0-9]{4}(?P<sep>[-/])[0-9]{1,2}(?P=sep)[0-9]{1,2}(?=[0-9]{1,2}[:时]|[^0-9]|$)))"
+    r"|(?P<clock>[0-9]{1,2}(?::[0-9]{2}:[0-9]{2}|时[0-9]{1,2}分[0-9]{1,2}秒)(?:\.\d+)?)"
+    rf"|(?P<sign>[-+−]?){_VALUE.pattern}"
+)
+_FACT_IDENTIFIER = re.compile(r"(?:原单|订单|子单|申请|退款单|明细|交易|流水)?(?:尾号|编号|单号|序号|id)$")
+_FIELD = re.compile(r"(?:[a-z_][a-z_0-9]*|[\u3400-\u9fff]+)=$")
+_DIGITS = dict(zip("零一二三四五六七八九", "0123456789", strict=True))
+
+
+def _fact_values(text):
+    for line in sentences(text):
+        for match in _FACT_VALUE.finditer(line):
+            raw = match[0]
+            if match["date"]:
+                try:
+                    day = date(*map(int, re.findall(r"[0-9]+", raw)))
+                except ValueError:
+                    yield "invalid_date", raw, ""
+                else:
+                    yield "date", day.isoformat(), ""
+                continue
+            if match["clock"]:
+                clock, _, fraction = raw.partition(".")
+                try:
+                    parsed = time(*map(int, re.findall(r"[0-9]+", clock)))
+                except ValueError:
+                    yield "invalid_time", raw, ""
+                else:
+                    yield "time", parsed.isoformat(), fraction
+                continue
+            number, unit = match["number"], match["unit"] or ""
+            if not unit and not number[0].isdigit():
+                continue
+            prefix = line[max(0, match.start() - 96):match.start()]
+            field = _FIELD.search(prefix) or _FACT_IDENTIFIER.search(prefix)
+            if field:
+                yield "identifier", raw, field[0]
+                continue
+            # Only explicit decimal quantities may drop trailing zeroes.
+            # Keep scale, signs, order numbers and unitless literals distinct.
+            if unit in {"元", "万元", "角", "%", "秒", "毫秒", "分钟", "小时"} and "." in number:
+                number = number.rstrip("0").rstrip(".")
+            if unit in {"条", "笔", "项", "张", "份", "次", "个", "组", "例", "套", "件", "页", "人"}:
+                number = _DIGITS.get(number, number)
+            yield "quantity" if unit else "number", match["sign"] + number, unit
+
+
+def fact_diagnostic(fact, quote):
+    """Only return server-defined labels and positions, never model or source text."""
     if fact.strip() == quote:
-        return None
+        return {}
     if conflicts_with_quotes([fact], [quote]):
-        return "polarity"
-    values = {value for line in sentences(quote) for value in _measurements(line)}
-    if any(value not in values for line in sentences(fact) for value in _measurements(line)):
-        return "measurement"
-    return None
+        return {"fact_issue": "polarity"}
+    values = list(_fact_values(quote))
+    known = set(values)
+    for position, value in enumerate(_fact_values(fact), 1):
+        if value not in known:
+            kind, number, unit = value
+            reason = "value"
+            if kind == "identifier":
+                reason = "identifier_or_field"
+            elif kind == "quantity" and any(k == kind and n == number and u != unit for k, n, u in values):
+                reason = "unit"
+            return {"fact_issue": "measurement", "measurement_index": position,
+                    "measurement_kind": kind, "measurement_mismatch": reason}
+    return {}
+
+
+def fact_issue(fact, quote):
+    return fact_diagnostic(fact, quote).get("fact_issue")

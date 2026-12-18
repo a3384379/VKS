@@ -1302,6 +1302,10 @@ def test_scoped_generation_only_adopts_target(pilot, monkeypatch, node):
         response = graph_model_response(body)
         output = response["output"][0]["content"][0]
         draft = json.loads(output["text"])
+        if not node:
+            request = json.loads(body["input"][1]["content"])
+            assert any("wait" in source.get("step_keys", []) for source in request["sources"])
+            assert "优先章节位置" not in request["instruction"]
         draft["scenarios"][0]["key"] = "private_scenario"
         draft["steps"][0]["key"] = draft["scenarios"][0]["start_step"] = "wait"
         output["text"] = json.dumps(draft)
