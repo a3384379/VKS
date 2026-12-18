@@ -389,7 +389,10 @@ def projection(
         artifacts.add(art.id)
         if root:
             revisions.update([root.id, *members])
+    from .graph_material import graph_evidence
+
     documents = []
+    supplement_sections = {}
     missing_images = 0
     section_ids = set()
     model_section_ids = set()
@@ -413,6 +416,12 @@ def projection(
     if coverage_only:
         DocumentService.prefetch_section_members(s, selected_documents)
     for entity, row in selected_documents:
+        # Preserve exact, permission-filtered graph membership without putting
+        # supplement files in the reader, directory, search or vector index.
+        if graph_evidence(row):
+            if graph_context:
+                supplement_sections[row.id] = DocumentService.section_members(s, entity, row, rows.keys())
+            continue
         if coverage_only:
             chapters = DocumentService.section_members(s, entity, row, rows.keys())
             if chapters:
@@ -515,6 +524,7 @@ def projection(
             dependencies=graph_dependencies, origins=graph_origins, caps=caps,
             include_documents=include_documents, include_prototype=include_prototype, versioned_graphs=managed_graphs,
             allow_historical=not document_ids, historical_section=remember_graph_section,
+            supplement_sections=supplement_sections,
         )
 
     def project_native_documents():
@@ -534,7 +544,8 @@ def projection(
 
     if coverage_only:
         graphs = project_graphs([])
-        preview = {"graphs": len(graphs), "historical_sections": len(historical_sections), "warnings": []}
+        historical_count = sum(did not in supplement_sections for did, _ in historical_sections)
+        preview = {"graphs": len(graphs), "historical_sections": historical_count, "warnings": []}
         if include_documents:
             native, _ = project_native_documents()
             fallback = sorted(doc["title"] for doc in documents if not doc.get("native")) if original else []

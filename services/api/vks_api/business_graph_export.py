@@ -31,7 +31,7 @@ def project_business_graphs(
     service, s, actor, pid, release, choices, documents, prototypes, bindings,
     *, include_linked_graphs=False, frozen_graphs=None, linked_graphs=None, dependencies=None,
     include_documents=True, include_prototype=True, versioned_graphs=False,
-    allow_historical=False, historical_section=None, origins=None, caps,
+    allow_historical=False, historical_section=None, origins=None, caps, supplement_sections=None,
 ):
     if not prototypes or (frozen_graphs == {} and not linked_graphs):
         return []
@@ -64,6 +64,7 @@ def project_business_graphs(
     packages = {item["id"] for item in prototypes}
     by_binding = {item["id"]: item for item in bindings}
     sections_by_document = {doc["id"]: {section["id"] for section in doc["sections"]} for doc in documents}
+    sections_by_document.update(supplement_sections or {})
     document_sections = {(did, sid) for did, sections in sections_by_document.items() for sid in sections}
     registry_by_key = {row.graph_key: row for row in registry}
     graph_keys = dict.fromkeys((*registry_by_key, *sorted(exact_keys))) if include_linked_graphs else sorted(exact_keys)
@@ -389,7 +390,11 @@ def project_business_graphs(
                             "body_sha256": sha256(section.content.encode("utf-8")).hexdigest(),
                             "relation_to_readable": "same_revision" if original_pair == pair else "verified_equivalent",
                         }
-                    if historical_section is not None and pair not in document_sections:
+                    if historical_section is not None and pair[0] in (supplement_sections or {}) and pair in document_sections:
+                        # Use the selected document for equivalent revisions, not
+                        # the original graph release's references or attachments.
+                        historical_section(release, choices, *pair)
+                    elif historical_section is not None and pair not in document_sections:
                         historical_section(saved, source_scope(saved.id)[1], *pair)
             for module in rendered["modules"]:
                 refs = []
