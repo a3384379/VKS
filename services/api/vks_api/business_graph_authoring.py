@@ -421,6 +421,53 @@ class GraphAuthoring:
         return self._checked(s, actor, pid, key, result)
 
 
+class CaptionPreview(GraphRecord):
+    release_id: UUID
+    base_graph_version: GraphDigest
+    scene: GraphKey
+    kind: Literal["effect", "impact"]
+    key: GraphKey
+    instruction: GraphText
+
+
+def preview_caption(authoring, actor, pid, key, form):
+    from .graph_digest import generate, materials, gap_model_config
+    from .graph_maintenance import find
+
+    context = authoring.read(actor, pid, key, form.release_id)
+    graph = context.graph
+    require(graph and context.graph_version == form.base_graph_version, "图谱已变化，请重新打开")
+    scene = find(graph.scenarios, form.scene)
+    if form.kind == "impact":
+        row = find(graph.impacts, form.key)
+        require(row.scenario_key == scene.key, "下游影响不属于此场景")
+        step = find(graph.steps, row.source_step_key)
+        subject = f"下游影响 · {row.label} · {row.target_label} · {row.status}"
+    else:
+        row = find(graph.effects, form.key)
+        require(row.step_key in scene.step_keys, "数据变化不属于此场景")
+        step = find(graph.steps, row.step_key)
+        subject = f"数据变化 · {row.operation} · {find(graph.data_objects, row.object_key).label}"
+    require(not set(row.evidence_keys).intersection(context.pending_evidence), "请先更新本节点失效的依据")
+    service = authoring.generator.service
+    config = gap_model_config(service, actor, pid)
+    with service.db() as db:
+        material = materials(db, pid, graph, config)
+    # Restrict both passes to this relation's own sources, never the whole upstream step.
+    target = step.model_copy(update={"label": step.label + " · " + subject,
+                                     "evidence_keys": row.evidence_keys, "knowledge": []})
+    from types import SimpleNamespace
+    scope = SimpleNamespace(label=scene.label, steps=[target])
+    facts = generate(service, actor, pid, scope, [target], config, material,
+                     focus=form.instruction)[step.key]
+    if not facts:
+        raise DomainError("VKS_INVALID_EVIDENCE", "没有足够的原文支持微调，已保留原说明", 422)
+    require(sum(len(f["fact"]) + 1 for f in facts) <= 2001, "建议过长，请精简调整要求")
+    require(authoring.read(actor, pid, key, form.release_id).graph_version == context.graph_version,
+            "生成期间图谱已更新，请重新打开")
+    return {"facts": facts}
+
+
 def install_graph_authoring(app, graphs, actor, envelope):
     from .graph_gap_review import install_review
 
@@ -434,6 +481,13 @@ def install_graph_authoring(app, graphs, actor, envelope):
         pid: UUID, graph_key: GraphKey, release_id: UUID, request: Request, a: ActorDep,
     ):
         return envelope(request, authoring.read(a, str(pid), graph_key, release_id))
+
+    @app.post(endpoint + "/caption-preview", response_model=PrototypeEnvelope[dict])
+    def caption_preview(pid: UUID, graph_key: GraphKey, form: CaptionPreview, request: Request, a: ActorDep):
+        from .chatgpt_plan import studio_plan
+
+        with studio_plan(graphs.links.service, request, a, str(pid)):
+            return envelope(request, preview_caption(authoring, a, str(pid), graph_key, form))
 
     @app.put(endpoint, response_model=PrototypeEnvelope[GraphAuthoringContext | GraphPatchReceipt])
     def save_business_graph(

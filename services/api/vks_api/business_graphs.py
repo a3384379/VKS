@@ -263,6 +263,15 @@ class BusinessGraphProjection:
             if self.supported(scene) and self.supported(self.steps[scene.start_step])
         ]
 
+    def _display_impact(self, scene, row):
+        from .business_graph_contracts import DisplayImpact
+
+        text = getattr(self.graph, "lettering", {}).get(scene.key, {}).get("!" + row.key)
+        values = row.model_dump()
+        if text:
+            values.update(label=text.label or row.label, display_note=text.action)
+        return DisplayImpact(**values)
+
     def _display_effect(self, scene, row):
         from .business_graph_contracts import DisplayEffect
 
@@ -349,7 +358,7 @@ class BusinessGraphProjection:
             transitions=[] if part else edges,
             data_objects=[] if part == "gaps" else [self._object(key) for key in object_keys],
             effects=[] if part == "gaps" else [self._display_effect(scene, row) for row in effects],
-            impacts=[] if part == "gaps" else impacts,
+            impacts=[] if part == "gaps" else [self._display_impact(scene, row) for row in impacts],
             evidence=[source for key, source in self.evidence.items() if key in source_keys],
             gaps=gaps,
         )

@@ -138,6 +138,10 @@ class GraphImpact(GraphRecord):
     evidence_keys: RequiredEvidence
 
 
+class DisplayImpact(GraphImpact):
+    display_note: GraphText | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class GraphEvidence(GraphRecord):
     key: GraphKey
     label: GraphText
@@ -202,7 +206,7 @@ class GraphScenarioResult(GraphScenarioPath):
     effects: list[DisplayEffect]
     evidence: list[GraphEvidence]
     gaps: list[GraphGapState]
-    impacts: list[GraphImpact] = Field(default_factory=list)
+    impacts: list[DisplayImpact] = Field(default_factory=list)
 
 
 class GraphEntryResult(GraphRecord):
@@ -486,7 +490,8 @@ class BusinessGraphInput(GraphRecord):
         )
         for key, changes in self.lettering.items():
             data_keys = {"#" + e.key for e in effects.values() if key in scenarios and e.step_key in scenarios[key].step_keys}
-            if key not in scenarios or not changes.keys() <= {"@", *scenarios[key].step_keys, *data_keys}:
+            impact_keys = {"!" + i.key for i in impacts.values() if i.scenario_key == key}
+            if key not in scenarios or not changes.keys() <= {"@", *scenarios[key].step_keys, *data_keys, *impact_keys}:
                 raise ValueError("Editing would lose manual text")
             if "@" in changes and changes["@"].action:
                 raise ValueError("Invalid scene title")

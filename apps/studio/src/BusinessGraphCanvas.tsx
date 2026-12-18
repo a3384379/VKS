@@ -527,7 +527,7 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
   const flowRight = Math.max(0, ...topology.stepNodes.map(({ position, width }) => position.x + width));
   const impactX = topology.impactNodes[0]?.position.x;
   const bands = topology.bands.map(({ top, bottom, kind, left, right, title }) => ({
-    kind,
+    kind: kind as typeof kind | "impact",
     name: title ?? bandNames[kind],
     box: {
       x: (left ?? 0) - 12, y: top - 25,
@@ -538,7 +538,7 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
   const dataBand = bands.find(({ kind }) => kind === "data");
   if (dataBand && impactX !== undefined) {
     bands.push({
-      kind: "data", name: "下游影响",
+      kind: "impact", name: "下游影响",
       box: { ...dataBand.box, x: impactX - 12, width: baseBounds.width - impactX + 28 },
     });
   }

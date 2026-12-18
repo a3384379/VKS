@@ -99,3 +99,107 @@ def test_refresh_only_changed_steps_preserves_active_on_failure(auto, monkeypatc
         editions.refresh(graphs, actor, pid, aid, "example")
     assert calls == [[scene.steps[0].key]]
     assert read(path/"active.json") == original
+
+
+@pytest.fixture
+def linked_scene(auto):
+    from tests.versioning.test_graph_auto_evolution import import_document, scene
+
+    p = auto[0]
+    job = import_document(auto, "# 退款与财务交接\n\n审批退款通过后将退款记录交接给财务对账。\n"
+                          "审批退款通过后当日将退款记录状态由待审批更新为已批准。\n")
+    p["service"].process_job(job)
+    return scene(auto)
+
+
+@pytest.mark.parametrize("auto", ["existing-effect"], indirect=True)
+def test_relation_caption_preview_and_restore(auto, linked_scene, monkeypatch):
+    from vks_api import graph_digest
+    from tests.versioning.test_graph_auto_evolution import scene
+
+    p, _, aid, _, csrf, *_ = auto
+    web = p["web"]
+    path = p["prefix"] + "/example"
+    rid = data(web.get(path, params={"analysis_set_id": aid}))["source_release_id"]
+    endpoint = path + "/authoring"
+    headers = {"X-CSRF-Token": csrf}
+    def version():
+        return data(web.get(endpoint, params={"release_id": rid}))["graph_version"]
+
+    monkeypatch.setattr(graph_digest, "gap_model_config", lambda *a: {"allow_source": False})
+    requests = []
+    def model(service, actor, pid, config, packet, *args, **kwargs):
+        requests.append(packet)
+        if "items" in packet:
+            return graph_digest.Verdict(keep=[0])
+        source, text = next((n, t) for n, t in packet["sources"] if "审批退款通过后" in t)
+        quote = next(line for line in text.splitlines() if "审批退款通过后" in line)
+        return graph_digest.Reply(nodes=[dict(node=0, facts=[dict(kind="操作", source=source, quote=quote, fact=quote)])])
+    monkeypatch.setattr(graph_digest, "model", model)
+    impact = linked_scene["impacts"][0]
+    for kind, key in [("impact", impact["key"]), ("effect", "existing-refund-state")]:
+        body = dict(release_id=rid, base_graph_version=version(), scene="normal",
+                    kind=kind, key=key, instruction="精简说明")
+        result = data(web.post(endpoint+"/caption-preview", headers=headers, json=body))
+        assert result["facts"][0]["quote"] in requests[-1]["items"][0]["quote"]
+        assert len(requests[-2]["nodes"]) == 1 and scene(auto) == linked_scene
+        response = web.post(endpoint+"/caption-preview", headers=headers, json=dict(body, scene="private_scenario"))
+        assert response.status_code == 409
+    assert len(requests) == 4
+    for kind in ("text", "restore"):
+        change = dict(operation_id=str(uuid4()), scene="normal", kind=kind, impact=impact["key"])
+        if kind == "text":
+            change.update(label="交接财务", action="退款审批通过后交接财务。")
+        data(web.put(endpoint, headers={**headers, "Idempotency-Key":change["operation_id"]},
+                     json=dict(release_id=rid, base_graph_version=version(), patch=dict(maintenance=change))))
+        changed = scene(auto)
+        if kind == "text":
+            assert changed["impacts"][0] == dict(impact, label=change["label"], display_note=change["action"])
+            assert changed["effects"] == linked_scene["effects"]
+        else:
+            assert changed == linked_scene
+
+
+@pytest.mark.parametrize("auto", ["existing-effect"], indirect=True)
+def test_relation_toolbar_in_browser(auto, linked_scene, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    from vks_api import business_graph_authoring
+    def suggest(authoring, actor, project, key, form):
+        assert form.kind in ("impact", "effect") and form.scene == "normal"
+        return {"facts": [{"fact": "核对交接依据。", "key": "test", "quote": "审批通过后核对交接依据。"}]}
+
+    monkeypatch.setattr(business_graph_authoring, "preview_caption", suggest)
+    p, pid, aid, *_ = auto
+    with native_studio(p["web"].app, tmp_path, monkeypatch) as url, sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=chromium_path(pw)) as browser:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.set_default_timeout(8000)
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graph&graph=example&scenario=normal&panel=impact")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            bands = page.locator(".business-graph-canvas-bands")
+            colors = [bands.locator(f'[data-kind="{kind}"]').evaluate("el => getComputedStyle(el).backgroundColor")
+                      for kind in ("data", "impact")]
+            assert colors[0] != colors[1]
+            for kind, name in [("effect", "数据节点"), ("handoff", "下游影响")]:
+                page.locator(f'.business-graph-canvas-node[data-kind="{kind}"]').first.click()
+                page.get_by_role("button", name="AI 微调", exact=True).click()
+                dialog = page.get_by_role("dialog", name=name+"调整")
+                expect(dialog.get_by_role("button", name="生成建议")).to_be_visible()
+                expect(dialog.get_by_label(name+"名称")).to_be_visible()
+                dialog.get_by_role("button", name="生成建议").click()
+                dialog.get_by_text("查看原文依据").click()
+                expect(dialog.locator("blockquote")).to_have_text("审批通过后核对交接依据。")
+                expect(dialog.locator("textarea")).to_have_value("")
+                dialog.get_by_role("button", name="填入说明").click()
+                expect(dialog.locator("textarea")).to_have_value("核对交接依据。")
+                dialog.get_by_role("button", name="保存文字").click()
+                expect(dialog).not_to_be_visible()
+                expect(page.locator(".business-graph-node-text").first).to_have_text("核对交接依据。")
+                page.get_by_role("button", name="微调", exact=True).click()
+                dialog.get_by_role("button", name="恢复自动生成内容").click()
+                expect(dialog).not_to_be_visible()
+                expect(page.get_by_text("核对交接依据。", exact=True)).to_have_count(0)

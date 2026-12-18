@@ -9555,6 +9555,130 @@
         ],
         "title": "DisplayEffect"
       },
+      "DisplayImpact": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scenario Key"
+          },
+          "source_step_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Source Step Key"
+          },
+          "source_effect_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Source Effect Keys"
+          },
+          "target_graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Graph Key"
+          },
+          "target_scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Scenario Key"
+          },
+          "target_label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "handoff",
+              "report_metric"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "basis": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Basis"
+          },
+          "timing": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Timing"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "documented",
+              "needs_confirmation"
+            ],
+            "title": "Status"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          },
+          "display_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "scenario_key",
+          "source_step_key",
+          "target_graph_key",
+          "target_scenario_key",
+          "target_label",
+          "kind",
+          "label",
+          "condition",
+          "basis",
+          "timing",
+          "status",
+          "evidence_keys"
+        ],
+        "title": "DisplayImpact"
+      },
       "DocumentSnippet": {
         "properties": {
           "document_id": {
@@ -11973,117 +12097,6 @@
         ],
         "title": "GraphGapState"
       },
-      "GraphImpact": {
-        "properties": {
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Key"
-          },
-          "scenario_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Scenario Key"
-          },
-          "source_step_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Source Step Key"
-          },
-          "source_effect_keys": {
-            "items": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Source Effect Keys"
-          },
-          "target_graph_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Target Graph Key"
-          },
-          "target_scenario_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Target Scenario Key"
-          },
-          "target_label": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Target Label"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "handoff",
-              "report_metric"
-            ],
-            "title": "Kind"
-          },
-          "label": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Label"
-          },
-          "condition": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Condition"
-          },
-          "basis": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Basis"
-          },
-          "timing": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Timing"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "documented",
-              "needs_confirmation"
-            ],
-            "title": "Status"
-          },
-          "evidence_keys": {
-            "items": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Evidence Keys"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "key",
-          "scenario_key",
-          "source_step_key",
-          "target_graph_key",
-          "target_scenario_key",
-          "target_label",
-          "kind",
-          "label",
-          "condition",
-          "basis",
-          "timing",
-          "status",
-          "evidence_keys"
-        ],
-        "title": "GraphImpact"
-      },
       "GraphImpactChange": {
         "properties": {
           "kind": {
@@ -13647,7 +13660,7 @@
           },
           "impacts": {
             "items": {
-              "$ref": "#/components/schemas/GraphImpact"
+              "$ref": "#/components/schemas/DisplayImpact"
             },
             "type": "array",
             "title": "Impacts"
