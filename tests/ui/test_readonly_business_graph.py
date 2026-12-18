@@ -127,6 +127,8 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             expect(node_preview.locator("td")).to_have_text(["金额", "核对", "单行", "单号"])
             expect(node_preview.locator("td strong")).to_have_text("核对")
             expect(node_preview.locator("td code")).to_have_text("单号")
+            expect(node_preview.locator("td strong")).to_have_css("color", "rgb(0, 105, 88)")
+            expect(node_preview.locator("td code")).to_have_css("color", "rgb(136, 53, 92)")
             expect(node_preview).not_to_contain_text("field-test")
             ink = node_preview.locator(".rich-markdown").first.evaluate("el => getComputedStyle(el).color")
             node_preview.get_by_role("button", name="关联资料", exact=True).click()

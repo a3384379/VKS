@@ -20,23 +20,6 @@
   font-weight: 650;
   letter-spacing: -0.5px;
 }
-.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown {
-  color: #333d58;
-  font-size: 16px;
-  line-height: 1.8;
-}
-.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown h2 {
-  color: #212e4d;
-  font-size: 19px;
-}
-.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown h3 {
-  color: #273758;
-  font-size: 16px;
-}
-.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown strong {
-  color: #23314d;
-  font-weight: 650;
-}
 .document-reader .article-toc {
   margin-block: 0 30px;
   border: 1px solid #e3e6f1;

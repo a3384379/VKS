@@ -1,3 +1,4 @@
+import { readingNote } from "../../../packages/markdown-runtime/src/readingNote";
 import {
   Component,
   Children,
@@ -297,6 +298,9 @@ export function Markdown({
 }) {
   const renderers = useMemo<Components>(
     () => ({
+      blockquote: ({ node, ...props }) => (
+        <blockquote {...props} data-reading-note={readingNote(node)} />
+      ),
       h1: sourceHeading("h1"),
       h2: sourceHeading("h2"),
       h3: sourceHeading("h3"),

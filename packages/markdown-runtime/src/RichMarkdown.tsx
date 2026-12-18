@@ -1,3 +1,4 @@
+import { readingNote } from "./readingNote";
 import {
   Children,
   createElement,
@@ -574,6 +575,9 @@ export const RichMarkdown = memo(function RichMarkdown({
           </section>
         );
       },
+      blockquote: ({ node, ...props }) => (
+        <blockquote {...props} data-reading-note={readingNote(node)} />
+      ),
       h1: heading("h1"),
       h2: heading("h2"),
       h3: heading("h3"),

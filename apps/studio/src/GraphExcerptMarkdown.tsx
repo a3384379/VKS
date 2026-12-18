@@ -1,3 +1,4 @@
+import { readingNote } from "../../../packages/markdown-runtime/src/readingNote";
 import { Children, isValidElement, type ReactNode } from "react";
 import { DiagramBlock } from "../../../packages/markdown-runtime/src/DiagramBlock";
 import { diagramKind } from "../../../packages/markdown-runtime/src/diagram-policy";
@@ -14,6 +15,9 @@ export default function GraphExcerptMarkdown({ text }: { text: string }) {
   return (
     <div className="business-graph-excerpt">
       <ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkCjkFriendly]} components={{
+        blockquote: ({ node, ...props }) => (
+          <blockquote {...props} data-reading-note={readingNote(node)} />
+        ),
         pre: ({ children }) => {
           const code = Children.toArray(children).find(isValidElement);
           const props = code?.props as { className?: string; children?: ReactNode } | undefined;

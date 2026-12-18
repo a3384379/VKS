@@ -1,3 +1,4 @@
+import { readingNote } from "./readingNote.ts";
 import { showSelectionMenu } from "./selectionMenu.ts";
 import { openImagePreview as imageDialog } from "./imagePreview.ts";
 import { stripCitationRevisionIds } from "./citationRevisionIds.ts";
@@ -670,6 +671,10 @@ function render(source, options = {}) {
         return document.createDocumentFragment();
     }
     const attributes = {};
+    if (tag === "blockquote") {
+      const note = readingNote(node);
+      if (note) attributes["data-reading-note"] = note;
+    }
     if (props.id && ids.has(String(props.id)))
       attributes.id = ids.get(String(props.id));
     if (props.title) attributes.title = String(props.title);

@@ -166,6 +166,7 @@ max-width:none!important;max-height:none!important;border:0!important;box-shadow
 </style>"""
     style += "<style>" + assets.joinpath("assistant-composer.css").read_text() + "</style>"
     style += "<style>" + assets.joinpath("document-assistant.css").read_text() + "</style>"
+    style += "<style>" + (root.parents[1] / "markdown-runtime/src/reading.css").read_text() + "</style>"
     source = source.replace("</head>", style + "</head>", 1)
     # The framework's network access is replaced by a nonce-bound host channel.
     csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">"
