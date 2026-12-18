@@ -485,3 +485,31 @@ def test_authored_prototype_directory_requires_a_unique_exact_route():
     assert read_menu_positions(unpaired_surrogate) == {}
     assert read_menu_positions(sidebar_prototype("[" + "9" * 5000 + "]")) == {}
     assert read_menu_positions(sidebar_prototype("[" * 2000 + "]" * 2000)) == {}
+
+
+@pytest.mark.parametrize("metadata", [
+    {"material_purpose": "graph_supplement"},
+    {"material_path": "graph-supplements/0123456789abcdef01234567/answer.md"},
+])
+def test_graph_material_is_only_readable_from_graph_evidence(pilot, metadata):
+    raw = pilot["raw"]
+    register(pilot, raw)
+    public, private = raw["evidence"]
+    did, sid = private["document_revision_id"], private["section_revision_id"]
+    with pilot["service"].db() as s:
+        doc = s.get(Revision, did)
+        doc.metadata_json = {**doc.metadata_json, **metadata}
+        original = s.get(Revision, sid).content
+        s.get(Revision, public["document_revision_id"]).name = "VKS 图谱资料补充"
+    payload, deps, search = projected(pilot)
+    assert did not in {d["id"] for d in payload["documents"]}
+    assert any(d["title"] == "VKS 图谱资料补充" for d in payload["documents"])
+    assert sid not in search and did not in json.dumps(payload["navigation"])
+    assert {sid, did} <= set(deps["_export_revision_ids"])
+    [chapter] = payload["graph_evidence_sections"]
+    assert chapter["section_revision_id"] == sid and chapter["content"] == original
+    assert any(ref["document_revision_id"] == did for scene in payload["business_graphs"][0]["scenarios"]
+               for ref in scene["evidence"])
+    token = pilot["limited"]["Authorization"].removeprefix("Bearer ")
+    restricted, _, _ = projected(pilot, actor=pilot["service"].authenticate(token, "token"))
+    assert did not in json.dumps(restricted)
