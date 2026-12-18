@@ -227,11 +227,15 @@ def _structured_judgments(protocol, response, items):
         item = supplied[output.key]
         resolved = resolve(item, output.quotes if isinstance(output, LegacyAssessment) else output.supports)
         if isinstance(output, StructuredGapJudgment):
-            from .graph_answer_coverage import grounded_fact
+            from .graph_answer_coverage import fact_issue
 
-            for support, (_, _, quote) in zip(output.supports, resolved, strict=True):
-                if not grounded_fact(support.fact, quote):
-                    raise CitationError("unsupported_fact", "事实说明与对应原文不符，请核对数值、单位和限制。")
+            for position, (support, (ref, _, quote)) in enumerate(zip(output.supports, resolved, strict=True), 1):
+                if mismatch := fact_issue(support.fact, quote):
+                    message = ("事实说明中的数值或单位缺少原文支持。" if mismatch == "measurement"
+                               else "事实说明与原文的业务限制冲突。")
+                    error = CitationError("unsupported_fact", message)
+                    error.details.update(citation_index=position, evidence_id=ref, fact_issue=mismatch)
+                    raise error
         expected = {"conflicting": 2, "answerable": 1}.get(output.answerability, 0)
         if not output.reason.strip():
             raise ValueError("Empty assessment reason")
@@ -330,8 +334,9 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             # authorization and version fence. Never retry transport failures.
             messages = body.get("input") or body["messages"]
             messages[0]["content"] += " 上次引用格式不合格。" + first.message
-            if first.details["citation_issue"] == "length":
+            if "citation_index" in first.details:
                 messages[0]["content"] += json.dumps(first.details, ensure_ascii=False)
+            if first.details["citation_issue"] == "length":
                 schema = body["text"]["format"] if "input" in body else body["response_format"]["json_schema"]
                 fields = schema["schema"]["$defs"]["Support"]["properties"]
                 if items[0].get("focus"):
@@ -357,7 +362,15 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 if request_input_tokens(body) <= config["max_input_tokens"]:
                     if on_correction:
                         on_correction("missing_fact_check")
-                    result = follow_up(items, body, CitationError("missing_fact_check", "缺项需复核。"))
+                    try:
+                        result = follow_up(items, body, CitationError("missing_fact_check", "缺项需复核。"))
+                    except ReplyRejected as error:
+                        # Pass only validated first-pass references to the writer.
+                        # Never put source text or model output in error diagnostics.
+                        if (error.details.get("correction_attempted") and
+                                error.details["citation_issue"] in {"invalid_response", "unsupported_fact"}):
+                            error.checked_references = result[item["key"]]["_resolved"]
+                        raise
         if structured:
             item, = items
             decision = result[item["key"]]

@@ -343,9 +343,15 @@ def covers(question, quotes):
 
 def grounded_fact(fact, quote):
     """Do not permit a summary to change the polarity or invent a quantity."""
+    return fact_issue(fact, quote) is None
+
+
+def fact_issue(fact, quote):
     if fact.strip() == quote:
-        return True
+        return None
     if conflicts_with_quotes([fact], [quote]):
-        return False
+        return "polarity"
     values = {value for line in sentences(quote) for value in _measurements(line)}
-    return all(value in values for line in sentences(fact) for value in _measurements(line))
+    if any(value not in values for line in sentences(fact) for value in _measurements(line)):
+        return "measurement"
+    return None
