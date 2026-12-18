@@ -444,6 +444,12 @@ def model_body(config, label, instruction, sources, draft_schema, *, append=Fals
     if append:
         rules += "仅输出生成方向要求新增的业务场景。工作台会保留原有场景，模型无需重写已有图谱。"
 
+    rules += (
+        "每个节点只说明该步骤的业务对象、操作、适用条件和结果。不要复制其他步骤或场景说明。"
+        "不同来源支撑同一事实时合并说明并保留所有 evidence_keys。条件、版本、数值或结果不同的规则必须分开。"
+        "完整表格、字段字典、流程图、章节原文只作依据，不写进 action 或 knowledge。"
+        "不要将提问或待确认事项写成结论，不要引用其他业务的规则。"
+    )
     messages = [
         {"role": "system", "content": rules},
         {"role": "user", "content": json.dumps({
@@ -551,6 +557,8 @@ def build_graph(pid, graph_key, target, draft, inputs, sources):
             "VKS_INVALID_EVIDENCE", "模型引用的原文片段不在本次资料范围内，请重新生成预览。",
             details={"reason": "unknown_passage"},
         )
+    from .graph_reading import check_new_notes
+    check_new_notes(draft.steps)
     modules = [m.model_dump() for m in draft.modules]
     root = next((module for module in modules if module["key"] == ROOT_MODULE), None)
     starts = {scene.start_step for scene in draft.scenarios}

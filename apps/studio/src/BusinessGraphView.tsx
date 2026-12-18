@@ -1,3 +1,5 @@
+import { graphReading, type ReadingNote } from "./graphReading";
+import "./graphReading.css";
 import { GraphMaintenance, type Focus } from "./GraphMaintenance";
 import { graphExcerpts, type GraphPagePosition } from "./businessGraph";
 import { ReferenceDialog } from "./ReferencePreview";
@@ -31,7 +33,7 @@ import {
 } from "lucide-react";
 import { useGraphDetailsSlot } from "./GraphFullscreenDetails";
 import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
-import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
+import { GraphExcerpt, hasGraphMarkdown } from "./GraphExcerpt";
 import {
   graphEndpoint,
   graphTransitionCondition,
@@ -107,25 +109,43 @@ const forwardTransitions = new Set<GraphTransition["kind"]>([
   "conditional",
   "async",
 ]);
-const knowledgeLabels = {
-  purpose: "业务说明", precondition: "前置条件", rule: "业务规则", input: "输入", output: "输出",
-  exception: "异常处理", permission: "权限约束", idempotency: "防重复约束",
-};
+function ReadingEntry({ item }: { item: ReadingNote }) {
+  return <div className="reading-note">
+    {item.condition && !item.text.startsWith(item.condition) &&
+      <div className="reading-condition"><GraphExcerpt text={item.condition} /></div>}
+    <GraphExcerpt text={item.text} />
+  </div>;
+}
 
-function visibleKnowledge(knowledge: NonNullable<GraphStep["knowledge"]>, sources: Map<string, GraphEvidence>) {
-  return knowledge.filter((item) => {
-    const source = sources.get(item.evidence_key);
-    if (!source || !isGraphTable(item.text)) return true;
-    // Older scans recorded the same table once for each additional row.
-    const prefix = item.text.trimEnd() + "\n";
-    return !knowledge.some((other) => {
-      if (other.kind !== item.kind || other.condition !== item.condition ||
-          !other.text.replaceAll("\r\n", "\n").startsWith(prefix.replaceAll("\r\n", "\n"))) return false;
-      const otherSource = sources.get(other.evidence_key);
-      return otherSource?.document_revision_id === source.document_revision_id &&
-        otherSource.section_revision_id === source.section_revision_id;
-    });
-  });
+function ReadingSection({ label, items }: { label: string; items: ReadingNote[] }) {
+  const [open, setOpen] = useState(false);
+  return <details onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{label}（{items.length}）</summary>
+    {open && items.map((item, i) => <ReadingEntry key={i} item={item} />)}
+  </details>;
+}
+
+function StepReading({ step, sources, scene }: { scene: GraphScenario; step: GraphStep; sources: Map<string, GraphEvidence> }) {
+  const plan = graphReading(step, sources, scene);
+  return <div className="graph-reading">
+    <GraphExcerpt text={step.action} />
+    {plan.routes.length > 0 && <section className="reading-group reading-next">
+      <h4>后续处理</h4>
+      {plan.routes.map(route => <div key={route}>{route}</div>)}
+    </section>}
+    {plan.total > 0 && <div aria-label="业务知识">
+      {plan.groups.map(group => <section key={group.label} className="reading-group">
+        <h4>{group.label}</h4>
+        {group.items.map((item, i) => <ReadingEntry key={i} item={item} />)}
+      </section>)}
+      {plan.archived > 0 && <details>
+        <summary>{plan.summary}</summary>
+        <div className="reading-audit">{plan.audit}</div>
+        <div className="reading-archive">{plan.sections.map(group =>
+          <ReadingSection key={group.label} {...group} />)}</div>
+      </details>}
+    </div>}
+  </div>;
 }
 
 type GraphSource = GraphEvidence | GraphPrototype;
@@ -514,7 +534,6 @@ function Details({
   const hasStepSelection = !!step && !(edge || effect || impact);
   // The canvas carries only a short prefix. Render Markdown from the selected node's complete action.
   const action = detail?.step.action ?? (step && step.action.length < 121 ? step.action : undefined);
-  const knowledge = description?.step.knowledge ?? [];
   const effects = hasStepSelection ? detail?.effects ?? [] : [];
   const writes = effects.filter(documentedWrite);
   const reads = effects.filter((row) => row.operation === "read");
@@ -683,14 +702,7 @@ function Details({
           {status}
           {detail && !description && (full.phase === "loading"
             ? <p role="status">正在读取业务说明…</p> : <p role="alert">无法读取完整业务说明。</p>)}
-          {description && <GraphExcerpt text={description.step.action} />}
-          {knowledge.length > 0 && <dl aria-label="业务知识">
-            {visibleKnowledge(knowledge, sources).map((item, index) => <div key={index}>
-              <dt>{knowledgeLabels[item.kind]}</dt>
-              {item.condition && !hasGraphMarkdown(item.condition) && !item.condition.includes("|") && <dd>{item.condition}</dd>}
-              <dd><GraphExcerpt text={item.text} /></dd>
-            </div>)}
-          </dl>}
+          {description && <StepReading scene={scene} key={description.step.key} step={description.step} sources={sources} />}
         </>}
         {tab === "数据变化" && effects.map(row => <section key={row.key}>
           <button type="button" className="business-graph-link" onClick={() => onSelectEffect(row.key)}>
