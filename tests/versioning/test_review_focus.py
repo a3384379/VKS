@@ -74,15 +74,23 @@ def test_reverse_check_is_bounded_and_requires_verified_quotes(x, monkeypatch, c
 
 @gap
 @pytest.mark.parametrize(
-    "text,keep",
+    "text,keep,question",
     [
-        ("设备 7751 的采集时间为 09:32:18，任务 2034 创建于 09:32:25。", True),
-        ("当班操作员禁止按照原渠道回查原单。", False),
-        ("仅允许在每日截止时间为 09:32:18", False),
+        ("设备 7751 的采集时间为 09:32:18，任务 2034 创建于 09:32:25。", True, None),
+        ("当班操作员禁止按照原渠道回查原单。", False, None),
+        ("仅允许在每日截止时间为 09:32:18", False, None),
+        ("任务2034创建于2026-12-17 09:32:25", False, "任务2034的创建日期是什么？"),
     ],
 )
-def test_reviewed_step_append_and_snapshot(x, text, keep):
-    row = prepare(x, ANSWER)
+def test_reviewed_step_append_and_snapshot(x, monkeypatch, text, keep, question):
+    original = "任务2034的创建日期为2026-12-16 09:32:25" if question else ANSWER
+    row = prepare(x, original, question)
+    if question:
+        def choose(item, n):
+            ref = next(r for r in item["focus"] if r["quote"] == original)
+            return [dict(evidence(ref["id"]), fact=original)]
+
+        fixtures.model(monkeypatch, choose)
     data(x.review(gap_ids=[row["gap_id"]]))
     assert x.read()["status"] == "已核实"
     ev, _ = x.add_doc(text)
