@@ -52,6 +52,7 @@ class Maintenance(GraphRecord):
     scene: GraphKey
     step: GraphKey | None = None
     effect: GraphKey | None = None
+    impact: GraphKey | None = None
     label: GraphLabel | None = None
     action: GraphText | None = None
     successor: GraphKey | None = None
@@ -59,11 +60,18 @@ class Maintenance(GraphRecord):
     def apply(self, base):
         graph = base.model_copy(deep=True)
         scene = find(graph.scenarios, self.scene)
-        if self.effect:
+        key, source = "@", scene
+        if self.impact:
+            key, source = "!" + self.impact, find(graph.impacts, self.impact)
+            require(not self.step and not self.effect and source.scenario_key == scene.key
+                    and self.kind in ("text", "restore"), "下游影响不属于此场景")
+        elif self.effect:
             change = find(graph.effects, self.effect)
             require(not self.step and change.step_key in scene.step_keys and self.kind in ("text", "restore"),
                     "数据变化不属于此场景")
-        if self.step:
+            key, source = "#" + self.effect, find(graph.data_objects, change.object_key)
+        elif self.step:
+            key, source = self.step, find(graph.steps, self.step)
             require(self.step in scene.step_keys and self.kind in ("text", "restore"), "节点不属于此场景")
         if self.kind == "default":
             graph.default_scenario_key = self.scene
@@ -76,20 +84,19 @@ class Maintenance(GraphRecord):
             graph.dismissed[scene.key] = signature(scene.label)
         else:
             fields = graph.lettering.setdefault(scene.key, {})
-            key = "#" + self.effect if self.effect else self.step or "@"
             if self.kind == "restore":
                 fields.pop(key, None)
             else:
-                source = (find(graph.data_objects, change.object_key) if self.effect else
-                          find(graph.steps, self.step) if self.step else scene)
                 label = (self.label or "").strip()
                 action = (self.action or "").strip()
-                require(label and (self.effect or (action if self.step else not action)), "请填写名称和节点说明")
-                if not self.step and not self.effect:
+                require(label and (not self.step or action), "请填写名称和节点说明")
+                if key == "@":
+                    require(not action, "场景只能微调名称")
                     require(all(s.key == scene.key or scene_label(graph.shown(s).label) != scene_label(label)
                                 for s in graph.scenarios), "已有同名场景")
-                fields[key] = Lettering(label=label if label != source.label else None,
-                                        action=(action or None) if self.effect else action if self.step and action != source.action else None)
+                if self.step and action == source.action:
+                    action = ""
+                fields[key] = Lettering(label=label if label != source.label else None, action=action or None)
                 if not fields[key].label and not fields[key].action:
                     fields.pop(key)
             if not fields:
@@ -110,8 +117,8 @@ def protect(before, after):
     # An unchanged key alone does not establish that an override still describes the same action.
     for scene_key, changes in before.lettering.items():
         for key in changes:
-            if key.startswith("#"):
-                a, b = (find(g.effects, key[1:]) for g in (before, after))
+            if key.startswith(("#", "!")):
+                a, b = (find(g.effects if key.startswith("#") else g.impacts, key[1:]) for g in (before, after))
                 same = a.model_copy(update={"evidence_keys": []}) == b.model_copy(update={"evidence_keys": []})
             elif key == "@":
                 a, b = (find(g.scenarios, scene_key) for g in (before, after))

@@ -1063,3 +1063,12 @@
 .graph-maintenance :is(input, textarea, select) { width: 100%; min-width: 0; padding: 9px; font: inherit; }
 .graph-maintenance button { margin: 4px 6px 4px 0; }
 .graph-maintenance .remove { color: #ab3039; }
+
+.graph-maintenance .caption-preview {
+  padding: 2px 14px 12px;
+  background: #f5f6ff;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.graph-maintenance .caption-preview summary { cursor: pointer; color: #4146aa; }
+.graph-maintenance .caption-preview blockquote { margin: 8px; white-space: pre-wrap; }

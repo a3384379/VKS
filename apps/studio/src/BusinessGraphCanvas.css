@@ -333,6 +333,12 @@
   color: #44657c;
 }
 
+.business-graph-canvas-bands > div[data-kind="impact"] {
+  border-color: #cdbce8;
+  background: #f1ebfc;
+  color: #63458a;
+}
+
 .business-graph-canvas-bands > div > span {
   position: absolute;
   inset: 4px auto auto 11px;
@@ -386,9 +392,11 @@
 }
 
 .business-graph-canvas .business-graph-canvas-node:is([data-kind="report"], [data-kind="handoff"]) {
-  --node-accent: #8ea8cb;
-  border-color: #c6d5e6;
-  background: #f6f9ff;
+  --node-accent: #aa8dd3;
+  --node-highlight: #714b9d;
+  --node-active-bg: #f5efff;
+  border-color: #dbceee;
+  background: #fdfaff;
 }
 
 .business-graph-canvas .business-graph-canvas-node:hover {

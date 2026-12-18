@@ -108,6 +108,7 @@ export type GraphEffect = EvidenceKeys & {
 };
 
 export type GraphImpact = EvidenceKeys & {
+  display_note?: string;
   key: string;
   scenario_key: string;
   source_step_key: string;

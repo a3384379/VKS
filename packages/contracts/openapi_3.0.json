@@ -3997,6 +3997,66 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring/caption-preview": {
+      "post": {
+        "summary": "Caption Preview",
+        "operationId": "caption_preview_api_v3_projects__pid__business_graphs__graph_key__authoring_caption_preview_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptionPreview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/import/preview": {
       "post": {
         "summary": "Preview Business Graph Import",
@@ -9546,6 +9606,55 @@
         ],
         "title": "BusinessGraphInput"
       },
+      "CaptionPreview": {
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "base_graph_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Base Graph Version"
+          },
+          "scene": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scene"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "effect",
+              "impact"
+            ],
+            "title": "Kind"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "instruction": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Instruction"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "release_id",
+          "base_graph_version",
+          "scene",
+          "kind",
+          "key",
+          "instruction"
+        ],
+        "title": "CaptionPreview"
+      },
       "ConflictSource": {
         "properties": {
           "text": {
@@ -10229,6 +10338,130 @@
           "evidence_keys"
         ],
         "title": "DisplayEffect"
+      },
+      "DisplayImpact": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scenario Key"
+          },
+          "source_step_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Source Step Key"
+          },
+          "source_effect_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Source Effect Keys"
+          },
+          "target_graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Graph Key"
+          },
+          "target_scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Scenario Key"
+          },
+          "target_label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "handoff",
+              "report_metric"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "basis": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Basis"
+          },
+          "timing": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Timing"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "documented",
+              "needs_confirmation"
+            ],
+            "title": "Status"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          },
+          "display_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "scenario_key",
+          "source_step_key",
+          "target_graph_key",
+          "target_scenario_key",
+          "target_label",
+          "kind",
+          "label",
+          "condition",
+          "basis",
+          "timing",
+          "status",
+          "evidence_keys"
+        ],
+        "title": "DisplayImpact"
       },
       "DocumentIndexInput": {
         "properties": {
@@ -15016,7 +15249,7 @@
           },
           "impacts": {
             "items": {
-              "$ref": "#/components/schemas/GraphImpact"
+              "$ref": "#/components/schemas/DisplayImpact"
             },
             "type": "array",
             "title": "Impacts"
@@ -17197,6 +17430,18 @@
               }
             ],
             "title": "Effect"
+          },
+          "impact": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impact"
           },
           "label": {
             "anyOf": [

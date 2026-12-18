@@ -609,11 +609,13 @@ function Details({
       </p>
       <div className="graph-node-heading"><h3>{impact?.label || (effect ? effect.display_label || objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
         {hasStepSelection && edit && <button type="button" onClick={() => edit(true)}>AI 调整</button>}
-        {(hasStepSelection || effect) && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
+        {(effect || impact) && edit && <button type="button" onClick={() => edit(true)}>AI 微调</button>}
+        {(hasStepSelection || effect || impact) && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
         {hasStepSelection && <button type="button" aria-haspopup="dialog" onClick={() => setTab("业务说明")}>
           <Eye size={15} aria-hidden="true" />详情
         </button>}
       </div>
+      {impact?.display_note && <div className="business-graph-node-text">{impact.display_note}</div>}
       {effect?.display_note && <div className="business-graph-node-text">{effect.display_note}</div>}
       {hasStepSelection ? action && <div className="business-graph-node-text"><GraphExcerpt text={action} /></div>
         : edge?.outcome && <div className="business-graph-node-text"><GraphExcerpt text={edge.outcome} /></div>}
@@ -1253,7 +1255,9 @@ export default function BusinessGraphView({
       </p>
     ) : (
       <Details
-        edit={maintain && selectedEffect ? () => setEditing({ scene_key: scene.key, effect_key: selectedEffect.key,
+        edit={maintain && selectedImpact ? (ai) => setEditing({ scene_key: scene.key, impact_key: selectedImpact.key,
+          title: selectedImpact.label, suggest: ai })
+          : maintain && selectedEffect ? (ai) => setEditing({ scene_key: scene.key, effect_key: selectedEffect.key, suggest: ai,
           title: selectedEffect.display_label || scene.data_objects.find(o => o.key === selectedEffect.object_key)?.label || "数据变化" })
           : maintain && selectedStep ? (ai) => (ai ? adjustWithAI : setEditing)({ scene_key: scene.key,
           node_key: selectedStep.key, title: selectedStep.label }) : undefined}

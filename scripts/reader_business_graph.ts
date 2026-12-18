@@ -652,6 +652,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
 
   function inspectImpact(impact: GraphImpact) {
     inspector.append(node("p", "offline-graph-eyebrow", impact.target_label), node("h2", "", impact.label));
+    if (impact.display_note) inspector.append(node("p", "", impact.display_note));
     appendDetails(inspector, [
       ["类型", impact.kind === "handoff" ? "下游流程" : "报表指标"],
       ["状态", impact.status === "needs_confirmation" ? "待核实" : "有资料依据"],
