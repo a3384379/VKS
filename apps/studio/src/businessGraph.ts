@@ -94,6 +94,8 @@ export type GraphTransition = EvidenceKeys & {
 };
 
 export type GraphEffect = EvidenceKeys & {
+  display_label?: string;
+  display_note?: string;
   key: string;
   step_key: string;
   object_key: string;

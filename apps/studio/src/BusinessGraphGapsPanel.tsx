@@ -1,3 +1,4 @@
+import { GraphEditions } from "./GraphEditions";
 import { GapEvidenceList } from "./GapEvidenceList";
 import { GraphReviewDetails } from "./GraphReviewDetails";
 import { api, mutation } from "../../web/src/api";
@@ -411,6 +412,7 @@ export default function BusinessGraphGapsPanel({
   );
   const overview = response.phase === "ready" ? response.data : undefined;
   const [compare, setCompare] = useState(false);
+  const [editions, setEditions] = useState<GraphGapModule[]>();
   const [inspectKeys, setInspectKeys] = useState<string[]>();
   const inspection = useInspection(project, scope, `${refreshKey}:${assessmentRevision}:${retry}:${automatic?.id}:${automatic?.state}`,
     Boolean(overview) && !graphRunActive(automatic));
@@ -623,6 +625,8 @@ export default function BusinessGraphGapsPanel({
                       onClick={() => { closeBatchMenu(); setSelection(new Set()); }}>清空本次选择</button>
                     <button type="button" disabled={busy || !selected.length}
                       onClick={() => { closeBatchMenu(); setInspectKeys(selected); }}>导出 Codex 补充任务</button>
+                    {canUpdate && <button type="button" disabled={busy || !selectedGraphs.length}
+                      onClick={() => { closeBatchMenu(); setEditions(selectedGraphs); }}>AI 整理节点详情</button>}
                     {!allSelected && <button type="button" disabled={busy}
                       onClick={() => { closeBatchMenu(); onAssess?.([]); }}>分析全工作区</button>}
                   </div>
@@ -714,6 +718,8 @@ export default function BusinessGraphGapsPanel({
               />
             )}
           </section>
+          {editions && overview.analysis_set_id && <GraphEditions project={project} analysis={overview.analysis_set_id}
+            modules={editions} close={() => setEditions(undefined)} />}
           {inspectKeys && <InspectionDetails key={inspection.key} project={project} scope={scope} keys={inspectKeys}
             onClose={() => setInspectKeys(undefined)} onSource={(doc, section) => {
               setInspectKeys(undefined);

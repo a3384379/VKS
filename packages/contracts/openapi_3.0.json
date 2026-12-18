@@ -4357,6 +4357,56 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/reading-editions": {
+      "post": {
+        "summary": "Graph Reading Edition",
+        "operationId": "graph_reading_edition_api_v3_projects__pid__business_graphs_reading_editions_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/inspection": {
       "post": {
         "summary": "Inspect Business Graph",
@@ -10064,6 +10114,122 @@
         ],
         "title": "DOMTarget"
       },
+      "DisplayEffect": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "step_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Step Key"
+          },
+          "object_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Object Key"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "create",
+              "update",
+              "derive",
+              "delete"
+            ],
+            "title": "Operation"
+          },
+          "timing": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Timing"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "before": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Before"
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "After"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          },
+          "display_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Label"
+          },
+          "display_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "step_key",
+          "object_key",
+          "operation",
+          "timing",
+          "condition",
+          "before",
+          "after",
+          "evidence_keys"
+        ],
+        "title": "DisplayEffect"
+      },
       "DocumentIndexInput": {
         "properties": {
           "analysis_set_id": {
@@ -10540,6 +10706,55 @@
           "mode"
         ],
         "title": "DynamicScope"
+      },
+      "EditionRequest": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "scene_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scene Key"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "apply",
+              "rollback"
+            ],
+            "title": "Action"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "scene_key",
+          "action"
+        ],
+        "title": "EditionRequest"
       },
       "EffectiveProperty": {
         "properties": {
@@ -14179,7 +14394,7 @@
           },
           "effects": {
             "items": {
-              "$ref": "#/components/schemas/GraphEffect"
+              "$ref": "#/components/schemas/DisplayEffect"
             },
             "type": "array",
             "title": "Effects"
@@ -14780,7 +14995,7 @@
           },
           "effects": {
             "items": {
-              "$ref": "#/components/schemas/GraphEffect"
+              "$ref": "#/components/schemas/DisplayEffect"
             },
             "type": "array",
             "title": "Effects"
@@ -16970,6 +17185,18 @@
               }
             ],
             "title": "Step"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effect"
           },
           "label": {
             "anyOf": [

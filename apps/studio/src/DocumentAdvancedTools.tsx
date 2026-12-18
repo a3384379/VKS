@@ -1,7 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 
-export function DocumentAdvancedTools({ children }: { children: (dismiss: () => void) => ReactNode }) {
+export function DocumentAdvancedTools({ children, label = "高级" }: { label?: string; children: (dismiss: () => void) => ReactNode }) {
   const details = useRef<HTMLDetailsElement>(null);
   const summary = useRef<HTMLElement>(null);
 
@@ -31,7 +31,7 @@ export function DocumentAdvancedTools({ children }: { children: (dismiss: () => 
       event.stopPropagation();
       dismiss();
     }}>
-    <summary ref={summary}>高级 <ChevronDown size={13} aria-hidden="true" /></summary>
+    <summary ref={summary}>{label} <ChevronDown size={13} aria-hidden="true" /></summary>
     <div className="document-advanced-options" role="group" aria-label="文档高级操作">{children(dismiss)}</div>
   </details>;
 }

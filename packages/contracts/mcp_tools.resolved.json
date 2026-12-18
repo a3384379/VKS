@@ -22109,6 +22109,19 @@
                             "default": null,
                             "title": "Step"
                           },
+                          "effect": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Effect"
+                          },
                           "label": {
                             "anyOf": [
                               {

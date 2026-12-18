@@ -457,7 +457,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
   }
 
   function effectLabel(effect: GraphEffect) {
-    return operationNames[effect.operation] + " · " + (effectObject(effect)?.label ?? "数据对象");
+    return operationNames[effect.operation] + " · " + (effect.display_label ?? effectObject(effect)?.label ?? "数据对象");
   }
 
   function relatedImpacts(matches: (impact: GraphImpact) => boolean) {
@@ -637,6 +637,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
   function inspectEffect(effect: GraphEffect) {
     const object = effectObject(effect);
     inspector.append(node("p", "offline-graph-eyebrow", "数据变化"), node("h2", "", effectLabel(effect)));
+    if (effect.display_note) inspector.append(node("p", "", effect.display_note));
     appendDetails(inspector, [
       ["字段", effect.field],
       ["发生时点", effectText(effect.timing)], ["触发条件", effectText(effect.condition)],

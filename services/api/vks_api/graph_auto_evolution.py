@@ -1363,6 +1363,19 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                                  "auto_result": {"updates": updates, "previews": previews, "findings": findings}}
                 break
 
+    if updates and payload["auto_graph"].get("source") == "documents" and (
+        scan.graphs.links.service.data_dir / "graph-readings"
+    ).is_dir():
+        from .graph_editions import refresh
+
+        for key in updates:
+            try:
+                refresh(scan.graphs, actor, pid, aid, key)
+            except Exception:
+                # The graph was committed already. Do not replay writes on a reading failure.
+                review.append(AutoReview(graph_key=key, kind="risk",
+                                         message="图谱已更新，节点详情未完全刷新，请查看整理预览。"))
+
     priorities = {"failed": 0, "conflict": 1, "limit": 2, "evidence": 3, "risk": 4, "unmatched": 5}
     ordered = sorted(review, key=lambda item: priorities[item.kind])
     return {"run_id": jid, "auto_result": {"updates": list(updates.values()), "previews": list(previews.values()),

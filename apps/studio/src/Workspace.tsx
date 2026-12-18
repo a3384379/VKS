@@ -4247,7 +4247,7 @@ export default function Workspace({
               取消选择
             </button>
           )}
-          {currentView === "documents" && referenceContext && (
+          {currentView === "documents" && referenceContext && !handbookReader && (
             <div className="reference-context-actions">
               {!handbookReader && <button type="button" aria-label="检索知识" title="检索知识（Ctrl+K / ⌘K）"
                 onClick={() => setReferenceSearch(generation)}>
@@ -4262,8 +4262,22 @@ export default function Workspace({
           )}
           {currentView === "documents" && (handbookReader || nativePackage || handbookPackages.length > 1 || batchEditCatalog ||
             toolbarDocument || (route.release && canCopyDocument)) && (
-            <DocumentAdvancedTools key={workspaceReferenceKey}>
+            <DocumentAdvancedTools key={workspaceReferenceKey} label={handbookReader ? "更多" : "高级"}>
               {(dismiss) => <>
+                {handbookReader && referenceContext && viewDoc && (
+                  <button type="button" aria-expanded={referencePanelOpen} aria-label="文档引用"
+                    onClick={() => {
+                      dismiss();
+                      referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey);
+                    }}>
+                    <Link2 size={16} aria-hidden="true" /><span>文档引用</span>
+                  </button>
+                )}
+                {handbookReader && catalog?.editable && (
+                  <button type="button" onClick={() => { dismiss(); navigate({ view: "materials" }); }}>
+                    <FileText size={16} aria-hidden="true" /><span>更新文档</span>
+                  </button>
+                )}
                 {toolbarDocument && <button type="button" aria-label="编辑草稿文档" onClick={() => {
                   dismiss();
                   setDocumentEditor(toolbarDocument);

@@ -401,7 +401,7 @@ function Impact({
                       {effects
                         .map(
                           (effect) =>
-                            `${operationNames[effect.operation]} ${objects.get(effect.object_key)?.label || ""}`,
+                            `${operationNames[effect.operation]} ${effect.display_label || objects.get(effect.object_key)?.label || ""}`,
                         )
                         .join(" · ")}
                     </span>
@@ -607,20 +607,21 @@ function Details({
       <p className="business-graph-kicker">
         {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
       </p>
-      <div className="graph-node-heading"><h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
+      <div className="graph-node-heading"><h3>{impact?.label || (effect ? effect.display_label || objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
         {hasStepSelection && edit && <button type="button" onClick={() => edit(true)}>AI 调整</button>}
-        {hasStepSelection && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
+        {(hasStepSelection || effect) && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
         {hasStepSelection && <button type="button" aria-haspopup="dialog" onClick={() => setTab("业务说明")}>
           <Eye size={15} aria-hidden="true" />详情
         </button>}
       </div>
+      {effect?.display_note && <div className="business-graph-node-text">{effect.display_note}</div>}
       {hasStepSelection ? action && <div className="business-graph-node-text"><GraphExcerpt text={action} /></div>
         : edge?.outcome && <div className="business-graph-node-text"><GraphExcerpt text={edge.outcome} /></div>}
       {writes.length > 0 && <section className="business-graph-detail-group" aria-label="本步写入">
         <h4>本步写入</h4>
         <ul>{writes.map((row) => <li key={row.key}>
           <button className="business-graph-link" type="button" onClick={() => onSelectEffect(row.key)}>
-            {operationNames[row.operation]} {objects.get(row.object_key)?.label}
+            {operationNames[row.operation]} {row.display_label || objects.get(row.object_key)?.label}
           </button>
           {effectText(row.timing) && <small>{row.timing}</small>}
         </li>)}</ul>
@@ -706,7 +707,7 @@ function Details({
         </>}
         {tab === "数据变化" && effects.map(row => <section key={row.key}>
           <button type="button" className="business-graph-link" onClick={() => onSelectEffect(row.key)}>
-            {operationNames[row.operation]} {objects.get(row.object_key)?.label}
+            {operationNames[row.operation]} {row.display_label || objects.get(row.object_key)?.label}
           </button>
           {[row.field, row.timing, row.condition].map((value, index) => effectText(value) &&
             <p key={index}>{["字段", "发生时点", "触发条件"][index]} · {value}</p>)}
@@ -1252,7 +1253,9 @@ export default function BusinessGraphView({
       </p>
     ) : (
       <Details
-        edit={maintain && selectedStep ? (ai) => (ai ? adjustWithAI : setEditing)({ scene_key: scene.key,
+        edit={maintain && selectedEffect ? () => setEditing({ scene_key: scene.key, effect_key: selectedEffect.key,
+          title: selectedEffect.display_label || scene.data_objects.find(o => o.key === selectedEffect.object_key)?.label || "数据变化" })
+          : maintain && selectedStep ? (ai) => (ai ? adjustWithAI : setEditing)({ scene_key: scene.key,
           node_key: selectedStep.key, title: selectedStep.label }) : undefined}
         node={node} nodePath={nodePath} gaps={openGaps}
         onRelated={() => setRelatedPath(resource)} relatedPhase={related.phase}

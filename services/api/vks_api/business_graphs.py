@@ -263,6 +263,13 @@ class BusinessGraphProjection:
             if self.supported(scene) and self.supported(self.steps[scene.start_step])
         ]
 
+    def _display_effect(self, scene, row):
+        from .business_graph_contracts import DisplayEffect
+
+        text = getattr(self.graph, "lettering", {}).get(scene.key, {}).get("#" + row.key)
+        return DisplayEffect(**row.model_dump(), display_label=text.label if text else None,
+                             display_note=text.action if text else None)
+
     def scenario(self, scene, resolve_prototype, resolve_impact=None, *, gaps_only=False, canvas=False, node=None, details=False, part=None):
         visible_steps = {key for key in scene.step_keys if self.supported(self.steps[key])}
         adjacency = defaultdict(set)
@@ -282,7 +289,7 @@ class BusinessGraphProjection:
             writes = [] if details else [row for row in self.graph.effects
                                          if row.step_key == node and self.supported(row)]
             return GraphNodeResult(
-                effects=writes,
+                effects=[self._display_effect(scene, row) for row in writes],
                 data_objects=[self._object(key) for key in dict.fromkeys(row.object_key for row in writes)],
                 has_details=bool(step.knowledge) or len(step.action) > 121,
                 # Only the canvas uses a truncated action. Keep knowledge lazy on the selected node.
@@ -341,7 +348,7 @@ class BusinessGraphProjection:
             steps=[] if part else [self._brief(step) for step in steps] if canvas else steps,
             transitions=[] if part else edges,
             data_objects=[] if part == "gaps" else [self._object(key) for key in object_keys],
-            effects=[] if part == "gaps" else effects,
+            effects=[] if part == "gaps" else [self._display_effect(scene, row) for row in effects],
             impacts=[] if part == "gaps" else impacts,
             evidence=[source for key, source in self.evidence.items() if key in source_keys],
             gaps=gaps,
@@ -968,6 +975,13 @@ class BusinessGraphService:
         )
         result = projection.scenario(scene, resolve, resolve_impact, canvas=canvas, node=node, details=details, part=part)
         if node is not None:
+            from .graph_editions import project
+            if details:
+                result.step = project(self.links.service, pid, projection.graph, scene, [result.step], projection.evidence)[0]
+            elif not result.has_details:
+                full_step = projection.graph.shown(scene, projection.steps[node])
+                result.has_details = project(self.links.service, pid, projection.graph, scene, [full_step],
+                                             projection.evidence)[0] != full_step
             if compact:
                 result.evidence_count = len(result.evidence)
                 if not details:
@@ -1094,6 +1108,14 @@ def install_business_graphs(app, service, actor, envelope):
         return (str(release_id) if release_id else None, str(analysis_set_id) if analysis_set_id else None)
 
     from .graph_inspection import Inspection, InspectionInput, inspect_graphs
+
+    from .graph_editions import EditionRequest, run
+    from .chatgpt_plan import studio_plan
+
+    @app.post(prefix + "/reading-editions", response_model=PrototypeEnvelope[dict])
+    def graph_reading_edition(pid: UUID, form: EditionRequest, request: Request, a: ActorDep):
+        with studio_plan(service, request, a, str(pid)):
+            return envelope(request, run(graphs, a, str(pid), form))
 
     @app.post(prefix + "/inspection", response_model=PrototypeEnvelope[Inspection])
     def inspect_business_graph(pid: UUID, form: InspectionInput, request: Request, a: ActorDep):
