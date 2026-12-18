@@ -20,7 +20,7 @@ type Context = {
 
 export function GraphMaintenance({ endpoint, release, focus, close, ai, saved }: {
   endpoint: string; release: string; focus: Focus;
-  close: () => void; ai: () => void; saved: (scene: string) => void;
+  close: () => void; ai: () => void; saved: (scene: string, structural?: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const path = endpoint + "/authoring";
@@ -128,6 +128,9 @@ export function GraphMaintenance({ endpoint, release, focus, close, ai, saved }:
           <button disabled={busy}>保存文字</button>
           {override && <button type="button" disabled={busy} onClick={() => void save("restore")}>恢复自动生成内容</button>}
         </form>
+        {data && <NodeActions key={data.graph_version} path={path + "/nodes"} focus={focus}
+          release={release} version={data.graph_version} busy={busy} setBusy={setBusy}
+          done={() => saved(scene.key, true)} />}
         {!relation && !node && !isDefault && <button disabled={busy} onClick={() => void save("default")}>设为默认场景</button>}
         {!relation && !node && !others.length && <p>仅剩一个场景，无法删除。</p>}
         {!relation && !node && !!others.length && <button className="remove" disabled={busy} onClick={() => setRemove(true)}>删除场景</button>}
@@ -135,4 +138,57 @@ export function GraphMaintenance({ endpoint, release, focus, close, ai, saved }:
     <button disabled={busy} onClick={close}>取消</button>
     {error && <p role="alert">{error}</p>}
   </dialog>;
+}
+
+type NodePlan = {
+  version: string;
+  choices: { key: string; label: string; refs: number }[];
+  history: { id: string; key: string; label: string; keep?: string; active: boolean }[];
+};
+type Preview = { refs: number; steps: number; edges: number };
+
+function NodeActions({ path, focus, release, version, busy, setBusy, done }: {
+  path: string; focus: Focus; release: string; version: string; busy: boolean;
+  setBusy: (value: boolean) => void; done: () => void;
+}) {
+  const [plan, setPlan] = useState<NodePlan>();
+  const [preview, setPreview] = useState<Preview>();
+  const [error, setError] = useState("");
+  const [keep, setKeep] = useState("");
+  const target = focus.effect_key || focus.impact_key || focus.node_key;
+  async function run(action: string, rule_id?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const body = { release_id: release, base_graph_version: version, scene: focus.scene_key, target,
+        kind: focus.effect_key ? "effects" : focus.impact_key ? "impacts" : "steps",
+        action, version: plan?.version, keep: keep || undefined, rule_id };
+      if (action === "list") setPlan(await api<NodePlan>(path, mutation("POST", body)));
+      else if (action === "preview") setPreview(await api<Preview>(path, mutation("POST", body)));
+      else { await api(path, mutation("POST", body)); done(); }
+    } catch (e) { setError(e instanceof Error ? e.message : "请刷新后再试"); }
+    finally { setBusy(false); }
+  }
+  return <details className="caption-preview" onToggle={e => {
+    if (e.currentTarget.open && !plan) void run("list");
+  }}>
+    <summary>{target ? "删除或合并节点" : "恢复节点"}</summary>
+    {plan && (target ? <>
+      <label>处理方式<select disabled={busy} value={keep} onChange={e => {
+        setKeep(e.target.value); setPreview(undefined); setError("");
+      }}>
+        <option value="">从当前场景删除</option>
+        {plan.choices.map(x => <option key={x.key} value={x.key}>合并至 {x.label}（{x.refs} 条依据 · {x.key.slice(-8)}）</option>)}
+      </select></label>
+      {preview ? <>
+        <p>操作后剩余 {preview.steps} 个步骤、{preview.edges} 条连线。{keep ? "合并后保留" : "原图谱保留"} {preview.refs} 条依据，可在场景设置中恢复。</p>
+        <button className="remove" disabled={busy} onClick={() => run("apply")}>{keep ? "确认合并" : "确认删除"}</button>
+      </> : <button disabled={busy} onClick={() => run("preview")}>查看影响</button>}
+    </> : plan.history.length ? plan.history.map(r => <p key={r.id}>
+      {r.label} · {r.keep ? "合并" : "删除"}{!r.active && "（已失效）"}
+      <button disabled={busy} onClick={() => run("restore", r.id)}>{r.active ? "恢复节点" : "移除失效规则"}</button>
+    </p>) : <p>当前场景没有可恢复的节点。</p>)}
+    {error && <p role="alert">{error}</p>}
+  </details>;
 }

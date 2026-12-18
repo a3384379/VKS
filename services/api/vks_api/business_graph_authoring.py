@@ -469,12 +469,17 @@ def preview_caption(authoring, actor, pid, key, form):
 
 
 def install_graph_authoring(app, graphs, actor, envelope):
+    from .graph_governance import NodeEdit, manage
     from .graph_gap_review import install_review
 
     authoring = GraphAuthoring(graphs)
     install_review(app, authoring, envelope, actor)
     endpoint = "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring"
     ActorDep = Annotated[Actor, Depends(actor)]
+
+    @app.post(endpoint + "/nodes", response_model=PrototypeEnvelope[dict])
+    def manage_graph_nodes(pid: UUID, graph_key: GraphKey, form: NodeEdit, request: Request, a: ActorDep):
+        return envelope(request, manage(authoring, a, str(pid), graph_key, form))
 
     @app.get(endpoint, response_model=PrototypeEnvelope[GraphAuthoringContext])
     def get_business_graph_authoring(

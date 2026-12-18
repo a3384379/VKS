@@ -186,6 +186,8 @@ def test_relation_toolbar_in_browser(auto, linked_scene, tmp_path, monkeypatch):
             assert colors[0] != colors[1]
             for kind, name in [("effect", "数据节点"), ("handoff", "下游影响")]:
                 page.locator(f'.business-graph-canvas-node[data-kind="{kind}"]').first.click()
+                expect(page.get_by_role("button", name="AI 微调", exact=True)).to_have_count(0)
+                page.get_by_role("button", name="微调", exact=True).click()
                 page.get_by_role("button", name="AI 微调", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name+"调整")
                 expect(dialog.get_by_role("button", name="生成建议")).to_be_visible()
@@ -203,3 +205,14 @@ def test_relation_toolbar_in_browser(auto, linked_scene, tmp_path, monkeypatch):
                 dialog.get_by_role("button", name="恢复自动生成内容").click()
                 expect(dialog).not_to_be_visible()
                 expect(page.get_by_text("核对交接依据。", exact=True)).to_have_count(0)
+            page.get_by_role("button", name="微调", exact=True).click()
+            dialog.get_by_text("删除或合并节点").click()
+            dialog.get_by_role("button", name="查看影响").click()
+            dialog.get_by_role("button", name="确认删除").click()
+            handoffs = page.locator('.business-graph-canvas-node[data-kind="handoff"]')
+            expect(dialog).not_to_be_visible()
+            expect(handoffs).to_have_count(0)
+            page.get_by_role("button", name="场景设置").click()
+            page.locator("summary").filter(has_text="恢复节点").first.click()
+            page.get_by_role("button", name="恢复节点", exact=True).click()
+            expect(handoffs.first).to_be_visible()

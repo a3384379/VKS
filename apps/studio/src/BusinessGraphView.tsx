@@ -608,8 +608,6 @@ function Details({
         {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
       </p>
       <div className="graph-node-heading"><h3>{impact?.label || (effect ? effect.display_label || objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
-        {hasStepSelection && edit && <button type="button" onClick={() => edit(true)}>AI 调整</button>}
-        {(effect || impact) && edit && <button type="button" onClick={() => edit(true)}>AI 微调</button>}
         {(hasStepSelection || effect || impact) && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
         {hasStepSelection && <button type="button" aria-haspopup="dialog" onClick={() => setTab("业务说明")}>
           <Eye size={15} aria-hidden="true" />详情
@@ -1541,10 +1539,10 @@ export default function BusinessGraphView({
           {editing && maintain && appendRelease && <GraphMaintenance endpoint={base} release={appendRelease}
             focus={editing} close={() => setEditing(undefined)}
             ai={() => adjustWithAI(editing)}
-            saved={scenario => {
+            saved={(scenario, structural) => {
               setEditing(undefined);
               setRetry(n => n + 1);
-              if (scenario !== scenarioKey) onNavigate({ scenario, step: "", edge: "", effect: "", impact: "" }, readingPosition());
+              if (structural || scenario !== scenarioKey) onNavigate({ scenario, step: "", edge: "", effect: "", impact: "" }, readingPosition());
               onEvolutionApplied?.();
             }} />}
           {generationOpen && summary && (

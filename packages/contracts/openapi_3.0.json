@@ -3879,6 +3879,66 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring/nodes": {
+      "post": {
+        "summary": "Manage Graph Nodes",
+        "operationId": "manage_graph_nodes_api_v3_projects__pid__business_graphs__graph_key__authoring_nodes_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring": {
       "get": {
         "summary": "Get Business Graph Authoring",
@@ -17942,6 +18002,103 @@
           "heading_ordinal"
         ],
         "title": "NativeDocumentSection"
+      },
+      "NodeEdit": {
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "base_graph_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Base Graph Version"
+          },
+          "scene": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scene"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "steps",
+              "effects",
+              "impacts",
+              "transitions"
+            ],
+            "title": "Kind",
+            "default": "steps"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "keep": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keep"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "preview",
+              "apply",
+              "restore"
+            ],
+            "title": "Action"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "release_id",
+          "base_graph_version",
+          "scene",
+          "action"
+        ],
+        "title": "NodeEdit"
       },
       "OpenWorkspace": {
         "properties": {
