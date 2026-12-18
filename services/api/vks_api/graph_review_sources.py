@@ -126,6 +126,11 @@ def same_review_input(s, gap, key, old, new, pins):
     pin = pins.get(anchor_key(gap, key))
     if pin:
         return new.model_dump(mode="json", exclude={"key"}) == {k: v for k, v in pin.items() if k != "key"}
+    return same_source_revision(s, old, new)
+
+
+def same_source_revision(s, old, new):
+    """Compare unpinned references after checking the literal claim."""
     doc, target = (s.get(Revision, str(ref.document_revision_id)) for ref in (old, new))
     previous, current = (s.get(Revision, str(ref.section_revision_id)) for ref in (old, new))
     return (same_chapter(doc, target, previous, current)

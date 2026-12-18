@@ -347,6 +347,16 @@ class ReviewRun:
     def __init__(self, operation_id):
         self.operation_id = operation_id
         self.receipts: dict[str, GraphReviewReceipt] = {}
+        self.diagnostics = {}
+
+    def locate(self, identity, exc):
+        # Only protocol IDs and server-controlled values may survive a replay.
+        fields = ("citation_issue", "citation_index", "evidence_id", "fact_issue", "actual_length",
+                  "allowed_length", "first_issue", "correction_attempted", "correction_failure_reason")
+        self.diagnostics[identity] = {k: exc.details[k] for k in fields if k in exc.details}
+
+    def diagnostic_fields(self):
+        return {"citation_diagnostics": self.diagnostics} if self.diagnostics else {}
 
     def public_log(self):
         # Never persist a projection, source counts or model text for replay.
@@ -419,6 +429,11 @@ def review_status(authoring, actor, pid, form):
             raise missing()
         view = overview(authoring.graphs, s, actor, pid, form)
         view.operation_status = operation_state(row)
+        visible = {g.gap_id for module in view.modules for g in module.gaps}
+        diagnostics = {key: details for key, details in row.response_json.get("citation_diagnostics", {}).items()
+                       if key in visible}
+        if diagnostics:
+            view.operation_status["citation_diagnostics"] = diagnostics
         run = ReviewRun(form.operation_id)
         run.receipts = {k: GraphReviewReceipt.model_validate(v) for k, v in review_log(row.response_json).items()}
         return run.attach(view)
@@ -479,8 +494,9 @@ def reassess(authoring, actor, pid, form):
             receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
             if not receipt.response_json.get("completed"):
                 outcome = {"reviews": run.public_log(), "code": exc.code, "status": exc.status}
+                outcome.update(run.diagnostic_fields())
                 diagnostics = {k: exc.details[k] for k in (
-                    "citation_index", "actual_length", "allowed_length", "evidence_id", "first_issue",
+                    "citation_index", "actual_length", "allowed_length", "evidence_id", "fact_issue", "first_issue",
                     "correction_attempted", "correction_failure_reason",
                 ) if k in exc.details}
                 if diagnostics:
@@ -501,7 +517,7 @@ def reassess(authoring, actor, pid, form):
     with authoring.generator._write_session(pid) as s:
         receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
         receipt.response_json = {
-            "completed": True, "reviews": run.public_log(),
+            "completed": True, "reviews": run.public_log(), **run.diagnostic_fields(),
             "unfinished": [g.gap_id for m in result.modules for g in m.gaps if g.review_notice],
         }
     return result
@@ -607,6 +623,7 @@ def _review_one(authoring, actor, pid, form, config, original, run):
             if isinstance(exc, ModelNotSent) or (isinstance(exc, ReplyRejected) and exc.details.get("correction_not_sent")):
                 receipt.model_calls = max(0, receipt.model_calls - 1)
             if isinstance(exc, ReplyRejected):
+                run.locate(identity, exc)
                 receipt.citation_issue = exc.details["citation_issue"]
                 receipt.outcome = "rejected"
             elif not receipt.model_calls:
@@ -655,7 +672,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         else:
             reviews[identity].update(model_calls=receipt.model_calls + 1, outcome="unconfirmed")
         row.response_json = {"state": "running", "updated_at": datetime.now(UTC).isoformat(),
-                             "completed": complete, "reviews": reviews, "unfinished": []}
+                             "completed": complete, "reviews": reviews, "unfinished": [], **run.diagnostic_fields()}
 
     def preflight():
         check(read())
@@ -674,15 +691,33 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         # Invalid output is never proof of missing business material. Only
         # record uncertainty on an open question, preserving prior judgments.
         key, = requests
-        if (receipt.model_calls != 2 or receipt.first_issue != "length" or exc.details.get("citation_issue") != "length"
-                or not exc.details.get("correction_attempted") or not requests[key]["focus"]
-                or key in proof_map(original[1]) or key in original[1].get("gap_judgments", {})):
+        prior = original[1].get("gap_judgments", {}).get(key)
+        issue = exc.details["citation_issue"]
+        if (receipt.model_calls != 2 or not exc.details.get("correction_attempted")
+                or not requests[key]["focus"] or key in proof_map(original[1])):
             raise
-        receipt.citation_issue = "length"
-        detail = f"第 {exc.details['citation_index']} 条引文有 {exc.details['actual_length']} 字符"
+        checked = []
+        if receipt.first_issue == "missing_fact_check" and exc.checked_references is not None:
+            if prior and prior["answerability"] in {"answerable", "conflicting"}:
+                raise
+            checked = exc.checked_references
+            location = ""
+            if "citation_index" in exc.details:
+                ref = exc.details["evidence_id"]
+                source = citations[key].selected.get(ref)
+                label = f"{ref} / {source}" if source else ref
+                location = f"第 {exc.details['citation_index']} 条引文（{label}）："
+            reason = f"反向核对未完成。{location}{exc.message} 本次不能确认资料缺失，请用已有依据重新核实。"
+        elif receipt.first_issue == issue == "length" and not prior:
+            detail = f"第 {exc.details['citation_index']} 条引文有 {exc.details['actual_length']} 字符"
+            reason = f"模型纠正后{detail}，无法核对。请按重点证据编号重新核实，无需重复补证。"
+        else:
+            raise
+        receipt.citation_issue = issue
+        run.locate(identity, exc)
         decisions = {key: {
-            "answerability": "unknown", "quotes": [], "_resolved": [],
-            "reason": f"模型纠正后{detail}，无法核对。请按重点证据编号重新核实，无需重复补证。",
+            "answerability": "unknown", "quotes": [q for _, _, q in checked], "_resolved": checked,
+            "reason": reason,
         }}
     with authoring.generator._write_session(pid) as s:
         if not s.get(Idempotency, slot_id):

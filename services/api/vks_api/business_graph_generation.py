@@ -740,6 +740,13 @@ def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
                 if previous.name != latest.name:
                     return False
                 if previous.content != latest.content:
+                    # An unchanged chapter may acquire a final line ending on import.
+                    # Use the review path's identity, scope and digest checks, not
+                    # the unrelated-block heuristic (which requires changed lines).
+                    if previous.content.rstrip("\r\n") == latest.content.rstrip("\r\n"):
+                        from .graph_review_sources import same_source_revision
+
+                        return same_source_revision(session, old, new)
                     # Check independent background changes separately. The
                     # actual supporting passage must survive in its original context.
                     if not primary:
