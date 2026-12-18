@@ -16,7 +16,7 @@ const dataRowGap = 26;
 type GridPosition = { column: number; row: number };
 export type CanvasNodePosition = { x: number; y: number };
 type GridGeometry = { grid: GridPosition; height: number };
-type CanvasBand = { kind: "main" | "branch" | "data"; top: number; bottom: number };
+type CanvasBand = { kind: "main" | "branch" | "data"; top: number; bottom: number; left?: number; right?: number; title?: string };
 
 function characterWidth(character: string, fontSize: number) {
   if (/\s/u.test(character)) return fontSize * 0.35;
@@ -146,6 +146,52 @@ function stepLayout(path: string[], transitions: GraphTransition[]) {
   return positions;
 }
 
+// Keep the persisted main path. A forward shortcut raises only the steps it
+// skips, leaving its endpoints on the shared horizontal baseline.
+function splitPath(path: string[], transitions: GraphTransition[], positions: Map<string, GridPosition>) {
+  const index = new Map(path.map((key, i) => [key, i]));
+  const spans = transitions.flatMap(edge => {
+    const start = index.get(edge.from_step), end = index.get(edge.to_step);
+    return start !== undefined && end !== undefined && end > start + 1 && !feedbackTransition(edge)
+      ? [{ start, end }] : [];
+  });
+  const raised = new Set<number>();
+  for (const { start, end } of spans) {
+    for (let i = start + 1; i < end; i++) raised.add(i);
+  }
+  // Interleaved or nested shortcuts use the outer routing lanes instead.
+  for (const { start, end } of spans) {
+    raised.delete(start);
+    raised.delete(end);
+  }
+  if (raised.size) {
+    for (const grid of positions.values()) {
+      if (grid.row || !raised.has(grid.column)) grid.row++;
+    }
+  }
+  return { baseline: raised.size ? 1 : 0, spans };
+}
+
+function flowRoutes(transitions: GraphTransition[], positions: Map<string, GridPosition>, tops: number[]) {
+  const rails = new Map<string, number>();
+  const lanes: [number, number][][] = [];
+  for (const edge of transitions) {
+    const a = positions.get(edge.from_step), b = positions.get(edge.to_step);
+    if (!a || !b) continue;
+    const delta = b.column - a.column;
+    if (delta === 1) continue;
+    if (delta > 1 && a.row === b.row && ![...positions.values()].some(p =>
+      p.row === a.row && p.column > a.column && p.column < b.column)) continue;
+    if (!delta && Math.abs(a.row - b.row) === 1 && !feedbackTransition(edge)) continue;
+    const left = Math.min(a.column, b.column), right = Math.max(a.column, b.column);
+    let lane = 0;
+    while (lanes[lane]?.some(([x,y]) => x <= right && y >= left)) lane++;
+    (lanes[lane] ??= []).push([left, right]);
+    rails.set(edge.key, tops[0] - 49 - lane * 32);
+  }
+  return rails;
+}
+
 function reserveRow(
   rows: Map<number, number>,
   column: number,
@@ -166,6 +212,7 @@ export function layoutBusinessGraph(
   );
   const path = mainSteps(scene, stepByKey, transitions);
   const stepPositions = stepLayout(path, transitions);
+  const { baseline, spans } = splitPath(path, transitions, stepPositions);
   const main = new Set(path);
   const modules = new Map(scene.modules?.map((module) => [module.key, module.label]));
   const stepNodes = scene.steps.flatMap((step) => {
@@ -241,8 +288,34 @@ export function layoutBusinessGraph(
   const addBand = (kind: CanvasBand["kind"], first: number, last: number) => {
     if (last >= first) bands.push({ kind, top: tops[first], bottom: tops[last] + rowHeights[last] });
   };
-  if (path.length) addBand("main", 0, 0);
-  addBand("branch", 1, lastFlowRow);
+  // Segment long paths at module changes without splitting a decision from its merge.
+  const cuts = path.length ? [0] : [];
+  let start = 0;
+  while (path.length - start > 6) {
+    const candidates = path.map((_, i) => i).filter(i => i >= start + 3 && i <= path.length - 2 &&
+      !spans.some(span => span.start < i && i <= span.end));
+    if (!candidates.length) break;
+    const change = candidates.find(i => i <= start + 5 &&
+      stepByKey.get(path[i - 1])?.module_key !== stepByKey.get(path[i])?.module_key);
+    start = change ?? candidates.find(i => i >= start + 4) ?? candidates[0];
+    cuts.push(start);
+  }
+  if (cuts.length === 1) addBand("main", 0, baseline);
+  else cuts.forEach((begin, i) => {
+    const end = cuts[i + 1] ?? path.length;
+    const first = Math.min(...path.slice(begin, end).map(key => stepPositions.get(key)!.row));
+    bands.push({ kind: "main", top: tops[first], bottom: tops[baseline] + rowHeights[baseline],
+      left: begin * (canvasNodeWidth + canvasColumnGap),
+      right: end * (canvasNodeWidth + canvasColumnGap) - canvasColumnGap,
+      title: `主流程 · ${begin + 1}–${end}` });
+  });
+  const branches = stepNodes.filter(node => !node.main);
+  if (branches.length) {
+    const columns = branches.map(node => node.grid.column);
+    bands.push({ kind: "branch", top: tops[baseline + 1], bottom: tops[lastFlowRow] + rowHeights[lastFlowRow],
+      left: Math.min(...columns) * (canvasNodeWidth + canvasColumnGap),
+      right: Math.max(...columns) * (canvasNodeWidth + canvasColumnGap) + canvasNodeWidth });
+  }
   addBand("data", dataRow, rowHeights.length - 1);
 
   function pixelGeometry({ grid }: GridGeometry) {
@@ -255,6 +328,7 @@ export function layoutBusinessGraph(
 
   return {
     path,
+    rails: flowRoutes(transitions, stepPositions, tops),
     bands,
     stepNodes: stepNodes.map(({ step, main, ...geometry }) => ({ step, main, ...pixelGeometry(geometry) })),
     transitions: transitions.filter(

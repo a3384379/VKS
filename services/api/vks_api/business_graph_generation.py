@@ -102,6 +102,10 @@ MODEL_INSTRUCTIONS = (
     "例如 start_step 是 collect，path 的两个 to_step 依次为 verify 和 finish，"
     "表示 collect → verify → finish。主流程不能出现重复步骤。"
     "branches 只填写从已有步骤发出的分支、回查和重试，填写明确的 from_step 和 to_step；不要重复主流程连线。"
+    "同一动作的互斥条件在同一步分流，不串成必经步骤。path 保留一条完整成功路径，"
+    "其余路径写入 branches，kind 为 conditional，condition 写明确适用条件。"
+    "若另一条件跳过中间步骤，直接连到已有汇合步骤，复用同一 to_step，不复制公共后续步骤。"
+    "仅当原文支持时才添加分支，不虚构判断步骤、反向条件或失败去向。"
     "所有步骤必须从入口可达；正常办理不成环，只有明确回查或重试可返回前面的步骤。"
     "场景、步骤、模块、连线和数据对象使用不同的英文 key；步骤标签、条件和结果用简练短句，不重复解释。"
 )
@@ -435,6 +439,8 @@ def model_body(config, label, instruction, sources, draft_schema, *, append=Fals
             "仅在要求补充规则时填写 knowledge，其 evidence_key 必须在 evidence_keys 中，否则 knowledge 为空数组。"
             "资料不足时 status 为 insufficient，禁止编造。"
         )
+    elif draft_schema["properties"]["scenarios"].get("maxItems") == 1:
+        rules += "重新生成仅限当前场景，核对各条件下的去向、汇合点和回查依据，不将互斥路径拆到其他场景。"
     if append:
         rules += "仅输出生成方向要求新增的业务场景。工作台会保留原有场景，模型无需重写已有图谱。"
 

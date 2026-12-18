@@ -80,7 +80,7 @@ type CanvasEdge = Edge<
     selectedBy: string;
     caption?: CanvasCaption;
     accessibleLabel?: string;
-    feedbackLane?: number;
+    railY?: number;
     parallelLane?: number;
     dataGutter?: number;
     impactGutter?: number;
@@ -143,16 +143,19 @@ function overlaps(box: Rect, other: Rect) {
 
 function transitionCaption(
   label: string, quiet: boolean, source: CanvasNode, target: CanvasNode,
-  occupied: Rect[], feedbackLane?: number, parallelLane = 0,
+  occupied: Rect[], railY?: number, parallelLane = 0,
 ): CanvasCaption {
   const from = nodeBounds(source);
   const to = nodeBounds(target);
   const fromX = from.x + from.width;
-  const x = from.x < to.x ? (fromX + to.x) / 2 : (from.x + to.x + from.width) / 2;
+  const raisedArm = source.data.kind === "main" && target.data.kind === "main" &&
+    from.y !== to.y && railY === undefined;
+  const x = raisedArm
+    ? (from.y > to.y ? (from.x + from.width * 0.6 + to.x) / 2 : (fromX + to.x + to.width * 0.4) / 2)
+    : from.x < to.x ? (fromX + to.x) / 2 : (from.x + to.x + from.width) / 2;
   const fromY = from.y + from.height / 2;
   const toY = to.y + to.height / 2;
-  const y = feedbackLane !== undefined ? Math.min(from.y, to.y) - 24 - feedbackLane * 27
-    : (fromY + toY) / 2 + parallelLane * 24;
+  const y = railY ?? ((fromY + toY) / 2 + parallelLane * 24);
   let lines = canvasWrappedLines(label, 158, 11);
   if (lines.length > 4) lines = ["查看条件"];
   const width = quiet ? 25 : Math.min(180, Math.max(36, 15 + 11 * Math.max(...lines.map((line) => [...line].length))));
@@ -160,7 +163,7 @@ function transitionCaption(
   const rowTop = Math.min(from.y, to.y);
   const rowBottom = Math.max(from.y + from.height, to.y + to.height);
   const byBranch = from.y < to.y ? to.y - height / 2 - 9 : from.y - height / 2 - 9;
-  const preferred = quiet || width < canvasColumnGap - 10 || feedbackLane !== undefined
+  const preferred = raisedArm ? Math.min(fromY, toY) : quiet || to.x - fromX > canvasColumnGap || width < canvasColumnGap - 10 || railY !== undefined
     ? y : from.y === to.y ? rowTop - height / 2 - 7 : byBranch;
   const anchors = [preferred, y, byBranch, rowTop - height / 2 - 8, rowBottom + height / 2 + 8];
   let box = anchors.map((candidate) => centered(x, candidate, width, height))
@@ -287,10 +290,14 @@ function edgeRoute(
   const extremes = [{ x: sourceX, y: sourceY }, { x: targetX, y: targetY }];
   // Include the stroke, arrowhead and the dimensions of the hidden handles.
   const margin = 8;
-  if (data.feedbackLane !== undefined) {
-    const feedbackY = Math.min(sourceY, targetY) - 24 - data.feedbackLane * 27;
-    extremes.push({ x: sourceX, y: feedbackY });
-    return { path: `M ${sourceX} ${sourceY} V ${feedbackY} H ${targetX} V ${targetY}`, extremes, margin };
+  if (data.railY !== undefined) {
+    const x = sourceX + 19, end = targetX - 19, y = data.railY;
+    if (coordinates.sourcePosition === Position.Top) {
+      extremes.push({ x: sourceX, y }, { x: targetX, y });
+      return { path: `M ${sourceX} ${sourceY} V ${y} H ${targetX} V ${targetY}`, extremes, margin };
+    }
+    extremes.push({ x, y }, { x: end, y });
+    return { path: `M ${sourceX} ${sourceY} H ${x} V ${y} H ${end} V ${targetY} H ${targetX}`, extremes, margin };
   }
   if (data.impactGutter !== undefined) {
     const laneY = targetY - 12 - (data.impactLane ?? 0) * 4;
@@ -441,10 +448,14 @@ type Props = {
 function transitionHandles(
   source: CanvasNode,
   target: CanvasNode,
-  feedback: boolean,
+  routed: boolean,
 ): { sourceHandle: CanvasHandle; targetHandle: CanvasHandle } {
-  if (feedback) return { sourceHandle: "top-out", targetHandle: "top-in" };
-  if (source.position.y > target.position.y)
+  if (routed) return { sourceHandle: "right", targetHandle: "left" };
+  if (source.position.x < target.position.x && source.data.kind === "main" && target.data.kind === "main") {
+    if (source.position.y > target.position.y) return { sourceHandle: "top-out", targetHandle: "left" };
+    if (source.position.y < target.position.y) return { sourceHandle: "right", targetHandle: "top-in" };
+  }
+  if (source.position.y > target.position.y && source.position.x === target.position.x)
     return { sourceHandle: "right", targetHandle: "bottom-in" };
   if (
     source.position.y < target.position.y &&
@@ -515,12 +526,12 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
   const baseBounds = diagramBounds(occupied);
   const flowRight = Math.max(0, ...topology.stepNodes.map(({ position, width }) => position.x + width));
   const impactX = topology.impactNodes[0]?.position.x;
-  const bands = topology.bands.map(({ top, bottom, kind }) => ({
+  const bands = topology.bands.map(({ top, bottom, kind, left, right, title }) => ({
     kind,
-    name: bandNames[kind],
+    name: title ?? bandNames[kind],
     box: {
-      x: -12, y: top - 25,
-      width: kind === "data" ? (impactX ?? baseBounds.width + 24) - 4 : flowRight + 24,
+      x: (left ?? 0) - 12, y: top - 25,
+      width: kind === "data" ? (impactX ?? baseBounds.width + 24) - 4 : (right ?? flowRight) - (left ?? 0) + 24,
       height: bottom - top + 33,
     },
   }));
@@ -533,24 +544,10 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
   }
   for (const { box } of bands) occupied.push({ x: box.x + 12, y: box.y + 4, width: 65, height: 15 });
   const main = new Map(topology.path.map((key, index) => [key, index]));
-  const backwardFeedback = new Set(
-    topology.transitions.flatMap((edge) => {
-      const from = byId.get(`step:${edge.from_step}`);
-      const to = byId.get(`step:${edge.to_step}`);
-      return feedbackTransition(edge) &&
-        from &&
-        to &&
-        from.position.x >= to.position.x
-        ? [edge.key]
-        : [];
-    }),
-  );
-  const parallelLanes = parallelTransitionLanes(
-    topology.transitions.filter((edge) => !backwardFeedback.has(edge.key)),
-  );
+  const parallelLanes = parallelTransitionLanes(topology.transitions.filter(edge => !topology.rails.has(edge.key)));
   const edges: CanvasEdge[] = [];
   const routedEdges: Rect[] = [];
-  let feedbackCount = 0;
+
 
   function addEdge(
     id: string,
@@ -565,7 +562,9 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
       ? { sourceHandle: "right", targetHandle: "top-in" } as const
       : data.dataGutter !== undefined
         ? { sourceHandle: "right", targetHandle: "right-in" } as const
-        : transitionHandles(source, target, data.feedbackLane !== undefined);
+        : data.railY !== undefined && source.position.y === 0 && target.position.y === 0
+          ? { sourceHandle: "top-out", targetHandle: "top-in" } as const
+          : transitionHandles(source, target, data.railY !== undefined);
     routedEdges.push(edgeBounds(source, target, handles.sourceHandle, handles.targetHandle, data));
     edges.push({
       id,
@@ -594,9 +593,10 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
       main.get(edge.to_step) === mainPosition + 1;
     const isFeedback = feedbackTransition(edge);
     const context = graphTransitionCondition(edge.condition);
-    const quiet = edge.kind === "next";
-    const label = edge.kind === "conditional" && context ? context : transitionNames[edge.kind];
-    const feedbackLane = backwardFeedback.has(edge.key) ? feedbackCount++ : undefined;
+    const arm = isMain && source.position.y !== target.position.y;
+    const quiet = edge.kind === "next" && !(arm && context);
+    const label = (edge.kind === "conditional" || arm) && context ? context : transitionNames[edge.kind];
+    const railY = topology.rails.get(edge.key);
     const parallelLane = parallelLanes.get(edge.key);
     addEdge(
       `edge:${edge.key}`,
@@ -605,9 +605,9 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
       {
         selectedBy: `edge:${edge.key}`,
         kind: isFeedback ? "feedback" : isMain ? "main" : "branch",
-        caption: transitionCaption(label, quiet, source, target, occupied, feedbackLane, parallelLane),
+        caption: transitionCaption(label, quiet, source, target, occupied, railY, parallelLane),
         accessibleLabel: `查看连线 ${source.data.label}至${target.data.label}，${transitionNames[edge.kind]}${context ? `，${context}` : ""}`,
-        feedbackLane,
+        railY,
         parallelLane,
         onActivate: () => activate("onSelectEdge", edge.key),
       },

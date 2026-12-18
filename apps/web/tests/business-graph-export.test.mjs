@@ -229,3 +229,15 @@ test("bounds PNG dimensions and preserves readable, portable filenames", () => {
   );
   assert.equal(businessGraphPngFilename("", "", ""), "关联图谱.png");
 });
+
+test("PNG keeps the bypass horizontal below the lifted main step", () => {
+  const flow = {...scene, start_step:"a", main_path:["a","b","c"],
+    steps:["a","b","c"].map(key => ({key,label:key,module_key:"counter"})),
+    transitions:[["a","b"],["b","c"],["a","c"]].map(([from_step,to_step],i) =>
+      ({key:"e"+i,kind:"conditional",from_step,to_step,condition:"路径"+i}))};
+  const plan = buildBusinessGraphExport({...options,scene:flow,showImpacts:false});
+  const [,lifted] = plan.nodes;
+  assert.ok(plan.edges[2].points.every(p => p.y > lifted.position.y + lifted.height));
+  assert.equal(plan.edges[0].points[0].y,plan.nodes[0].position.y);
+  assert.equal(plan.edges[1].points.at(-1).y,plan.nodes[2].position.y);
+});

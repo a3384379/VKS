@@ -109,3 +109,13 @@ def test_generation_reports_invalid_provider_output(pilot, monkeypatch, reason, 
             assert (usage.input_tokens, usage.output_tokens) == (100, 200)
         else:
             assert usage.input_tokens + usage.output_tokens == usage.reservation_tokens
+
+
+@pytest.mark.parametrize("scene_key", [None, "active"])
+def test_model_prompt_preserves_supported_forks_and_reuses_join(scene_key):
+    config = {"model_id": "example", "protocol": "responses", "max_output_tokens": 800}
+    sources = [{"passages": [{"key": "source-1-1", "text": "启用审核时需要通过审核"}]}]
+    body = model_body(config, "收款", "调整流程", sources, model_schema(scene_key=scene_key))
+    rules = body["input"][0]["content"]
+    assert "同一步分流" in rules and "复用同一 to_step" in rules and "仅当原文支持" in rules
+    assert ("重新生成仅限当前场景" in rules) == bool(scene_key)
