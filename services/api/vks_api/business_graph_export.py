@@ -349,6 +349,11 @@ def project_business_graphs(
         rendered_scenes = []
         original_by_key = {ref.key: ref for ref in graph.evidence}
         for scene in scenarios:
+            if include_documents:
+                from .graph_editions import project
+                scene = scene.model_copy(update={"steps": project(
+                    service, pid, graph, scene, scene.steps, {e.key: e for e in scene.evidence},
+                )})
             rendered = scene.model_dump(mode="json")
             rendered["gaps"] = [
                 gaps[gap.key].model_dump(mode="json") for gap in scene.gaps if gaps[gap.key].status != "已核实"

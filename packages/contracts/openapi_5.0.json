@@ -9439,6 +9439,122 @@
         ],
         "title": "DefaultReadingInput"
       },
+      "DisplayEffect": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "step_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Step Key"
+          },
+          "object_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Object Key"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "create",
+              "update",
+              "derive",
+              "delete"
+            ],
+            "title": "Operation"
+          },
+          "timing": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Timing"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "before": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Before"
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "After"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          },
+          "display_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Label"
+          },
+          "display_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "step_key",
+          "object_key",
+          "operation",
+          "timing",
+          "condition",
+          "before",
+          "after",
+          "evidence_keys"
+        ],
+        "title": "DisplayEffect"
+      },
       "DocumentSnippet": {
         "properties": {
           "document_id": {
@@ -11336,96 +11452,6 @@
           "offset"
         ],
         "title": "GraphDiscoverySource"
-      },
-      "GraphEffect": {
-        "properties": {
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Key"
-          },
-          "step_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Step Key"
-          },
-          "object_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-            "title": "Object Key"
-          },
-          "operation": {
-            "type": "string",
-            "enum": [
-              "read",
-              "create",
-              "update",
-              "derive",
-              "delete"
-            ],
-            "title": "Operation"
-          },
-          "timing": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Timing"
-          },
-          "condition": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Condition"
-          },
-          "before": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "Before"
-          },
-          "after": {
-            "type": "string",
-            "maxLength": 2000,
-            "minLength": 1,
-            "title": "After"
-          },
-          "field": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 200,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Field"
-          },
-          "evidence_keys": {
-            "items": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Evidence Keys"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "key",
-          "step_key",
-          "object_key",
-          "operation",
-          "timing",
-          "condition",
-          "before",
-          "after",
-          "evidence_keys"
-        ],
-        "title": "GraphEffect"
       },
       "GraphEvidence": {
         "properties": {
@@ -13600,7 +13626,7 @@
           },
           "effects": {
             "items": {
-              "$ref": "#/components/schemas/GraphEffect"
+              "$ref": "#/components/schemas/DisplayEffect"
             },
             "type": "array",
             "title": "Effects"

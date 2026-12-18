@@ -1,0 +1,46 @@
+.graph-editions {
+  width: min(760px, 92vw);
+  border: 1px solid var(--vks-line);
+  border-radius: 14px;
+  padding: 24px;
+  max-height: 86vh;
+  color: var(--vks-text);
+  overflow-wrap: anywhere;
+}
+.graph-editions::backdrop {
+  background: rgb(22 30 65 / 32%);
+}
+.graph-editions h2 {
+  margin: 0;
+  font-size: 20px;
+}
+.graph-editions select {
+  width: 100%;
+  padding: 9px;
+  font: inherit;
+}
+.graph-editions .edition-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-block: 12px;
+  position: sticky;
+  top: 0;
+  background: white;
+}
+.graph-editions details {
+  padding-block: 10px;
+  border-top: 1px solid var(--vks-line);
+}
+.graph-editions section {
+  padding: 8px 16px;
+  line-height: 1.65;
+  color: #303631;
+}
+.graph-editions summary {
+  cursor: pointer;
+  color: #25496a;
+}
+.graph-editions small {
+  color: #546560;
+}

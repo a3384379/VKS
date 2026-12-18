@@ -236,7 +236,7 @@ export function layoutBusinessGraph(
   if (showImpacts) {
     for (const effect of scene.effects) {
       const step = stepPositions.get(effect.step_key);
-      const label = objects.get(effect.object_key);
+      const label = effect.display_label || objects.get(effect.object_key);
       if (!step || !label) continue;
       const grid = reserveRow(effectRows, step.column, dataRow);
       effectPositions.set(effect.key, grid);

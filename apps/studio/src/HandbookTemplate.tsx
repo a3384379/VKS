@@ -716,7 +716,7 @@ export function HandbookTemplate({
               <Sparkles size={16} />
             </button>}
             {showOverviewAction && <button onClick={overview}>总览</button>}
-            {!readOnly && (
+            {!toolbar && !readOnly && (
               <button onClick={onUpdate}>
                 <Upload size={13} />
                 更新文档
