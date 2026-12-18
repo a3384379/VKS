@@ -1,7 +1,32 @@
 name: VKS checks
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+      shards: ${{ steps.scope.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
+      - id: scope
+        run: python3 -m scripts.ci_scope
   windows-collector:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
@@ -56,14 +81,28 @@ jobs:
         run: |
           Write-Output '::warning::Windows collector tests, packaging and isolated startup passed, but optional artifact archiving failed. Check the Actions storage quota or artifact service.'
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'Windows collector verification passed. Optional artifact archiving failed; no downloadable CI package is available for this run.'
-  verify:
+  frontend:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full' || needs.plan.outputs.scope == 'frontend'
     runs-on: ubuntu-latest
-    # The core Python shard can take 30 minutes before frontend tests, builds, and dependency audit.
-    timeout-minutes: ${{ matrix.pytest-shard == 'core' && 45 || 20 }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm}
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --audit-level=high
+  verify:
+    needs: plan
+    if: needs.plan.outputs.scope != 'docs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        pytest-shard: [core, interactive-a, interactive-b, interactive-c, interactive-d, ui]
+        pytest-shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -96,13 +135,9 @@ jobs:
           sudo apparmor_parser -r /etc/apparmor.d/vks-playwright-chromium
       - run: uv run python scripts/build_demo.py
       - run: uv run python -m pytest -p scripts.pytest_ci_shards --vks-ci-shard=${{ matrix.pytest-shard }} -q --durations=15
-      - if: matrix.pytest-shard == 'core'
-        run: npm test
-      - if: matrix.pytest-shard == 'core'
-        run: npm run build
-      - if: matrix.pytest-shard == 'core'
-        run: npm audit --audit-level=high
   rabbitmq:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:

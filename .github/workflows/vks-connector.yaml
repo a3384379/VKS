@@ -3,13 +3,31 @@ name: VKS connector packages
 on:
   pull_request:
   push:
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Select connector verification
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
+      - id: scope
+        run: python3 -m scripts.ci_scope
   package:
+    needs: plan
+    if: needs.plan.outputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:
