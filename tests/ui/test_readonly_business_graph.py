@@ -40,6 +40,8 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
     start = next(step for step in source["steps"] if step["key"] == "start")
     start["action"] += "。**完整说明**"
     start["knowledge"] = [{
+        "kind": "purpose", "evidence_key": start["evidence_keys"][0], "text": "flowchart LR\n A[查询] --> B[确认]",
+    }, {
         "kind": "rule", "evidence_key": start["evidence_keys"][0],
         "text": '| 栏目 | 用途 |\n|---|---|\n| <a id="field-test"></a>金额 | **核对** |',
     }, {"kind": "input", "evidence_key": start["evidence_keys"][0], "text": "| 单行 | `单号` |"}]
@@ -121,6 +123,7 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             expect(node_preview).to_contain_text("action start")
             expect(node_preview.locator("strong").first).to_have_text("完整说明")
             expect(node_preview.locator("th")).to_have_text(["栏目", "用途"])
+            expect(node_preview.get_by_role("img", name="Mermaid 图表")).to_be_visible(timeout=15000)
             expect(node_preview.locator("td")).to_have_text(["金额", "核对", "单行", "单号"])
             expect(node_preview.locator("td strong")).to_have_text("核对")
             expect(node_preview.locator("td code")).to_have_text("单号")

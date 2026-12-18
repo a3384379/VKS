@@ -38,24 +38,36 @@ export function RAGSettings({
     [connections, setConnections] = useState<
       { id: string; name: string; provider: string }[]
     >([]),
+    [reading, setReading] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
   const payload = useRef<Record<string, unknown> | null>(null),
+    pending = useRef<number | null>(null),
     epoch = useRef(0);
   const root = `/api/v3/projects/${project}/interactive`,
     base = root + "/rag";
   const refresh = async () => {
-    if (!payload.current) return;
+    if (!payload.current || pending.current === epoch.current) return;
     const n = epoch.current;
+    pending.current = n;
+    setReading(true);
     try {
       const s = await api<Status>(
         base + "/documents/status",
         mutation("POST", payload.current),
       );
-      if (n === epoch.current) setStatus(s);
+      if (n === epoch.current) {
+        setStatus(s);
+        setError("");
+      }
     } catch (error) {
       if (n === epoch.current) throw error;
+    } finally {
+      if (n === epoch.current) {
+        pending.current = null;
+        setReading(false);
+      }
     }
   };
   useEffect(() => {
@@ -67,6 +79,7 @@ export function RAGSettings({
         : null;
     setForm(null);
     setStatus(null);
+    setReading(false);
     setError("");
     setNotice("");
     setBusy(false);
@@ -132,15 +145,23 @@ export function RAGSettings({
           <h2>知识检索</h2>
         </div>
         <span className="pill">
-          {building
-            ? "建库中"
-            : form?.enabled === false
-              ? "混合检索已关闭"
-              : status?.state === "ready"
-                ? "混合检索可用"
-                : status?.state === "failed"
-                  ? "需要重试"
-                  : "待建立索引"}
+          {!status
+            ? !analysis && !release
+              ? "未选择资料"
+              : error
+                ? "读取失败"
+                : "读取中"
+            : building
+              ? "建库中"
+              : form?.enabled === false
+                ? "混合检索已关闭"
+                : status?.state === "ready"
+                  ? "混合检索可用"
+                  : status?.state === "partial"
+                    ? "待增量更新"
+                    : status?.state === "failed"
+                      ? "需要重试"
+                      : "待建立索引"}
         </span>
       </div>
       <p>
@@ -149,16 +170,26 @@ export function RAGSettings({
       {form && (
         <>
           <div className="rag-progress">
-            <div>
-              <b>
-                {status?.indexed_sections || 0} / {status?.total_sections || 0}{" "}
-                章节已索引
-              </b>
-              <span>
-                {status?.indexed_chunks || 0} 向量片段 · 今日{" "}
-                {status?.used_tokens?.toLocaleString() || 0} Token
-              </span>
-            </div>
+            {!status ? (
+              <div role="status">
+                {!analysis && !release
+                  ? "请选择工作区或保存版本"
+                  : error
+                    ? "未能读取索引状态"
+                    : "正在读取索引状态…"}
+              </div>
+            ) : (
+              <div>
+                <b>
+                  {status?.indexed_sections || 0} /{" "}
+                  {status?.total_sections || 0} 章节已索引
+                </b>
+                <span>
+                  {status?.indexed_chunks || 0} 向量片段 · 今日{" "}
+                  {status?.used_tokens?.toLocaleString() || 0} Token
+                </span>
+              </div>
+            )}
             {building && (
               <>
                 <progress max={100} value={percent} />
@@ -190,6 +221,9 @@ export function RAGSettings({
               className="primary"
               disabled={
                 busy ||
+                reading ||
+                !status ||
+                !!error ||
                 building ||
                 !form.enabled ||
                 !payload.current ||
@@ -200,12 +234,14 @@ export function RAGSettings({
               <Database size={15} />
               {building
                 ? "正在建立索引…"
-                : status?.indexed_chunks
-                  ? "更新 / 继续索引"
-                  : "建立向量索引"}
+                : !status
+                  ? "向量索引"
+                  : status.indexed_chunks
+                    ? "更新 / 继续索引"
+                    : "建立向量索引"}
             </button>
             <button
-              disabled={busy}
+              disabled={busy || reading || !payload.current}
               onClick={() => void refresh().catch((e) => setError(e.message))}
             >
               <RefreshCw size={15} />

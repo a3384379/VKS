@@ -140,7 +140,7 @@ class Execution:
 
     def persist(self, s, proposal):
         data = proposal.model_dump(mode="json")
-        if len(canonical(data).encode()) > MAX_GRAPH_BYTES:
+        if not proposal.adjusted and len(canonical(data).encode()) > MAX_GRAPH_BYTES:
             raise DomainError("VKS_LIMIT_EXCEEDED", "图谱预览超过保存上限", 413)
         s.add(GraphPreviewCheckpoint(job_id=self.job_id, proposal=data))
 

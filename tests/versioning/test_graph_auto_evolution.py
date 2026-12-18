@@ -2642,3 +2642,49 @@ def test_adjustment_resolves_links_against_selected_workspace(auto, monkeypatch)
         assert selections and selections[-1]
         tree, root = selections[-1]
         assert tree.find(pid, root, "graphs", "example")
+
+
+def test_node_adjustment_uses_compact_proposal(auto, monkeypatch):
+    from vks_api import ai_gateway
+
+    from tests.interactive.test_business_graphs import configure_graph_model, graph_model_response
+
+    pilot = auto[0]
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    endpoint = f"{pilot['prefix']}/example/generation"
+    calls = []
+
+    def model(_config, body):
+        schema = body["text"]["format"]["schema"]
+        assert "scenarios" not in schema["properties"] and "modules" not in schema["properties"]
+        assert body["max_output_tokens"] <= 1800
+        response = graph_model_response(body)
+        block = response["output"][0]["content"][0]
+        keys = json.loads(block["text"])["steps"][0]["evidence_keys"]
+        block["text"] = json.dumps({"status": "ready", "label": "等待处理", "action": "等待业务结果",
+                                        "evidence_keys": keys, "knowledge": []})
+        calls.append(body)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    form = {**scope, "operation": "append", "scene_key": "private_scenario", "node_key": "wait",
+            "instruction": "精简描述"}
+    result = web.post(endpoint, json=form, headers=headers)
+    assert result.is_success, result.text
+    assert len(calls) == 1
+
+
+def test_scoped_sources_preserve_large_graph_and_new_chapters():
+    from uuid import uuid4
+
+    from vks_api.business_graph_append import append_inputs
+    from vks_api.business_graph_contracts import GraphEvidenceInput
+    from vks_api.service import DomainError
+
+    rows = [GraphEvidenceInput(key=f"s-{i}", document_revision_id=uuid4(), section_revision_id=uuid4(),
+                               content_sha256="a" * 64, claim="原文片段") for i in range(489)]
+    assert len(append_inputs(rows[:-1], rows[:2], scoped=True)) == 488
+    assert len(append_inputs(rows[:-1], rows[-1:], scoped=True)) == 489
+    with pytest.raises(DomainError):
+        append_inputs(rows[:-1], rows[:2])

@@ -400,3 +400,25 @@ def test_document_only_http_status_durable_build_dedup_and_snapshot(vectors, wor
         ).status_code
         == 403
     )
+
+
+def test_document_status_reuses_verified_counts_until_index_changes(vectors, monkeypatch):
+    _, owner, pid, aid, rag, _ = vectors
+    form = DocumentIndexInput(analysis_set_id=aid)
+    scans = []
+    original = rag._export_vectors
+
+    def scan(*args, **options):
+        assert options["encode"] is False
+        scans.append(True)
+        return original(*args, **options)
+
+    monkeypatch.setattr(rag, "_export_vectors", scan)
+    assert rag.document_status(owner, pid, form)["indexed_chunks"] == 0
+    assert rag.document_status(owner, pid, form)["indexed_chunks"] == 0
+    assert len(scans) == 1
+    _, _, space = rag.config(owner, pid)
+    with rag.store.db() as db:
+        db.execute("INSERT INTO chunks VALUES(?,?,?,?,?,?,?)", (pid, space, "bad", "old", 0, "", b""))
+    assert rag.document_status(owner, pid, form)["indexed_chunks"] == 0
+    assert len(scans) == 2
