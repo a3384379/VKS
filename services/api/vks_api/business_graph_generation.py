@@ -45,10 +45,10 @@ from .business_graph_contracts import (
     indexed,
 )
 from .chatgpt_plan import current_selection, studio_plan
+from .graph_maintenance import adjust, check_inbound, focus, protect, require
 from .graph_proofs import combine, contradictory, proof_keys, proof_map, visible_proof
 from .models import Analysis, Job, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
-from .graph_maintenance import adjust, check_inbound, focus, protect, require
 from .service import Actor, DomainError, canonical, sha
 from .token_budget import request_input_tokens
 
@@ -678,6 +678,11 @@ def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
             "steps", "transitions", "effects", "impacts", "data_objects", "scenarios"
         ) for row in getattr(graph, field)}
 
+    from .graph_gap_context import inheritance_view
+
+    if not proofs:
+        return {}
+    after = inheritance_view(before, after)
     prior_facts, current_facts = facts(before), facts(after)
     old_targets, new_targets = review_targets(before), review_targets(after)
 
@@ -1282,19 +1287,23 @@ class GraphGenerator:
                         # different passages or expose it through a smaller set of citations.
                         judgments = record_before.get("gap_judgments", {})
                         if judgments:
+                            from .graph_gap_context import inheritance_view
                             from .graph_review_sources import same_review_input
 
                             old_refs = {e.key: e for e in original.graph.evidence}
                             new_refs = {e.key: e for e in proposal.graph.evidence}
                             old_scope = review_contexts(original.graph)
                             new_scope = review_contexts(proposal.graph)
+                            comparison = inheritance_view(original.graph, proposal.graph)
+                            inherited = new_scope if comparison is proposal.graph else review_contexts(comparison)
                             keep = {}
                             for gap_key, decision in judgments.items():
                                 if gap_key in (resolved_gaps or {}):
                                     continue
                                 pins = {ref["key"]: ref for ref in decision.get("supplements", ())}
                                 extra = set(pins)
-                                same = gap_key in old_scope and old_scope[gap_key] == new_scope.get(gap_key)
+                                scope = inherited if decision["answerability"] == "answerable" else new_scope
+                                same = gap_key in old_scope and old_scope[gap_key] == scope.get(gap_key)
                                 same = same and not extra.intersection(new_refs) and all(
                                     k in relocated_inputs or same_review_input(
                                         session, gap_key, k, old_refs.get(k), new_refs.get(k), pins,

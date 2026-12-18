@@ -71,3 +71,9 @@ Mermaid/PlantUML代码块在客户端隔离iframe内渲染，以过滤后的SVG�
 文档修订保存服务器生成的有序`section_revision_ids`，该映射参与完整修订摘要。导入、编辑和生成先固定章节修订，再固定文档修订；历史详情按准确映射读取，不能按artifact汇总或挑最新章节。旧数据优先从摘要有效且相互一致的冻结发布manifest恢复，无法唯一确定时报告`VKS_DOCUMENT_SECTIONS_UNRESOLVED`，不改写旧记录。
 
 显式sidecar章节身份先验证项目、逻辑来源和文档，再按key复用；只有未声明身份的章节使用启发式匹配。章节换位时证据按完整定位复用或新建，当前关联待复核，旧证据及审核记录保留。无DDL迁移，详细兼容边界和实际回归见[复审记录](AUDIT_REAUDIT_R01_R02.md)。
+
+## GitHub 持续集成范围
+
+开发分支在 PR 上执行快速验证。同一 PR 更新后自动取消旧检查。Python 静态检查、契约和少量业务冒烟用例每次执行，涉及前端代码或依赖时再执行 TypeScript 类型检查。合并前在本地获取最新 main，用 git merge-tree --write-tree HEAD origin/main 检查冲突，运行受影响的回归并复核 PR 当前提交和审查意见。
+
+本地完整回归使用 make check。GitHub 完整回归在 Actions 手动运行 VKS full checks，含全部 Python 分片、前端、RabbitMQ 和两类跨平台打包。核心按文件路径拆成四组，图谱和版本交互单独分组，前端测试、构建和依赖审计独立运行。主线仅在相关路径变更时打包 Windows 采集器或 VKL 连接器，也可以分别手动打包。
