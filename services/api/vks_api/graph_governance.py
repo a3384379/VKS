@@ -208,7 +208,7 @@ def scope(g, s, kind, src):
     return digest(context)
 
 
-def replay(graph, scene, rules):
+def replay(graph, scene, rules, *, visible=None):
     current = graph
     applied = set()
     for rule in rules:
@@ -218,6 +218,14 @@ def replay(graph, scene, rules):
         src, dst = (locate(items, rule[k]) for k in ("src", "dst"))
         if not src or (rule["dst"] and not dst):
             continue
+        if visible is not None:
+            affected = [src, *([dst] if dst else [])]
+            if rule["kind"] == "steps":
+                affected.extend(rows(g, s, "transitions"))
+                affected.extend(rows(g, s, "effects"))
+                affected.extend(rows(g, s, "impacts"))
+            if not all(set(item.evidence_keys) <= visible for item in affected):
+                continue
         if rule.get("scope") and rule["scope"] != scope(g, s, rule["kind"], src):
             continue
         try:
@@ -232,9 +240,9 @@ def replay(graph, scene, rules):
 def governed(service, pid, projection, scene):
     g = projection.graph
     rules = read(path(service, pid, g.graph_key, scene.key)).get("rules", [])
-    if not rules or not all(e.key in projection.evidence for e in g.evidence):
+    if not rules:
         return projection, scene
-    result, _ = replay(g, scene.key, rules)
+    result, _ = replay(g, scene.key, rules, visible=projection.evidence.keys())
     return type(projection)(result, projection.evidence), result.shown(
         next(s for s in result.scenarios if s.key == scene.key)
     )

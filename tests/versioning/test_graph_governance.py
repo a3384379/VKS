@@ -35,6 +35,17 @@ def test_scene_delete_restore_is_local_and_versioned(auto):
     assert post("apply", version=version).status_code == 409
     assert "effect" not in [x["key"] for x in scene()["effects"]]
     assert shared == scene("private_scenario")
+    from tests.versioning.test_fixed_library_export import accepted, queue, job_output
+
+    frozen = auto[-1]
+    for field, present in (("release_id", True), ("commit_id", False)):
+        job = accepted(
+            queue(web, f"/api/v5/projects/{pid}/exports", {field: frozen[field]}, field, csrf, modules=["graphs"])
+        )
+        payload, _ = job_output(web, p["service"], pid, job)
+        graph = next(g for g in payload["business_graphs"] if g["graph_key"] == "example")
+        normal = next(x for x in graph["scenarios"] if x["key"] == "normal")
+        assert any(x["key"] == "effect" for x in normal["effects"]) is present
     state = data(post("list"))
     data(post("restore", version=state["version"], rule_id=state["history"][0]["id"]))
     assert scene() == before
