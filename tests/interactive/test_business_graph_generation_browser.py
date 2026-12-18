@@ -132,6 +132,11 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             }]
             answer["steps"] = [answer["steps"][1]]
             answer["gaps"] = []
+            # React Flow mounts its minimap only for more than six nodes.
+            for i in range(6):
+                key = f"check-{i}"
+                answer["steps"].append({**answer["steps"][0], "key": key, "label": f"检查第{i+1}项"})
+                answer["scenarios"][0]["path"].append({**links, "key": f"to-{key}", "kind": "next", "to_step": key})
         return {
             "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(answer)}]}],
             "usage": {"input_tokens": 180, "output_tokens": 170},
@@ -276,6 +281,22 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(dialog.get_by_text("保留原有 2 个场景 · 新增 1 个场景", exact=False)).to_be_visible()
             expect(dialog.get_by_role("region", name="业务流程节点画布", exact=True)).to_be_visible()
             expect(dialog.get_by_role("button", name="核验新增结果 · 新增", exact=True)).to_have_attribute("aria-pressed", "true")
+            mini = dialog.locator(".react-flow__minimap")
+            expect(mini).to_be_visible()
+            for width, height in [(1320, 740), (1024, 600)]:
+                page.set_viewport_size({"width": width, "height": height})
+                assert dialog.evaluate("""dialog => {
+                    const map = dialog.querySelector('.react-flow__minimap')
+                    const save = dialog.querySelector('footer button.primary')
+                    const center = el => el.getBoundingClientRect().top + el.offsetHeight / 2
+                    dialog.scrollTop += center(map) - center(save)
+                    const a = map.getBoundingClientRect(), b = save.getBoundingClientRect()
+                    const x = (Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2
+                    return Math.abs(center(map) - center(save)) < 2 && x >= a.left && x <= a.right
+                        && save.contains(document.elementFromPoint(x, center(save)))
+                }""")
+                dialog.locator("footer button.primary").click(trial=True)
+            page.set_viewport_size({"width": 1320, "height": 860})
             modes.get_by_role("button", name="替换整张图谱", exact=True).click()
             expect(dialog.get_by_role("button", name="保存新增场景", exact=True)).to_have_count(0)
             expect(dialog).to_contain_text(f"生成依据 {newer['release_no']} · 当前查看 {saved['release_no']}")

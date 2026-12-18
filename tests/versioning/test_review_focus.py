@@ -178,6 +178,9 @@ def test_reverse_failure_keeps_only_validated_inputs(x, monkeypatch, issue, veri
     assert info["citation_issue"] == issue and info["first_issue"] == "missing_fact_check"
     if issue == "unsupported_fact":
         assert info["fact_issue"] == "measurement" and info["citation_index"] == 1
+        assert info["measurement_index"] == 1 and info["measurement_kind"] == "quantity"
+        assert info["quote_end"] - info["quote_start"] == len(ANSWER)
+        assert info["chapter_id"].startswith("C")
     assert "9999秒" not in str(info) and "错误结论" not in str(info)
     assert len(calls) == 2
 
@@ -250,3 +253,57 @@ def test_failure_position_does_not_echo_untrusted_identifier():
     with pytest.raises(CitationError) as error:
         resolve(item, [valid, valid.model_copy(update={"evidence_id": "untrusted"})])
     assert error.value.details == {"citation_index": 2, "citation_issue": "unknown_id"}
+
+
+@pytest.mark.parametrize(("fact", "quote", "supported"), [
+    ("核对日期2026年1月4日", "核对日期2026-01-04", True),
+    ("核对时间2026年12月16日16时54分12秒", "核对时间2026-12-16 16:54:12", True),
+    ("核对时间2026年12月16日16时54分13秒", "核对时间2026-12-16 16:54:12", False),
+    ("更新于9时08分02秒", "更新于09:08:02", True),
+    ("已退0.1元", "已退0.10 元", True),
+    ("到账1条", "到账一条", True),
+    ("0.10元退款", "0.1元退款", True),
+    ("核对日期2026年1月5日", "核对日期2026-01-04，另有5笔", False),
+    ("核对日期2026年2月30日", "核对日期2026-02-30", False),
+    ("更新于09:08:02", "更新于09:02:08", False),
+    ("更新于09:08", "更新于09:08:02", False),
+    ("已退0.1万元", "已退0.10元", False),
+    ("已退0.1元", "已退-0.10元", False),
+    ("0.12元退款", "1.12元退款", False),
+    ("尾号4017", "尾号04017", False),
+    ("审核开关=1", "审核开关=0，退款开关=1", False),
+    ("退款1元", "退款1笔", False),
+    ("共有三个配置项", "a=1、b=1、c=1", False),
+    ("申请尾号1234", "申请尾号4321，订单尾号1234", False),
+])
+def test_fact_value_equivalence(fact, quote, supported):
+    from vks_api.graph_answer_coverage import fact_issue
+
+    assert fact_issue(fact, quote) == (None if supported else "measurement")
+
+
+@gap
+def test_measurement_correction_and_rejected_replay(x, monkeypatch):
+    row = prepare(x, ANSWER)
+    before = x.read()
+    prompts = []
+
+    def reply(config, body):
+        item, = json.loads(body["input"][1]["content"])["gaps"]
+        ref = next(r["id"] for r in item["focus"] if r["quote"] == ANSWER)
+        prompts.append(body["input"][0]["content"])
+        result = {"key": item["key"], "answerability": "answerable", "reason": "已核对",
+                  "supports": [dict(evidence(ref), fact="核对交易结果需要9999秒")]}
+        return response_for({"decisions": [result]}, config["protocol"], (40, 55), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", reply)
+    args = {"gap_ids": [row["gap_id"]], "operation_id": str(uuid4())}
+    for _ in range(2):
+        response = x.review(**args)
+        assert response.status_code == 422
+        details = response.json()["error"]["details"]
+        assert details["measurement_index"] == 1 and details["measurement_mismatch"] == "value"
+        assert details["quote_end"] - details["quote_start"] == len(ANSWER)
+    assert len(prompts) == 2 and "9999" not in prompts[1]
+    assert all(key in prompts[1] for key in ("measurement_index", "chapter_id", "quote_start"))
+    assert x.read() == before

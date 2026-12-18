@@ -45,6 +45,7 @@ STRUCTURED_INSTRUCTIONS = (
     "excerpts 按顺序编号 C1、C2 等。focus 是已按原文验证的本题重点引文，需结合对应整章检查例外。"
     "按问题逐项核对对象、条件和动作。问计算方法时核对步骤，问数值时核对指标、单位与数值，不能用其他统计代替。"
     "supports 中每项用 fact 说明该引文直接支持的事实，保留原文中的数值、单位和限制。优先填 focus 的 evidence_id（如 E1），引用整条时 quote 留空。"
+    "每条 fact 只写本条引文直接陈述的事实。日期、时间、单号、配置值、金额与单位照原文写，不自行计数、换算或合并。"
     "章节编号 Cn 不能留空引文。引用章节或部分重点引文时 quote 必须是对应原文中唯一连续的 8 至 400 字符。"
     "不得引用问题、缺失说明、进度或核实状态。可回答时给出覆盖全部必要事实的依据，可来自同一章节不同位置。"
     "冲突时给出至少两处相反原文。引文不能重叠。无法判断时 supports 为空。"
@@ -227,14 +228,20 @@ def _structured_judgments(protocol, response, items):
         item = supplied[output.key]
         resolved = resolve(item, output.quotes if isinstance(output, LegacyAssessment) else output.supports)
         if isinstance(output, StructuredGapJudgment):
-            from .graph_answer_coverage import fact_issue
+            from .graph_answer_coverage import fact_diagnostic
 
-            for position, (support, (ref, _, quote)) in enumerate(zip(output.supports, resolved, strict=True), 1):
-                if mismatch := fact_issue(support.fact, quote):
-                    message = ("事实说明中的数值或单位缺少原文支持。" if mismatch == "measurement"
+            for position, (support, (ref, chapter, quote)) in enumerate(zip(output.supports, resolved, strict=True), 1):
+                if diagnostic := fact_diagnostic(support.fact, quote):
+                    message = ("事实说明中的数值或单位缺少原文支持。" if diagnostic["fact_issue"] == "measurement"
                                else "事实说明与原文的业务限制冲突。")
+                    if ordinal := diagnostic.get("measurement_index"):
+                        message += f"请核对第{position}条引文（{ref}）事实说明中的第{ordinal}个数值。"
                     error = CitationError("unsupported_fact", message)
-                    error.details.update(citation_index=position, evidence_id=ref, fact_issue=mismatch)
+                    source = item["excerpts"][chapter]
+                    focus = next((e["quote"] for e in item.get("focus", []) if e["id"] == ref), quote)
+                    start = source.index(focus) + focus.index(quote)
+                    error.details.update(citation_index=position, evidence_id=ref, chapter_id=f"C{chapter + 1}",
+                                         quote_start=start, quote_end=start + len(quote), **diagnostic)
                     raise error
         expected = {"conflicting": 2, "answerable": 1}.get(output.answerability, 0)
         if not output.reason.strip():
@@ -336,6 +343,13 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             messages[0]["content"] += " 上次引用格式不合格。" + first.message
             if "citation_index" in first.details:
                 messages[0]["content"] += json.dumps(first.details, ensure_ascii=False)
+            if first.details.get("fact_issue") == "measurement":
+                messages[0]["content"] += (
+                    " 请按 chapter_id 在 excerpts 中复查该条原文，quote_start 从0计，quote_end 不含末位。"
+                    "按 measurement_index 核对事实中对应数值，完整日期或时间各算一个。"
+                    "仅陈述原文明确给出的值及所属字段，不从其他引文借用数字，不补算数量或换单位。"
+                    "如果依据不能支持，撤回该事实并重评，不能确认时返回 unknown 和空 supports。"
+                )
             if first.details["citation_issue"] == "length":
                 schema = body["text"]["format"] if "input" in body else body["response_format"]["json_schema"]
                 fields = schema["schema"]["$defs"]["Support"]["properties"]

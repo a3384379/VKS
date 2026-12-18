@@ -3,7 +3,7 @@ import type { GraphGapItem } from "./businessGraph";
 const correctionLabels: Record<string, string> = {
   unknown_id: "引用编号不属于本题", not_found: "引文在指定原文中未找到", ambiguous: "引文无法唯一定位",
   not_contiguous: "引文未连续出现", length: "引文长度不符合要求", overlap: "引文重复或重叠",
-  unsupported_fact: "事实说明与原文不符", coverage: "引用数量与判断不符", missing_fact: "缺少事实说明",
+  unsupported_fact: "事实说明中的数值、单位或业务限制与引文不符", coverage: "引用数量与判断不符", missing_fact: "缺少事实说明",
   metadata: "引用了定位或状态信息", too_many: "引用数量超过上限", invalid_support: "引文字段格式错误",
 };
 const outcomes = { answerable: "可回答", insufficient: "资料不足", conflicting: "依据冲突", unknown: "尚无法判断" };

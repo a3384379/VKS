@@ -33,6 +33,9 @@ def test_model_citation_options_are_bounded_to_passages_of_this_request(protocol
         definition["properties"]["evidence_keys"]["items"] == {"$ref": "#/$defs/EvidencePassageKey"}
         for definition in schema["$defs"].values() if "evidence_keys" in definition.get("properties", {})
     )
+    assert schema["$defs"]["GraphKnowledgeEntry"]["properties"]["evidence_key"] == {
+        "$ref": "#/$defs/EvidencePassageKey"
+    }
     assert "EvidencePassageKey" not in draft_schema["$defs"]
 
 
@@ -42,6 +45,8 @@ def test_model_citation_options_are_bounded_to_passages_of_this_request(protocol
         ("incomplete", "没有生成完整图谱", False),
         ("response_format", "无法解析为图谱数据", True),
         ("response_schema", "缺少图谱字段", True),
+        ("knowledge", "规则引用须属于该步骤", True),
+        ("extra", "包含未定义字段", True),
         ("graph_structure", "未通过结构校验", True),
         ("invalid_usage", "未返回有效用量", False),
     ],
@@ -66,6 +71,13 @@ def test_generation_reports_invalid_provider_output(pilot, monkeypatch, reason, 
         elif reason == "response_schema":
             graph.pop("steps")
             output["text"] = json.dumps(graph)
+        elif reason == "knowledge":
+            graph["steps"][0]["knowledge"] = [{"kind": "rule", "text": "private malformed output",
+                                               "evidence_key": "other"}]
+            output["text"] = json.dumps(graph)
+        elif reason == "extra":
+            graph["steps"][0]["private malformed output"] = "secret"
+            output["text"] = json.dumps(graph)
         elif reason == "graph_structure":
             graph["scenarios"][0]["path"] = [{
                 "key": "advance", "to_step": "undefined-step", "kind": "next",
@@ -80,6 +92,9 @@ def test_generation_reports_invalid_provider_output(pilot, monkeypatch, reason, 
     assert response.status_code == 422
     error = response.json()["error"]
     assert error["code"] == "VKS_INVALID_INPUT"
+    if reason in ("knowledge", "extra"):
+        assert error["details"]["diagnosis"].startswith("steps[0]")
+        reason = "response_schema"
     assert error["details"]["reason"] == reason
     assert message in error["message"]
     if reason == "graph_structure":

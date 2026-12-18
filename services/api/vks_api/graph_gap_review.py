@@ -341,6 +341,13 @@ def same_question(before, after, key):
     return all(before[i].get(key) == after[i].get(key) for i in (0, 2, 3, 4))
 
 
+_DIAGNOSTIC_FIELDS = (
+    "citation_index", "evidence_id", "fact_issue", "actual_length", "allowed_length",
+    "first_issue", "correction_attempted", "correction_failure_reason", "chapter_id",
+    "quote_start", "quote_end", "measurement_index", "measurement_kind", "measurement_mismatch",
+)
+
+
 class ReviewRun:
     """Track dispatch separately for each question, including bounded corrections."""
 
@@ -351,8 +358,7 @@ class ReviewRun:
 
     def locate(self, identity, exc):
         # Only protocol IDs and server-controlled values may survive a replay.
-        fields = ("citation_issue", "citation_index", "evidence_id", "fact_issue", "actual_length",
-                  "allowed_length", "first_issue", "correction_attempted", "correction_failure_reason")
+        fields = ("citation_issue", *_DIAGNOSTIC_FIELDS)
         self.diagnostics[identity] = {k: exc.details[k] for k in fields if k in exc.details}
 
     def diagnostic_fields(self):
@@ -495,10 +501,7 @@ def reassess(authoring, actor, pid, form):
             if not receipt.response_json.get("completed"):
                 outcome = {"reviews": run.public_log(), "code": exc.code, "status": exc.status}
                 outcome.update(run.diagnostic_fields())
-                diagnostics = {k: exc.details[k] for k in (
-                    "citation_index", "actual_length", "allowed_length", "evidence_id", "fact_issue", "first_issue",
-                    "correction_attempted", "correction_failure_reason",
-                ) if k in exc.details}
+                diagnostics = {k: exc.details[k] for k in _DIAGNOSTIC_FIELDS if k in exc.details}
                 if diagnostics:
                     outcome["diagnostics"] = diagnostics
                 if isinstance(exc, ReplyRejected):

@@ -260,6 +260,8 @@
 }
 
 .business-graph-generation-preview {
+  /* Keep React Flow panels below the sticky actions while the dialog scrolls. */
+  isolation: isolate;
   border-top: 1px solid var(--graph-line);
 }
 
