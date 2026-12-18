@@ -1,0 +1,85 @@
+/* Reading surfaces only. Compact previews retain their host's type scale. */
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) {
+  --reading-ink: #303631;
+  --reading-heading: #19221f;
+  --reading-emphasis: #006958;
+  --reading-rule: #dfe5e2;
+  color: var(--reading-ink);
+  overflow-wrap: anywhere;
+}
+:is(.document-reader, .document) > :is(.markdown, .rich-markdown),
+.document-reader > :is(.document-title, .reader-label, .article-toc) {
+  max-width: 896px;
+  margin-inline: auto;
+}
+.document-reader > .document-title > h1 { color: #19221f; }
+.document-reader :is(.markdown, .rich-markdown) h2 { font-size: 21px; margin-top: 32px; }
+.document-reader :is(.markdown, .rich-markdown) h3 { font-size: 18px; }
+.document-reader > :is(.markdown, .rich-markdown),
+.document > .rich-markdown,
+#fh-ai-panel .fh-ai-markdown {
+  font-size: max(16px, 1rem);
+  line-height: 1.9;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) p {
+  color: inherit;
+  line-height: inherit;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) :is(h1,h2,h3,h4,h5,h6) {
+  color: var(--reading-heading);
+  border-color: var(--reading-rule);
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) :is(strong,b) {
+  color: var(--reading-emphasis);
+  font-weight: 700;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) a {
+  --reading-emphasis: #3845bd;
+  color: #3845bd;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) :not(pre) > code,
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) > code {
+  color: #88355c;
+  background: #f8f2f5;
+  border: 0;
+  border-radius: 4px;
+  padding: .12em .35em;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) :is(pre,th) {
+  background: #f3f6f5;
+  color: var(--reading-heading);
+  border-color: var(--reading-rule);
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) pre code {
+  background: transparent;
+  color: inherit;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) :is(td,th) {
+  border: 0;
+  border-bottom: 1px solid var(--reading-rule);
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) tbody tr:nth-child(even) td {
+  background: #fafbfb;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) blockquote {
+  margin: 18px 0;
+  padding: 12px 16px;
+  border-left: 3px solid #78a59c;
+  border-radius: 0 6px 6px 0;
+  background: #f0f7f5;
+  color: #354e49;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) blockquote[data-reading-note="warning"] {
+  --reading-emphasis: #874608;
+  background: #fff6e6;
+  color: #70400e;
+  border-color: #ce8828;
+}
+:is(.markdown, .rich-markdown, .business-graph-excerpt, #fh-ai-panel .fh-ai-markdown) blockquote[data-reading-note="danger"] {
+  --reading-emphasis: #932b30;
+  background: #fff2f2;
+  color: #84282d;
+  border-color: #c05454;
+}

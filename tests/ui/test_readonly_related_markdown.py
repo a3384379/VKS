@@ -30,6 +30,8 @@ def related_library(reader_file):
 | --- | --- |
 | 任务名称 | **必填** |
 
+> 注意：核对任务名称。
+
 ![章节原始图片][picture]
 
 ```mermaid
@@ -115,6 +117,9 @@ def test_unbound_local_matches_render_complete_safe_markdown_and_open_original(r
             )
             expect(preview.locator("thead th")).to_have_text(["字段", "要求"])
             expect(preview.locator("tbody strong")).to_have_text("必填")
+            expect(preview.locator("tbody strong")).to_have_css("color", "rgb(0, 105, 88)")
+            expect(preview.locator("blockquote")).to_have_css("background-color", "rgb(255, 246, 230)")
+            expect(preview.locator("p").first.locator("code")).to_have_css("color", "rgb(136, 53, 92)")
             image = preview.get_by_role("img", name="章节原始图片", exact=True)
             image.scroll_into_view_if_needed()
             expect(image).to_be_visible()

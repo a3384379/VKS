@@ -103,6 +103,7 @@ css += await fs.readFile(
   path.join(root, "packages/markdown-runtime/src/document-navigation.css"),
   "utf8",
 );
+css += await fs.readFile(path.join(root, "packages/markdown-runtime/src/reading.css"), "utf8");
 css = (await transform(css, { loader: "css", minify: true })).code.replace(
   /<\/style/gi,
   "<\\/style",

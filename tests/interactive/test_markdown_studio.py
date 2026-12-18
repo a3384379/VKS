@@ -25,6 +25,12 @@ MARKDOWN = r"""# 完整格式手册
 
 <b>HTML 加粗</b><script>window.importedExecuted=true</script>
 
+> **注意**：核对项目。
+
+> 错误：账单不匹配。
+
+> 普通引用中提到错误。
+
 - 父项目
   - 子项目
   - [x] 已完成
@@ -172,6 +178,13 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             expect(article.locator("strong").filter(has_text="转义标记")).to_have_count(0)
             expect(article.locator("ul ul li")).not_to_have_count(0)
             expect(article.locator("table th")).to_have_count(2)
+            expect(article.locator(".markdown").first).to_have_css("font-size", "16px")
+            expect(article.locator(".markdown").first).to_have_css("color", "rgb(48, 54, 49)")
+            expect(article.locator("strong").filter(has_text="普通加粗")).to_have_css("color", "rgb(0, 105, 88)")
+            expect(article.locator("blockquote")).to_have_count(3)
+            expect(article.locator("blockquote").first).to_have_css("background-color", "rgb(255, 246, 230)")
+            expect(article.locator("blockquote").nth(1)).to_have_css("color", "rgb(132, 40, 45)")
+            expect(article.locator("blockquote").last).to_have_css("background-color", "rgb(240, 247, 245)")
             expect(article.get_by_role("link", name="完整来源", exact=True)).to_have_attribute(
                 "href", "https://example.invalid/reference"
             )
@@ -234,6 +247,7 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             page.get_by_role("button", name="打开知识助手", exact=True).click()
             panel = page.get_by_role("complementary", name="知识助手")
             expect(panel.locator("strong").filter(has_text="必须填写名称")).to_be_visible()
+            expect(panel.locator("strong").filter(has_text="必须填写名称")).to_have_css("color", "rgb(0, 105, 88)")
             expect(panel.get_by_alt_text("助手图片", exact=True)).to_be_visible()
             expect(panel.get_by_alt_text("引用网络图片", exact=True)).to_be_visible()
             expect(
