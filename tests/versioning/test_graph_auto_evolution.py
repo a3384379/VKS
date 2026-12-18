@@ -1304,6 +1304,10 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             page.get_by_role("button", name="详情", exact=True).click()
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
+            expect(knowledge.get_by_role("table")).to_have_count(0)
+            knowledge.locator("details > summary").first.click()
+            for summary in knowledge.locator(".reading-archive summary").all():
+                summary.click()
             expect(knowledge.get_by_role("table")).to_have_count(1)
             expect(knowledge.get_by_role("columnheader", name="核对要求", exact=True)).to_be_visible()
             expect(knowledge.get_by_role("cell", name="跨日", exact=True)).to_be_visible()

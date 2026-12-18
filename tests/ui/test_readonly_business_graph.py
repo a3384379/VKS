@@ -122,6 +122,10 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             node_preview = page.get_by_role("dialog", name="节点详情 · step start")
             expect(node_preview).to_contain_text("action start")
             expect(node_preview.locator("strong").first).to_have_text("完整说明")
+            expect(node_preview.get_by_role("table")).to_have_count(0)
+            node_preview.locator(".graph-reading > details > summary").first.click()
+            for summary in node_preview.locator(".reading-archive summary").all():
+                summary.click()
             expect(node_preview.locator("th")).to_have_text(["栏目", "用途"])
             expect(node_preview.get_by_role("img", name="Mermaid 图表")).to_be_visible(timeout=15000)
             expect(node_preview.locator("td")).to_have_text(["金额", "核对", "单行", "单号"])

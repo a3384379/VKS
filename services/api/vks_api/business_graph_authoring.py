@@ -384,6 +384,9 @@ class GraphAuthoring:
         self._validate_identity(pid, key, current, graph)
         active, proposal = self.generator._workspace_proposal(s, pid, target.release.id, key)
         manual = form.patch and form.patch.maintenance
+        if not manual:
+            from .graph_reading import check_new_notes
+            check_new_notes(graph.steps, current.graph.steps if current.graph else ())
         if manual:
             require(active and proposal, "请在当前工作区维护图谱")
         if current.graph and not identities and not manual:

@@ -1,3 +1,5 @@
+import { graphReading, type ReadingNote } from "../apps/studio/src/graphReading";
+import "../apps/studio/src/graphReading.css";
 /* The offline reader uses the Studio canvas without loading network assets. */
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -507,10 +509,43 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
         const content = node("div", "offline-node-content");
         const views = new Map<string, () => void>();
         views.set("业务说明", () => {
-          const labels = { purpose: "业务说明", precondition: "前置条件", rule: "业务规则", input: "输入", output: "输出",
-            exception: "异常处理", permission: "权限约束", idempotency: "防重复约束" };
-          content.append(excerpt(step.action));
-          for (const item of step.knowledge ?? []) appendDetails(content, [[labels[item.kind], item.text]]);
+          const plan = graphReading(step, new Map(activeScene.evidence.map(source => [source.key, source])), activeScene);
+          const reading = node("div", "graph-reading");
+          reading.append(excerpt(step.action));
+          if (plan.routes.length) {
+            const next = node("section", "reading-group reading-next");
+            next.append(node("h4", "", "后续处理"), ...plan.routes.map(route => node("div", "", route)));
+            reading.append(next);
+          }
+          function entry(item: ReadingNote) {
+            const detail = node("div", "reading-note");
+            if (item.condition && !item.text.startsWith(item.condition)) {
+              const condition = node("div", "reading-condition");
+              condition.append(excerpt(item.condition));
+              detail.append(condition);
+            }
+            detail.append(excerpt(item.text));
+            return detail;
+          }
+          for (const group of plan.groups) {
+            const section = node("section", "reading-group");
+            section.append(node("h4", "", group.label), ...group.items.map(entry));
+            reading.append(section);
+          }
+          if (plan.archived) {
+            const more = node("details"), archive = node("div", "reading-archive");
+            more.append(node("summary", "", plan.summary), node("div", "reading-audit", plan.audit), archive);
+            for (const group of plan.sections) {
+              const section = node("details");
+              section.append(node("summary", "", group.label + "（" + group.items.length + "）"));
+              section.ontoggle = () => {
+                if (section.open && section.childElementCount === 1) section.append(...group.items.map(entry));
+              };
+              archive.append(section);
+            }
+            reading.append(more);
+          }
+          content.append(reading);
         });
         if (changes.length) views.set("数据变化", () => {
           for (const effect of changes) {

@@ -14,6 +14,7 @@ from sqlalchemy import String, cast, func, or_, select
 
 from .business_graph_contracts import BusinessGraphInput, GraphDigest, GraphKey, GraphRecord, GraphScenarioResult
 from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, graph_snapshot, missing
+from .graph_reading import bulk_source, focused_table
 from .graph_evolution_basis import frozen_selection, load_graph_basis
 from .graph_evolution_contracts import (
     EvolutionChange,
@@ -349,6 +350,9 @@ def _rank(index, assertion, context_name, *, words=None, explicit=None):
 
     if non_fact(assertion.quote) or not any(statements(assertion.quote)):
         return None
+    # Never combine a menu, object and operation from unrelated table rows.
+    # Row-level facts are matched separately. Explicit targets may keep a citation.
+    bulk = bulk_source(assertion.quote)
     quote = assertion.quote.replace("审核", "审批")
     exclusive = re.search(r"(?:仅|只)(?:适用|用于|限于)于?([^，。；;]+)", quote)
     words = _terms(assertion.quote) if words is None else words
@@ -360,6 +364,8 @@ def _rank(index, assertion, context_name, *, words=None, explicit=None):
     text = context_name + " " + quote
     for target, step, scope, anchors in index:
         key_match = target.step_key in explicit
+        if not key_match and bulk and not focused_table(assertion.quote, target.step_label):
+            continue
         if exclusive and not key_match:
             # A document title cannot override the explicit scope of a rule.
             scope_text = exclusive[1]
@@ -462,6 +468,10 @@ def _structured(assertion, target, source, index):
     if non_fact(quote) or not informative(quote) or any(routing(line) for line in quote.splitlines()):
         return None
     common = {"source": source, "step_key": target.step_key, "scenario_key": target.scenario_key}
+    if bulk_source(quote):
+        if focused_table(quote, target.step_label):
+            return GraphChange(kind="rule", knowledge_kind="rule", condition=assertion.condition, **common)
+        return GraphChange(kind="evidence", **common)
     matched, effect_text = _effect_clause(quote)
     condition = assertion.condition or (matched["condition"] if matched else None)
     body = matched["body"] if matched else quote
