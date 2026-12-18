@@ -982,13 +982,17 @@ class BusinessGraphService:
         resolve, resolve_impact = self.reference_resolvers(
             s, actor, pid, analysis, release, choices, selection=selection, positions=positions,
         )
-        result = projection.scenario(scene, resolve, resolve_impact, canvas=canvas, node=node, details=details, part=part)
+        from .graph_governance import governed
+        view = projection
+        if not revision_id and not update_job_id and not release_id:
+            view, scene = governed(self.links.service, pid, projection, scene)
+        result = view.scenario(scene, resolve, resolve_impact, canvas=canvas, node=node, details=details, part=part)
         if node is not None:
             from .graph_editions import project
             if details:
                 result.step = project(self.links.service, pid, projection.graph, scene, [result.step], projection.evidence)[0]
             elif not result.has_details:
-                full_step = projection.graph.shown(scene, projection.steps[node])
+                full_step = view.graph.shown(scene, view.steps[node])
                 result.has_details = project(self.links.service, pid, projection.graph, scene, [full_step],
                                              projection.evidence)[0] != full_step
             if compact:

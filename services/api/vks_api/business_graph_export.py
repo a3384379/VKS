@@ -35,6 +35,12 @@ def project_business_graphs(
 ):
     if not prototypes or (frozen_graphs == {} and not linked_graphs):
         return []
+    from .versioning.models import ProjectHead
+
+    # Only a current workspace export follows reversible scene edits. A named
+    # release can share its commit and all graph keys with the current head.
+    head = s.get(ProjectHead, pid) if not getattr(frozen_graphs, "named_snapshot", True) else None
+    workspace = head is not None and head.head_commit_id == release.id
     graphs = BusinessGraphService(service)
     registry = graphs._registry(pid) if frozen_graphs is None else []
     if frozen_graphs is not None:
@@ -313,7 +319,12 @@ def project_business_graphs(
             target = selected_graphs.get(impact.target_graph_key)
             return bool(target and (versioned_graphs or target[0].id == saved.id) and can_read_impact_target(impact, target[2]))
 
-        return [projection.scenario(scene, resolve_prototype, resolve_impact) for scene in projection.scenarios()]
+        from .graph_governance import governed
+        result = []
+        for scene in projection.scenarios():
+            view, selected = governed(service, pid, projection, scene) if workspace else (projection, scene)
+            result.append(view.scenario(selected, resolve_prototype, resolve_impact))
+        return result
 
     rendered, gap_targets = [], []
     for saved, source_page, projection in selected_graphs.values():

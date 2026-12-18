@@ -136,6 +136,11 @@ EFFECT_ACTION_PREFIXES = {
 }
 
 
+def branch_text(text):
+    # Ignore a copied navigation arrow before an ordered-list number only.
+    return re.sub(r"^\s*→\s*(?=\d+[.、]\s)", "", text).strip()
+
+
 def effect_value(value, field, change=None):
     key = normalized(value or "")
     if field == "after" and change and (prefix := EFFECT_ACTION_PREFIXES.get(change.operation)):
@@ -144,6 +149,23 @@ def effect_value(value, field, change=None):
         if key.endswith(label) and prefix.fullmatch(key.removesuffix(label)):
             return OPERATION_NAMES[change.operation] + label
     return "" if key == EFFECT_DEFAULTS.get(field) else key
+
+
+def matching_effects(index, identity, change):
+    exact = index.get(identity, ())
+    if exact or identity[-1]:
+        return exact
+    # An unspecified trigger alone is not proof of equivalence. Reuse only a
+    # unique match with a positive, identical timing or state observation.
+    candidates = [r for k, values in index.items() if k[:-1] == identity[:-1] for r in values]
+    if len(candidates) == 1:
+        row = candidates[0]
+        for name in EFFECT_VALUES:
+            value = getattr(change, name)
+            existing = row[name] if isinstance(row, dict) else getattr(row, name)
+            if value and value == existing and effect_value(existing, name):
+                return candidates
+    return ()
 
 
 def effect_identity(step, object_key, operation, field, condition):
@@ -202,7 +224,7 @@ class EffectIndex:
 
     def matching(self, change):
         identity = effect_identity(change.step_key, self.object_key(change), change.operation, change.field, change.condition)
-        return self.by_identity.get(identity, ())
+        return matching_effects(self.by_identity, identity, change)
 
     def already_present(self, group, step, effects):
         if group.supplementary_sources:
@@ -296,7 +318,7 @@ def describe_change(graph, change, step, section, document, *, existing_effects=
         scenario = next(row for row in graph.scenarios if row.key == change.scenario_key)
         branches = [row for row in graph.transitions if row.key in scenario.transition_keys
                     and row.from_step == step.key and row.kind == "conditional"
-                    and normalized(row.condition) == normalized(change.condition)]
+                    and normalized(branch_text(row.condition)) == normalized(branch_text(change.condition))]
         previous = [row.model_dump(mode="json") for row in branches]
         before = "；".join(row.outcome for row in branches)[:2000] or "当前场景尚未记录这一条件分支"
         if any(normalized(row.outcome) != normalized(change.label) for row in branches):
@@ -551,7 +573,7 @@ def project(graph, groups, *, seed=None):
                 data["data_objects"].append(objects[key])
             add_once(objects[key]["evidence_keys"], source)
             identity = effect_identity(change.step_key, key, change.operation, change.field, change.condition)
-            existing = effects.get(identity, [])
+            existing = matching_effects(effects,identity,change)
             if any(effect_disagrees(row.get, change) for row in existing):
                 raise DomainError("VKS_STATE_CONFLICT", EFFECT_CONFLICT, 409)
             if existing:
@@ -571,7 +593,7 @@ def project(graph, groups, *, seed=None):
             scene = scenes[change.scenario_key]
             existing = next((edges[key] for key in scene["transition_keys"]
                              if edges[key]["from_step"] == change.step_key and edges[key]["kind"] == "conditional"
-                             and normalized(edges[key]["condition"]) == normalized(change.condition)
+                             and normalized(branch_text(edges[key]["condition"])) == normalized(branch_text(change.condition))
                              and normalized(edges[key]["outcome"]) == normalized(change.label)), None)
             if existing:
                 add_once(existing["evidence_keys"], source)
