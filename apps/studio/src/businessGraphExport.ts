@@ -179,7 +179,7 @@ export function buildBusinessGraphExport({
     layout.path.slice(1).map((step, i) => `${layout.path[i]}\0${step}`),
   );
   const lanes = parallelTransitionLanes(layout.transitions);
-  let railLane = 0;
+
   for (const edge of layout.transitions) {
     const from = steps.get(edge.from_step);
     const to = steps.get(edge.to_step);
@@ -211,14 +211,15 @@ export function buildBusinessGraphExport({
       x: to.position.x,
       y: to.position.y + to.height / 2 + portOffset,
     };
-    if (
-      isFeedback ||
-      end.x < from.position.x ||
-      end.x - start.x > canvasColumnGap
-    ) {
-      const exitX = start.x + 19 + Math.abs(portOffset);
-      const entryX = end.x - 19 - Math.abs(portOffset);
-      const railY = -41 - railLane++ * 22;
+    const railY = layout.rails.get(edge.key);
+    if (railY !== undefined && from.position.y === 0 && to.position.y === 0) {
+      const x = from.position.x + from.width * 0.6, endX = to.position.x + to.width * 0.4;
+      edges.push({ ...style, points: [{ x, y: 0 }, { x, y: railY }, { x: endX, y: railY }, { x: endX, y: 0 }] });
+      continue;
+    }
+    if (railY !== undefined) {
+      const exitX = start.x + 19;
+      const entryX = end.x - 19;
       edges.push({
         ...style,
         points: [
@@ -230,6 +231,16 @@ export function buildBusinessGraphExport({
           end,
         ],
       });
+      continue;
+    }
+    if (isMain && start.y !== end.y) {
+      if (start.y > end.y) {
+        const x = from.position.x + from.width * 0.6;
+        edges.push({ ...style, points: [{ x, y: from.position.y }, { x, y: end.y }, end] });
+      } else {
+        const x = to.position.x + to.width * 0.4;
+        edges.push({ ...style, points: [start, { x, y: start.y }, { x, y: to.position.y }] });
+      }
       continue;
     }
     if (to.position.x === from.position.x) {
@@ -340,7 +351,7 @@ export function buildBusinessGraphExport({
 
   const notes = placeBadges(nodes, edges);
   let left = -laneInset;
-  let top = 0;
+  let top = layout.bands.some(band => band.left !== undefined) ? -25 : 0;
   let right = 0;
   let bottom = 0;
   for (const { position, width, height } of nodes) {
@@ -559,21 +570,21 @@ export async function exportBusinessGraphPng(
   );
   context.save();
   context.translate(inset - plan.left, plan.graphY - plan.top);
-  for (const { kind, top, bottom } of plan.bands) {
+  for (const { kind, top, bottom, left, right, title } of plan.bands) {
     const band = bandColors[kind];
     roundedRectangle(
       context,
-      -laneInset,
-      top - 6,
-      plan.right + laneInset + 10,
-      bottom - top + 12,
+      left === undefined ? -laneInset : left - 12,
+      top - (left !== undefined ? 25 : 6),
+      right === undefined ? plan.right + laneInset + 10 : right - (left ?? 0) + 24,
+      bottom - top + (left !== undefined ? 31 : 12),
       10,
     );
     context.fillStyle = band.fill;
     context.fill();
     context.fillStyle = band.text;
     context.font = `650 12px ${fontFamily}`;
-    context.fillText(band.label, -laneInset + 12, top + 10);
+    context.fillText(title ?? band.label, left ?? (-laneInset + 12), top + (left !== undefined ? -21 : 10));
   }
   for (const edge of plan.edges) drawEdge(context, edge);
   for (const node of plan.nodes) drawNode(context, node);

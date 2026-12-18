@@ -204,3 +204,59 @@ test("wraps CJK descriptions and long ASCII tokens without discarding characters
   assert.ok(wrappedToken.length > 1);
   assert.equal(wrappedToken.join(""), token);
 });
+
+function chain(keys, extra) {
+  return {
+    key: "flow", start_step: keys[0], main_path: keys, steps: keys.map(step),
+    transitions: [...keys.slice(1).map((to, i) => edge("go-" + i, keys[i], to)), ...extra],
+    data_objects: [], effects: [],
+  };
+}
+
+test("forward bypass lifts only the skipped steps, leaving a clear horizontal merge", () => {
+  const scene = chain(["entry", "send", "audit", "review", "pay", "done"], [
+    edge("skip", "send", "pay", "conditional"),
+    edge("back", "pay", "send", "retry"),
+  ]);
+  const before = structuredClone(scene);
+  for (const impact of [false, true]) {
+    const { stepNodes, path, rails } = layoutBusinessGraph(scene, impact);
+    const [entry, send, audit, review, pay, done] = stepNodes.map(n => n.position);
+    assert.deepEqual(path, scene.main_path);
+    assert.equal(send.y, pay.y);
+    assert.equal(entry.y, done.y);
+    assert.equal(audit.y, review.y);
+    assert.ok(audit.y + canvasNodeHeight < send.y);
+    assert.ok(rails.get("back") < audit.y);
+    assert.ok(!rails.has("skip"));
+  }
+  assert.deepEqual(scene, before);
+});
+
+test("overlapping bypasses use distinct outer lanes and never change reachability", () => {
+  const scene = chain(["a", "b", "c", "d", "e"], [
+    edge("first", "a", "c", "conditional"), edge("second", "b", "d", "conditional"),
+    edge("hidden", "a", "missing", "conditional"),
+  ]);
+  const { rails, transitions } = layoutBusinessGraph(scene, false);
+  assert.notEqual(rails.get("first"), rails.get("second"));
+  assert.ok(rails.get("first") < 0 && rails.get("second") < 0);
+  assert.ok(!transitions.some(t => t.key === "hidden"));
+});
+
+test("long flow groups prefer module boundaries and keep the entire fork together", () => {
+  const scene = chain(["a","b","c","d","e","f","g","h"], [edge("skip", "d", "f", "conditional")]);
+  scene.steps.forEach((s,i) => s.module_key = i < 3 ? "menu" : "service");
+  const { bands, stepNodes } = layoutBusinessGraph(scene, false);
+  assert.deepEqual(bands.map(b => b.title), ["主流程 · 1–3","主流程 · 4–8"]);
+  assert.ok(bands[1].left <= stepNodes[3].position.x && bands[1].right > stepNodes[5].position.x);
+});
+
+test("a filtered entry never leaves a group or route with invalid bounds", () => {
+  const scene = chain(["hidden","visible"], []);
+  scene.steps.shift();
+  const result = layoutBusinessGraph(scene, true);
+  assert.deepEqual(result.bands, []);
+  assert.deepEqual(result.stepNodes, []);
+  assert.equal(result.rails.size, 0);
+});
