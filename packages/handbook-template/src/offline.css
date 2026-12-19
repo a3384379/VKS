@@ -79,12 +79,4 @@
   @media (max-width: 1100px) {
     .vks-handbook.hb-portable .hb-rail { max-height: min(26dvh, 235px); }
   }
-  @media (min-width: 1600px) {
-    .vks-handbook.hb-portable[data-focus=false] .hb-main:has(.hb-rail:not(:empty)) :is(.hb-article,.hb-article-path) {
-      max-width: 1340px;
-    }
-    .vks-handbook.hb-portable[data-focus=false] .hb-article .document-reader:has(.hb-rail:not(:empty)) {
-      grid-template-columns: minmax(0, 1fr) 260px;
-    }
-  }
 }

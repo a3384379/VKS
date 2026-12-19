@@ -156,6 +156,16 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
             book.get_by_role("button", name="开始阅读", exact=True).click()
             expect(book.locator(".hb-article h1")).to_have_text("Overview")
             expect(book.locator(".hb-toc .document-link[aria-current='page']")).to_contain_text("Overview")
+            page.set_viewport_size({"width": 1920, "height": 1000})
+            body = book.locator(".hb-article .markdown").first
+            assert body.evaluate("node => node.clientWidth") >= 1000
+            book.get_by_role("button", name="阅读设置", exact=True).click()
+            width = book.locator(".reading-options").get_by_label("行宽")
+            width.select_option("42")
+            expect(body).to_have_css("max-width", "714px")
+            width.select_option("自适应")
+            book.locator(".reading-options").get_by_text("完成").click()
+            page.set_viewport_size({"width": 1440, "height": 1000})
             expect(book.locator(".hb-article strong").get_by_text("Strong original text.", exact=True)).to_be_visible()
             expect(book.get_by_role("img", name="Original asset", exact=True)).to_be_visible()
             expect(book.get_by_role("img", name="Mermaid 图表", exact=True)).to_be_visible()
