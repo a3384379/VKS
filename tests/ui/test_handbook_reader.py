@@ -159,6 +159,19 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
             page.set_viewport_size({"width": 1920, "height": 1000})
             body = book.locator(".hb-article .markdown").first
             assert body.evaluate("node => node.clientWidth") >= 1000
+            assert book.locator(".hb-main").evaluate("""main => {
+                const article = main.querySelector(".hb-article").getBoundingClientRect();
+                const pager = main.querySelector(".document-reading-footer").getBoundingClientRect();
+                const info = main.querySelector(".hb-book-footer");
+                const center = (article.left + article.right) / 2;
+                return pager.left === article.left && pager.right === article.right &&
+                    [info.firstChild, info.querySelector("span")].every(node => {
+                        const range = document.createRange();
+                        range.selectNodeContents(node);
+                        const rect = range.getBoundingClientRect();
+                        return Math.abs((rect.left + rect.right) / 2 - center) < 1;
+                    });
+            }""")
             book.get_by_role("button", name="阅读设置", exact=True).click()
             width = book.locator(".reading-options").get_by_label("行宽")
             width.select_option("42")
