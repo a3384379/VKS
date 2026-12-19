@@ -9864,9 +9864,66 @@
       },
       "outputSchema": {
         "$defs": {
+          "MaintenanceChange": {
+            "additionalProperties": false,
+            "properties": {
+              "document_id": {
+                "format": "uuid",
+                "title": "Document Id",
+                "type": "string"
+              },
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "section": {
+                "title": "Section",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "supplement",
+                  "refresh"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "before": {
+                "title": "Before",
+                "type": "string"
+              },
+              "after": {
+                "title": "After",
+                "type": "string"
+              }
+            },
+            "required": [
+              "document_id",
+              "assessment_id",
+              "title",
+              "section",
+              "kind",
+              "before",
+              "after"
+            ],
+            "title": "MaintenanceChange",
+            "type": "object"
+          },
           "MaintenanceRun": {
             "additionalProperties": false,
             "properties": {
+              "changes": {
+                "items": {
+                  "$ref": "#/$defs/MaintenanceChange"
+                },
+                "title": "Changes",
+                "type": "array"
+              },
               "run_id": {
                 "format": "uuid",
                 "title": "Run Id",
@@ -10118,7 +10175,7 @@
     },
     {
       "name": "configure_knowledge_maintenance",
-      "description": "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。旧规则兼容 get/save/disable。",
+      "description": "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。",
       "required_scopes": [
         "knowledge:edit"
       ],
@@ -10895,6 +10952,56 @@
             "title": "AutopilotStatus",
             "type": "object"
           },
+          "MaintenanceChange": {
+            "additionalProperties": false,
+            "properties": {
+              "document_id": {
+                "format": "uuid",
+                "title": "Document Id",
+                "type": "string"
+              },
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "section": {
+                "title": "Section",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "supplement",
+                  "refresh"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "before": {
+                "title": "Before",
+                "type": "string"
+              },
+              "after": {
+                "title": "After",
+                "type": "string"
+              }
+            },
+            "required": [
+              "document_id",
+              "assessment_id",
+              "title",
+              "section",
+              "kind",
+              "before",
+              "after"
+            ],
+            "title": "MaintenanceChange",
+            "type": "object"
+          },
           "MaintenanceConditions": {
             "additionalProperties": false,
             "properties": {
@@ -11047,6 +11154,13 @@
           "MaintenanceRun": {
             "additionalProperties": false,
             "properties": {
+              "changes": {
+                "items": {
+                  "$ref": "#/$defs/MaintenanceChange"
+                },
+                "title": "Changes",
+                "type": "array"
+              },
               "run_id": {
                 "format": "uuid",
                 "title": "Run Id",

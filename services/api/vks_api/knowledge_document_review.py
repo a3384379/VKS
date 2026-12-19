@@ -11,6 +11,7 @@ from .documents import DocumentService
 from .graph_review_citations import ReplyRejected
 from .knowledge_evidence import EvidenceCollect, collect_evidence, require_current_evidence_pack
 from .knowledge_maintenance_models import KnowledgeMaintenanceRun
+from .knowledge_search import SearchControl
 from .models import Entity, KnowledgeOriginEvent, Revision, Selection
 from .reading import revision_policy
 from .service import DomainError, canonical, sha
@@ -111,7 +112,9 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
             max_page_chars=3600,
             **view,
         )
-        pack_id = collect_evidence(service, actor, pid, request.model_dump(mode="json", exclude_none=True))["pack_id"]
+        pack_id = collect_evidence(
+            service, actor, pid, request.model_dump(mode="json", exclude_none=True), control=SearchControl(background=True)
+        )["pack_id"]
         executor._record_step(step("document_question", pack_id=pack_id))
 
         def inputs(pack_id=pack_id, row=row, part=part, settings=settings):

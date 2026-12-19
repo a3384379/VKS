@@ -58,8 +58,8 @@ def _uses_filter(payload):
 
 
 class SearchControl:
-    def __init__(self, *, reauthenticate=None):
-        self.deadline = monotonic() + SEARCH_SECONDS
+    def __init__(self, *, reauthenticate=None, background=False):
+        self.deadline = monotonic() + (60 if background else SEARCH_SECONDS)
         self.cancelled = Event()
         self.lock = Lock()
         self.provider = None

@@ -30,7 +30,7 @@ KIND = "explanation_batch"
 ACTIVE = ("queued", "running", "retry_wait", "cancelling")
 
 
-def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None):
+def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None, unordered=False):
     """Return the saved text only when the exact binding and full source set match."""
     # Saving a Studio version clones relation rows. The immutable point and
     # exact prototype anchor survive that clone, but the relation ID does not.
@@ -51,7 +51,9 @@ def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None):
             if (
                 not binding
                 or binding["id"] in found
-                or meta.get("section_ids") != binding["section_ids"]
+                or (meta.get("section_ids") != binding["section_ids"] and (
+                    not unordered or sorted(meta.get("section_ids") or []) != sorted(binding["section_ids"])
+                ))
                 or not allow_artifact(artifact, caps, s)
             ):
                 continue
@@ -85,7 +87,7 @@ def readable_capabilities(service, s, actor, pid):
     }
 
 
-def store_bound_explanation(service, s, actor, pid, item, data):
+def store_bound_explanation(service, s, actor, pid, item, data, *, checked_sections=None):
     """Persist validated text for this exact control and its original sources."""
     service.require(s, actor, pid, "knowledge:edit")
     caps = readable_capabilities(service, s, actor, pid)
@@ -109,7 +111,7 @@ def store_bound_explanation(service, s, actor, pid, item, data):
                 "entity_id": row.entity_id,
                 "sha256": row.content_sha256,
                 "artifact_id": row.artifact_id,
-                **revision_policy(s, row),
+                **((checked_sections or {}).get(row.id) or revision_policy(s, row)),
             } for row in rows],
         },
     )

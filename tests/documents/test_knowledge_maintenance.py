@@ -654,3 +654,89 @@ def test_watch_refreshes_managed_answer_when_source_changes(pilot, monkeypatch):
         with service.db() as s:
             text = s.get(Revision, documents(workspace)["Guide"]["entity_revision_id"]).content
             assert answer in text and text.count("资料原文") == 1
+
+
+def test_watch_toggle_resumes_finished_batch_only_on_same_selection(pilot):
+    from vks_api.knowledge_autopilot import window
+
+    _, service, aid, _, _, _, _, mutate = _fixture(pilot)
+
+    def command(operation, version):
+        return _data(mutate("/autopilot", {"operation": operation, "analysis_set_id": aid, "expected_version": version}))
+
+    first = command("check", 0)["recent"][0]
+    execute_job(service, first["job_id"])
+    second = command("enable", 1)["recent"][0]
+    with service.db() as s:
+        before = s.get(KnowledgeMaintenanceRun, first["run_id"])
+        after = s.get(KnowledgeMaintenanceRun, second["run_id"])
+        assert before.rule_version != after.rule_version
+        before.checkpoint_json = {"state": "waiting_input", "next_offset": 8}
+        assert window(s, after) == 8
+        job = s.get(Job, after.job_id)
+        job.input_json = {**job.input_json, "expected_selection_version": job.input_json["expected_selection_version"] + 1}
+        assert window(s, after) == 0
+
+
+def test_graph_note_is_idempotent_and_respects_removal_and_manual_edits():
+    from vks_api.knowledge_graph_notes import revise
+
+    source = "### Charges\n\nManual text.\n\n"
+    first, digest = revise(source, "key", "Facts", ["verified"], None)
+    assert first.startswith(source) and first.endswith("\n\n")
+    assert revise(first, "key", "Facts", ["verified"], digest) is None
+    assert revise(first.replace("verified", "mine"), "key", "Facts", ["new"], digest) is None
+    assert revise(source, "key", "Facts", ["new"], digest) is None
+    updated, _ = revise(first, "key", "Facts", ["new"], digest)
+    assert "verified" not in updated and "new" in updated and "Manual text." in updated
+
+
+def test_impact_nodes_require_affirmative_evidence_and_keep_distinct_operations():
+    from types import SimpleNamespace
+
+    from vks_api.business_graph_contracts import DisplayEffect
+    from vks_api.graph_effect_quality import visible_effects
+
+    def effect(i, step, operation="create"):
+        return DisplayEffect(key=f"effect-{i:064x}", step_key=step, object_key="payment", operation=operation,
+                             timing="实时", condition="审核通过", before="空", after="已登记",
+                             evidence_keys=[f"evolution-{i}"])
+
+    rows = [effect(1, "check"), effect(2, "post"), effect(3, "refund", "update")]
+    graph = SimpleNamespace(impacts=[], gaps=[], effects=rows, shown=lambda scene, step: step)
+    projection = SimpleNamespace(
+        graph=graph, steps={row.step_key: SimpleNamespace(label=row.step_key) for row in rows},
+        objects={"payment": SimpleNamespace(label="缴费记录")}, supported=lambda row: True,
+        _display_effect=lambda scene, row: row,
+        evidence={f"evolution-{i}": SimpleNamespace(claim=claim) for i, claim in enumerate(
+            ["生成缴费记录失败", "支付成功后生成缴费记录", "退款更新缴费记录"], 1)},
+    )
+    results = list(visible_effects(projection, None, set(projection.steps)))
+    assert [row.key for row in results] == [rows[1].key, rows[2].key]
+    assert len({row.display_label for row in results}) == 2
+    # Different generated keys can describe exactly the same write.
+    rows.append(rows[1].model_copy(update={"key": f"effect-{4:064x}"}))
+    assert len(list(visible_effects(projection, None, set(projection.steps)))) == 2
+    graph.impacts.append(SimpleNamespace(source_effect_keys=[rows[0].key]))
+    assert len(list(visible_effects(projection, None, set(projection.steps)))) == 3
+    graph.impacts.clear()
+    rows[0].display_label = "手动核对项"
+    assert len(list(visible_effects(projection, None, set(projection.steps)))) == 3
+
+
+def test_effect_fragments_are_not_successful_business_objects():
+    from vks_api.graph_effect_quality import invalid_effect
+
+    assert invalid_effect("或补打记录", "create", ["打印或补打记录"])
+    assert invalid_effect("缴费记录", "create", ["生成缴费记录失败"])
+    assert not invalid_effect("缴费记录", "create", ["生成缴费记录失败；支付成功后生成缴费记录"])
+    assert not invalid_effect("并发记录", "create", ["新增并发记录"])
+
+
+def test_graph_quotes_require_a_business_topic_not_just_a_common_suffix():
+    from vks_api.knowledge_graph_notes import on_topic
+
+    assert on_topic("#### 催缴设置", "物业催缴前端业务说明", "提交由服务端重新查最新欠费和接收人。")
+    assert on_topic("收费项目管理", "保存契约", "删除或停用收费项目时需检查房间设置。")
+    assert not on_topic("预存记录", "物业催缴前端业务说明", "提交由服务端重新查最新欠费和接收人。")
+    assert not on_topic("催缴设置", "收费设置", "本次设置操作已完成。")

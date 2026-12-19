@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import { ArrowLeft, ArrowUpRight, Check, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
 import { api, date, mutation } from "../../web/src/api";
 import { knowledgePath } from "./knowledgePropertiesModel";
 import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
@@ -11,11 +11,13 @@ type Props = ComponentProps<typeof KnowledgeMaintenance>;
 type Status = { enabled: boolean; version: number; selection_version: number; model_ready: boolean; recent: Run[] };
 const labels: Record<string, string> = {
   queued: "等待检查", running: "正在核对依据", prepared: "已准备更新", completed: "检查完成",
-  waiting_input: "等待资料", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
+  waiting_input: "本轮未写入", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
 };
 const causes: Record<string, string> = {
+  VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",
+  VKS_FORBIDDEN: "当前权限或模型设置不允许处理该项，已保留原关联",
   NO_DOCUMENT_EVIDENCE: "空白章节暂未找到可用于补写的其他文档",
-  NO_DIRECT_ANSWER: "没有一条可独立回答问题的引文，保留空白章节",
+  NO_DIRECT_ANSWER: "未找到可直接采用的答案，已保留原内容",
   IDENTICAL_DOCUMENTS: "发现正文完全相同的文档，已保留各自的引用与版本",
   VKS_INVALID_EVIDENCE: "引文无法与当前资料逐字对应，已保留原文",
   MODEL_CALL_LIMIT_OR_INTERRUPTED: "本轮已达调用上限或上一次请求被中断",
@@ -24,36 +26,55 @@ const causes: Record<string, string> = {
   VKS_MODEL_NOT_CONFIGURED: "请在项目 AI 设置中启用模型",
   NO_EXPORTABLE_EVIDENCE: "资料不在模型可读取的范围内",
   EVIDENCE_CONFLICT: "资料之间存在冲突，已保留原文",
-  NO_APPLICABLE_CURRENT_ASSESSMENT: "暂时没有足够依据更新正文",
+  NO_APPLICABLE_CURRENT_ASSESSMENT: "本批判断未匹配到可直接更新的正文",
   VKS_CHANGESET_STALE: "原文已变化，需要重新核对",
 };
+function outcome(run: Run) {
+  const repaired = completed(run, "repair_graph_effect");
+  if (repaired && run.state === "completed" && !run.changes?.length && !run.new_revision_ids.length) return "已修复 " + repaired + " 条图谱数据变化";
+  if (run.changes?.length) return "已维护 " + run.changes.length + " 处业务依据";
+  const updates = [];
+  if (run.new_revision_ids.length) updates.push("已更新 " + run.new_revision_ids.length + " 项内容");
+  if (completed(run, "refresh_binding")) updates.push("已更新原型关联");
+  if (completed(run, "save_explanation")) updates.push("已补充原型讲解");
+  if (updates.length) return updates.join(" · ");
+  if (rejected(run)) return rejected(run) + " 项未通过核验";
+  if (run.state === "completed") return run.change_set_id ? "已准备更新" : "检查完成 · 无内容变更";
+  return labels[run.state];
+}
+function completed(run: Run, action: string) {
+  return run.steps.filter(s => s.action === action && s.state === "completed" &&
+    (!["assessment", "reevaluate"].includes(action) || (s.assessment_id && run.assessment_ids.includes(s.assessment_id)))).length;
+}
 function summary(run: Run) {
-  const questions = run.steps.filter(s => s.action === "document_question" && s.state === "completed").length;
   const parts = [];
+  const repaired = completed(run, "repair_graph_effect");
+  if (repaired) parts.push("图谱已清理 " + repaired + " 项");
+  const questions = completed(run, "document_question");
   if (questions) parts.push(questions + " 个文档问题");
-  if (run.assessment_ids.length) parts.push(run.assessment_ids.length + " 项图谱判断");
-  if (run.steps.some(step => step.action === "refresh_binding")) parts.push("已更新原型关联");
-  if (run.steps.some(step => step.action === "save_explanation")) parts.push("已补充原型讲解");
+  const reused = completed(run, "assessment");
+  const assessed = completed(run, "reevaluate");
+  if (assessed) parts.push("新核对 " + assessed + " 项图谱问题");
+  if (reused) parts.push("沿用 " + reused + " 项已有判断");
+  if (!assessed && !reused && run.assessment_ids.length) parts.push(run.assessment_ids.length + " 项图谱判断");
   if (run.release_id) parts.push("已保存版本");
   return parts.length ? " · " + parts.join(" · ") : "";
+}
+function reason(run: Run) {
+  return run.steps.map(step => step.code && causes[step.code]).find(Boolean);
 }
 const busy = (run: Run) => ["queued", "running"].includes(run.state);
 const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VKS_INVALID_EVIDENCE"].includes(s.code ?? "")).length;
 const attention = (run: Run) => run.steps.some(s => s.code === "IDENTICAL_DOCUMENTS" || s.state === "conflict" || s.state === "waiting_input") || ["conflict", "failed", "waiting_input"].includes(run.state);
 
 export function KnowledgeAutopilot(props: Props) {
-  const [legacy, setLegacy] = useState(false);
   const aid = props.scope.analysis_set_id;
-  if (!props.editable || props.scope.release_id || !aid) return <KnowledgeMaintenance {...props} />;
-  if (legacy) return <>
-    <button className="watch-return" onClick={() => setLegacy(false)}><ArrowLeft size={15}/>返回 AI 知识维护</button>
-    <KnowledgeMaintenance {...props} />
-  </>;
-  return <Overview key={props.projectId + aid} {...props} analysis={aid} onLegacy={() => setLegacy(true)} />;
+  if (!props.editable || props.scope.release_id || !aid) return <KnowledgeMaintenance {...props} editable={false} />;
+  return <Overview key={props.projectId + aid} {...props} analysis={aid} />;
 }
 
-function Overview({ projectId, analysis, onLegacy, onOpenChangeSet, onOpenSource, selectionVersion }: Props & {
-  analysis: string; onLegacy: () => void;
+function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectionVersion }: Props & {
+  analysis: string;
 }) {
   const root = knowledgePath(projectId);
   const [info, setInfo] = useState<Status>();
@@ -66,7 +87,7 @@ function Overview({ projectId, analysis, onLegacy, onOpenChangeSet, onOpenSource
   const request = useRef<AbortController | null>(null);
   const [selected, select] = useState<Run>();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [results, setResults] = useState<(Assessment | null)[]>();
+  const [loaded, setLoaded] = useState<{ ids: string; items: (Assessment | null)[] }>();
   const [search, setSearch] = useState("");
   const active = info?.recent.some(busy);
   useEffect(() => {
@@ -131,14 +152,20 @@ function Overview({ projectId, analysis, onLegacy, onOpenChangeSet, onOpenSource
   }
   const shown = runs.filter(r => tab !== "需要关注" || attention(r));
   const current = runs.find(r => r.run_id === selected?.run_id) ?? selected;
-  const ids = current?.assessment_ids.join(",");
+  const latest = shown[0];
+  const preview = latest && !busy(latest) && tab !== "知识缺口" ? latest : undefined;
+  const ids = (current ?? preview)?.assessment_ids.join(",");
+  const results = loaded && loaded.ids === ids ? loaded.items : undefined;
+  const findings = results?.filter((a): a is Assessment => !!a && a.validity === "current"
+    && !!preview?.assessment_ids.includes(a.assessment_id)) ?? [];
+  const supported = findings.filter(a => a.answerability === "answerable");
   useEffect(() => {
-    setResults(undefined);
+    setLoaded(undefined);
     if (!ids) return;
     const c = new AbortController();
     void Promise.all(ids.split(",").map(id =>
       api<Assessment>(root + "/assessments/" + id, { signal: c.signal }).catch(() => null)
-    )).then(items => { if (!c.signal.aborted) setResults(items); });
+    )).then(items => { if (!c.signal.aborted) setLoaded({ ids, items }); });
     return () => c.abort();
   }, [root, ids]);
   return <section aria-label="AI 知识维护" className="watch">
@@ -160,7 +187,7 @@ function Overview({ projectId, analysis, onLegacy, onOpenChangeSet, onOpenSource
     </div>
     <div className="watch-tabs">{["维护动态", "需要关注", "知识缺口"].map(name =>
       <button key={name} aria-pressed={name === tab} onClick={() => setTab(name)}>{name}</button>)}
-      <button className="watch-legacy" onClick={onLegacy}>旧版规则与记录</button></div>
+    </div>
     {tab === "知识缺口" ? <>
       <input type="search" value={search} aria-label="搜索知识缺口" placeholder="搜索所有问题、图谱或证据" onChange={e => setSearch(e.target.value)}/>
       <p>{issues ? groups.size + " 组问题 · 各业务独立核对依据" : "正在读取图谱问题…"}</p>
@@ -176,16 +203,30 @@ function Overview({ projectId, analysis, onLegacy, onOpenChangeSet, onOpenSource
         <p>{tab === "需要关注" ? "依据不足、冲突和失败的任务会显示在这里。" : "可以先单次检查，也可以开启持续维护。两种方式都会在这里留下记录。"}</p></div>}
       {shown.map(run => <button className="watch-row" key={run.run_id} onClick={() => select(run)}>
         {attention(run) ? <CircleAlert size={19} color="#b36923"/> : busy(run) ? <Clock3 size={18}/> : <Check size={18} color="#167563"/>}
-        <span><strong>{run.new_revision_ids.length ? "已更新 " + run.new_revision_ids.length + " 项内容" : rejected(run) ? rejected(run) + " 项未通过核验" : labels[run.state]}</strong>
-          <p>{run.event_kind === "manual" ? "主动检查" : run.event_kind === "ai_continue" ? "继续检查" : "资料变化"}{summary(run)}</p></span>
+        <span><strong>{outcome(run)}</strong>
+          <p>{run.event_kind === "manual" ? "主动检查" : run.event_kind === "ai_continue" ? "继续检查" : "资料变化"}{summary(run)}</p>
+          {run.changes?.slice(0, 3).map(change => <p key={change.assessment_id} className="watch-finding">
+            {change.kind === "refresh" ? "更新" : "补充"} · {change.title} › {change.section}
+          </p>)}
+          {reason(run) && <p>{reason(run)}</p>}
+          {run === preview && findings.length > 0 && <>
+            <p className="watch-counts">有依据 {supported.length} 项 · 依据不足 {findings.filter(a => a.answerability === "insufficient").length} 项
+              {findings.some(a => a.answerability === "conflicting") && " · 存在冲突"}</p>
+            {supported.slice(0, 2).map(a => <p key={a.assessment_id} className="watch-finding">{a.reason}</p>)}
+          </>}</span>
         <small>{date(run.created_at)}</small><ArrowUpRight size={16}/>
       </button>)}
     </div>}
     <dialog ref={dialog} onClose={() => select(undefined)} aria-label="维护详情">{current && <>
-      <header><strong>{labels[current.state]}</strong><button onClick={() => dialog.current?.close()}>关闭</button></header>
+      <header><strong>{outcome(current)}</strong><button onClick={() => dialog.current?.close()}>关闭</button></header>
       <p>{date(current.created_at)}{summary(current)}</p>
       {Array.from(new Set(current.steps.map(step => step.code).filter(Boolean))).map(code =>
         <p key={code}>{causes[code!] ?? "请在项目任务中查看详情（" + code + "）"}</p>)}
+      {current.changes?.map(change => <article className="watch-change" key={change.assessment_id}>
+        <strong>{change.title} › {change.section}</strong>
+        <small>变更前</small><p>{change.before || "本节尚无这组自动核对的依据"}</p>
+        <small>变更后</small><p>{change.after}</p>
+      </article>)}
       {ids && !results && <p role="status">正在读取判断依据…</p>}
       {results?.map((a, i) => a ? <article key={a.assessment_id}>
         <strong>{{ answerable: "有依据", insufficient: "依据不足", conflicting: "依据冲突", unknown: "待核对" }[a.answerability]}

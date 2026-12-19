@@ -37,6 +37,14 @@ def auto(pilot, request):
     variant = getattr(request, "param", None)
     action = "审批退款。\n" + "根据业务登记核对原交易并记录处理结果。" * 75 if variant == "large" else "审批退款"
     step.update(label="审批退款", action=action)
+    if variant == "broken-effect":
+        key = "data-" + "a" * 64
+        raw["evidence"].append(dict(raw["evidence"][0], key="evolution-claim", claim="生成缴费记录失败"))
+        raw["data_objects"].append(dict(key=key, label="缴费记录", evidence_keys=["evolution-claim"]))
+        raw["effects"].append(dict(
+            raw["effects"][0], key="effect-" + "a" * 64, object_key=key,
+            operation="create", evidence_keys=["evolution-claim"],
+        ))
     if variant == "outcome":
         raw["menu"]["label"] = "已收清收费项"
         raw["data_objects"][0]["label"] = "历史导入任务"
@@ -2693,3 +2701,29 @@ def test_scoped_sources_preserve_large_graph_and_new_chapters():
     assert len(append_inputs(rows[:-1], rows[-1:], scoped=True)) == 489
     with pytest.raises(DomainError):
         append_inputs(rows[:-1], rows[:2])
+
+@pytest.mark.parametrize("auto", ["broken-effect"], indirect=True)
+def test_source_repair_commits_new_graph_and_preserves_saved_history(auto):
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_effect_quality import repair_workspace
+    from vks_api.versioning.graphs import graph_revision
+
+    pilot, pid, aid, _, _, _, frozen = auto
+    service, actor = pilot["service"], pilot["owner"]
+    graphs = BusinessGraphService(service)
+
+    def read(s, rid=None):
+        tree, root = graphs._selected_graphs(s, actor, pid, rid, None if rid else aid)
+        ref = tree.find(pid, root, "graphs", "example")
+        return graph_revision(service, s, pid, tree.record(ref)).graph
+
+    with service.db() as s:
+        before = read(s)
+        assert repair_workspace(service, s, actor, pid, aid) == [("example", 1)]
+    with service.db() as s:
+        after = read(s)
+        assert before == read(s, frozen["release_id"])
+        assert before.effects[:-1] == after.effects
+        assert before.data_objects[:-1] == after.data_objects
+        assert before.evidence == after.evidence
+        assert repair_workspace(service, s, actor, pid, aid) == []

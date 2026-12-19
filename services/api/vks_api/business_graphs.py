@@ -41,9 +41,9 @@ from .business_graph_contracts import (
 )
 from .graph_read_facts import read_facts
 from .models import Analysis, Release, Revision
-from .reading import chunks
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_previews import PrototypePreviews
+from .reading import chunks
 from .service import Actor, DomainError, canonical, sha
 
 MAX_GRAPH_BYTES = 1_048_576
@@ -291,14 +291,15 @@ class BusinessGraphProjection:
         # A visible node beyond a hidden dependency is not an impact of this
         # scenario unless a separate visible path reaches it.
         reached = walk(scene.start_step, adjacency)
+        from .graph_effect_quality import visible_effects
+
         if node is not None:
             if node not in reached:
                 raise missing()
             step = self.graph.shown(scene, self.steps[node])
-            writes = [] if details else [row for row in self.graph.effects
-                                         if row.step_key == node and self.supported(row)]
+            writes = [] if details else [row for row in visible_effects(self, scene, reached) if row.step_key == node]
             return GraphNodeResult(
-                effects=[self._display_effect(scene, row) for row in writes],
+                effects=writes,
                 data_objects=[self._object(key) for key in dict.fromkeys(row.object_key for row in writes)],
                 has_details=bool(step.knowledge) or len(step.action) > 121,
                 # Only the canvas uses a truncated action. Keep knowledge lazy on the selected node.
@@ -309,7 +310,10 @@ class BusinessGraphProjection:
             )
         steps = [self.steps[key] for key in scene.step_keys if key in reached]
         edges = [edge for edge in edges if edge.from_step in reached]
-        effects = [] if canvas else [row for row in self.graph.effects if row.step_key in reached and self.supported(row)]
+        effects = [] if canvas else (
+            [row for row in self.graph.effects if row.step_key in reached and self.supported(row)]
+            if gaps_only else list(visible_effects(self, scene, reached))
+        )
         effect_keys = {row.key for row in effects}
         impacts = [] if canvas else [
             row for row in self.graph.impacts
@@ -357,7 +361,7 @@ class BusinessGraphProjection:
             steps=[] if part else [self._brief(step) for step in steps] if canvas else steps,
             transitions=[] if part else edges,
             data_objects=[] if part == "gaps" else [self._object(key) for key in object_keys],
-            effects=[] if part == "gaps" else [self._display_effect(scene, row) for row in effects],
+            effects=[] if part == "gaps" else effects,
             impacts=[] if part == "gaps" else [self._display_impact(scene, row) for row in impacts],
             evidence=[source for key, source in self.evidence.items() if key in source_keys],
             gaps=gaps,
@@ -1120,10 +1124,9 @@ def install_business_graphs(app, service, actor, envelope):
             raise DomainError("VKS_INVALID_INPUT", "请选择当前资料或一个已保存版本", 422)
         return (str(release_id) if release_id else None, str(analysis_set_id) if analysis_set_id else None)
 
-    from .graph_inspection import Inspection, InspectionInput, inspect_graphs
-
-    from .graph_editions import EditionRequest, run
     from .chatgpt_plan import studio_plan
+    from .graph_editions import EditionRequest, run
+    from .graph_inspection import Inspection, InspectionInput, inspect_graphs
 
     @app.post(prefix + "/reading-editions", response_model=PrototypeEnvelope[dict])
     def graph_reading_edition(pid: UUID, form: EditionRequest, request: Request, a: ActorDep):

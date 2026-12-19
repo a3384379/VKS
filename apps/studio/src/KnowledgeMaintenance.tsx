@@ -39,6 +39,8 @@ export type Assessment = {
 };
 export type Issue = { graph_release_id: string; graph_key: string; gap_key: string; question: string; missing_evidence: string; assessment?: Assessment };
 export type Run = {
+  changes?: { document_id: string; assessment_id: string; title: string; section: string;
+    kind: "supplement" | "refresh"; before: string; after: string }[];
   run_id: string; job_id: string; rule_id: string; rule_version: number; event_kind: string; state: string;
   created_at: string; origin: { parent_run_id: string | null; root_event_id: string };
   steps: { action: string; state: string; code?: string | null; assessment_id?: string | null }[];
