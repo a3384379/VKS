@@ -2,7 +2,7 @@
 const options = {
   size: ["字号", "15", "16", "17", "18", "19", "20", "21"],
   height: ["行距", "1.6", "1.8", "2"],
-  width: ["行宽", "36", "42", "48", "56"],
+  width: ["行宽", "自适应", "36", "42", "48", "56"],
   font: ["字体", "系统黑体", "宋体"],
   theme: ["纸张", "明亮", "暖纸", "深色"],
   rail: ["本篇目录", "自动", "收起", "展开"],
@@ -11,7 +11,7 @@ const options = {
 const defaults = {
   size: "17",
   height: "1.8",
-  width: "42",
+  width: "自适应",
   font: "系统黑体",
   theme: "明亮",
   rail: "自动",
@@ -200,7 +200,9 @@ export function mountReading(
     article.style.setProperty("--rd-leading", prefs.height);
     article.style.setProperty(
       "--rd-width",
-      Number(prefs.width) * Number(prefs.size) + "px",
+      prefs.width === "自适应"
+        ? Math.min(1080, Number(prefs.size) * (book ? 62 : 52)) + "px"
+        : Number(prefs.width) * Number(prefs.size) + "px",
     );
     article.style.setProperty(
       "--rd-font",
@@ -237,7 +239,7 @@ export function mountReading(
     for (const value of choices)
       select.add(
         new Option(
-          value + (key === "width" ? " 字" : key === "size" ? " px" : ""),
+          value + (key === "width" && value !== "自适应" ? " 字" : key === "size" ? " px" : ""),
           value,
         ),
       );

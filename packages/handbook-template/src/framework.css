@@ -801,9 +801,10 @@
   .vks-handbook[data-focus=true] .hb-actions button:not(.hb-focus-toggle) { display: none; }
   .vks-handbook[data-focus=true] .hb-actions { margin-left: auto; }
   @container (min-width: 1010px) {
-    .vks-handbook[data-focus=false] .hb-main:has(.hb-rail:not(:empty)) :is(.hb-article,.hb-article-path) { max-width: 1200px; }
+    .vks-handbook[data-read-paper] .hb-main :is(.hb-article,.hb-article-path) { max-width: 1136px; }
+    .vks-handbook[data-focus=false] .hb-main:has(.hb-rail:not(:empty)) :is(.hb-article,.hb-article-path) { max-width: 1520px; }
     .vks-handbook[data-focus=false] .hb-article .document-reader:has(.hb-rail:not(:empty)) {
-      display: grid; grid-template-columns: minmax(0,1fr) 215px; gap: 0 32px; align-items: start;
+      display: grid; grid-template-columns: minmax(0,1fr) clamp(215px, 22cqw, 360px); gap: 0 32px; align-items: start;
     }
     .vks-handbook .hb-article .document-reader > :not(.document-reading-top) { grid-column: 1; min-width: 0; width: 100%; }
     .vks-handbook .hb-article .document-reader > .hb-rail {

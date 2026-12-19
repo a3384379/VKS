@@ -290,7 +290,8 @@ test("reading preferences validate each field and structured reading keeps prose
   assert.deepEqual(preferences("{broken"), preferences(null));
   const prefs = preferences(JSON.stringify({size: "21", theme: "url(x)", width: -5}));
   assert.equal(prefs.size, "21");
-  assert.equal(prefs.width, "42");
+  assert.equal(prefs.width, "自适应");
+  assert.equal(preferences(JSON.stringify({ width: "42" })).width, "42");
   assert.equal(prefs.theme, "明亮");
   assert.equal(comparison("请先检查；然后定位；最后处理。"), null);
   assert.equal(comparison("资金问题给源单；文件问题给批次。"), null);
