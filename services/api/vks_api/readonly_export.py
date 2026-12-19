@@ -610,7 +610,11 @@ def projection(
         for dep in [edge, *citations]:
             relation_ids.add(dep["id"])
             evidence_ids.update(dep.get("evidence_ids", []))
-    explanations = saved_explanations(service, s, pid, explanation_refs, caps, cutoff=explanation_cutoff)
+    # Snapshot relation order can differ from the order at generation.
+    # Keep the answer's own citation order and require the complete source set.
+    explanations = saved_explanations(
+        service, s, pid, explanation_refs, caps, cutoff=explanation_cutoff, unordered=True,
+    )
     for binding in bindings:
         if saved := explanations.get(binding["id"]):
             artifact_id, answer = saved

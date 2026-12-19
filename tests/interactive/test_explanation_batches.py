@@ -10,11 +10,12 @@ from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
 from vks_api import ai_gateway
 from vks_api.explanation_batches import KIND, explanation_history
-from vks_api.materials import MaterialService
+from vks_api.materials import MaterialService, StudioWorkspace
 from vks_api.models import Artifact, uid
 from vks_api.readonly_export import projection
 from vks_api.service import future
 from vks_api.vector_rag import VectorRag
+from vks_api.versioning.service import VersionService
 
 from tests.interactive import test_assistant
 from tests.interactive.test_explanation_separation import saved_binding
@@ -243,6 +244,22 @@ def test_opt_in_single_explanation_is_reused_across_a_saved_version(assistant):
     assert answer["retrieval"] == "已保存 AI 讲解" and answer["cached"]
     assert len(calls) == 1 and saved_binding(web, pid, aid, grant) == first
 
+    with service.db() as s:
+        s.merge(StudioWorkspace(project_id=pid, analysis_set_id=aid))
+    service.catalogue_writes = True
+    named = VersionService(service).save_workspace(
+        owner, pid, {"name": "新版讲解快照", "analysis_set_id": aid}, "named-explanation",
+    )
+    result = web.post(
+        root(pid) + "/explain",
+        json={**body, "analysis_set_id": None, "release_id": named["release_id"]},
+        headers=_headers(grant, 0, "reuse-named"),
+    )
+    assert result.status_code == 200, result.text
+    fixed = result.json()["data"]
+    assert fixed["cached"] and fixed["explanation"] == answer["explanation"]
+    assert fixed["sections"] == answer["sections"] and len(calls) == 1
+
 
 def test_export_keeps_stale_module_separate_and_requires_every_original_source(assistant):
     from vks_api.explanation_batches import binding_reference, store_bound_explanation
@@ -313,3 +330,31 @@ def test_watch_refreshes_only_model_owned_stale_anchor(assistant):
     run = web.get(url, params={"analysis_set_id":aid}, headers=_headers(grant,0,"read-watch")).json()["data"]["recent"][0]
     assert run["release_id"] and any(s["action"]=="refresh_binding" for s in run["steps"]), run
     assert saved_binding(web,pid,aid,grant)["validity_status"]=="valid"
+
+
+def test_snapshot_lecture_requires_exact_sources_and_keeps_answer_numbering(assistant):
+    from vks_api.explanation_batches import binding_reference, saved_explanations, store_bound_explanation
+
+    (web, service, owner, pid, aid, grant, package, section, _), _, calls = assistant
+    request = form(aid, package, section)
+    sources = [row["entity_revision_id"] for row in service.workspace(owner, pid, aid)["entities"]
+               if row["type"] == "section"][:2]
+    assert len(sources) == 2
+    request["section_revision_ids"] = sources
+    reply = web.post(root(pid) + "/bindings", json=request,
+                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+    assert reply.status_code == 200, reply.text
+    ref = binding_reference(saved_binding(web, pid, aid, grant))
+    reversed_ref = {**ref, "section_ids": ref["section_ids"][::-1]}
+    answer = {"section_ids": reversed_ref["section_ids"], "explanation": "先核对范围。[1] 再确认。[2]"}
+    caps = {"allowed_source": True, "allowed_confidential": True, "allowed_trace": True}
+    with service.db() as s:
+        assert store_bound_explanation(service, s, owner, pid, reversed_ref, answer)
+    release = MaterialService(service).checkpoint(owner, pid, aid, "引用顺序", uid())
+    with service.db() as s:
+        assert not saved_explanations(service, s, pid, [ref], caps)
+        for changed in (sources[:1], sources[:1] * 2, [sources[0], uid()]):
+            assert not saved_explanations(service, s, pid, [{**ref, "section_ids": changed}], caps, unordered=True)
+        data, _, _ = projection(service, s, owner, pid, release["id"], caps)
+        assert data["bindings"][0]["saved_explanation"] == answer
+    assert not calls
