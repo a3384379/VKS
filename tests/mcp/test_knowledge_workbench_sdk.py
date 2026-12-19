@@ -5,9 +5,11 @@ from uuid import uuid4
 import pytest
 
 from tests.documents.test_reference_core import install
-from tests.interactive.test_materials import materials  # noqa: F401
+from tests.interactive import test_materials
 from tests.mcp.test_requirements_readonly import connect
 from tests.ui.test_frontend_browser import live_api
+
+materials = test_materials.materials
 
 
 @pytest.mark.asyncio
@@ -120,15 +122,16 @@ async def test_workbench_read_tools_use_the_exact_frozen_scope(materials, transp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("transport", ["stdio", "http"])
 async def test_full_workbench_apply_replay_and_compensation(materials, transport):
+    import sys
     from contextlib import AsyncExitStack
     from pathlib import Path
-    import sys
 
     import httpx
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     from mcp.client.streamable_http import streamable_http_client
-    from vks_api.mcp_gateway import APIBridge, FULL, create_http_app
+    from vks_api.mcp_gateway import FULL, APIBridge, create_http_app
+
     from tests.documents.test_reference_core import documents
 
     web, service, owner, manager, projects = materials
@@ -182,6 +185,13 @@ async def test_full_workbench_apply_replay_and_compensation(materials, transport
                 **baseline, "view_id": view["view_id"], "view_row_version": view["row_version"],
             })
             assert saved_view["total"] == 1 and saved_view["items"][0]["title"] == "Alpha"
+            auto = {"project_id": pid, "analysis_set_id": aid}
+            status = await call("configure_knowledge_maintenance", {**auto, "operation": "status"})
+            assert not status["enabled"] and not status["recent"]
+            started = await call("configure_knowledge_maintenance", {
+                **auto, "operation": "check", "expected_version": status["version"], "idempotency_key": "sdk-auto",
+            })
+            assert not started["enabled"] and started["recent"][0]["job_id"]
             maintenance = await call("configure_knowledge_maintenance", {
                 "project_id": pid, "operation": "save", "idempotency_key": "sdk-rule", "name": "SDK maintenance",
                 "enabled": True, "scope": {"target_document_ids": [actual[0]["id"]]}, "trigger": "manual",

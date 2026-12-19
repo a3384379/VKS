@@ -278,3 +278,38 @@ def test_export_keeps_stale_module_separate_and_requires_every_original_source(a
     with service.db() as s:
         data, _, _ = projection(service, s, owner, pid, release["id"], caps)
         assert not data.get("reference_bindings")
+
+
+def test_watch_fills_explanation_without_replacing_manual_binding(assistant):
+    from vks_api.jobs import execute_job
+    (web, service, _owner, pid, aid, grant, package, section, _), _body, calls = assistant
+    result = web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                      headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "watch-bind"))
+    assert result.status_code == 200
+    before = saved_binding(web, pid, aid, grant)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    response = web.post(url, json={"operation":"enable","analysis_set_id":aid,"expected_version":0},
+                        headers=_headers(grant,0,"watch-enable"))
+    assert response.is_success, response.text
+    execute_job(service, response.json()["data"]["recent"][0]["job_id"])
+    run = web.get(url, params={"analysis_set_id":aid}, headers=_headers(grant,0,"read-watch")).json()["data"]["recent"][0]
+    assert run["release_id"] and any(s["action"]=="save_explanation" for s in run["steps"]), run
+    assert saved_binding(web,pid,aid,grant) == before and len(calls)==1
+
+
+def test_watch_refreshes_only_model_owned_stale_anchor(assistant):
+    from vks_api.jobs import execute_job
+    from vks_api.models import Relation
+
+    (web, service, _owner, pid, aid, grant, _package, _section, _), body, _calls = assistant
+    link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, "infer")).json()["data"]
+    with service.db() as s:
+        edge = s.get(Relation, link["binding_id"])
+        edge.validity_status = "stale"
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    response = web.post(url, json={"operation":"enable","analysis_set_id":aid,"expected_version":0},
+                        headers=_headers(grant,0,"watch-enable"))
+    execute_job(service, response.json()["data"]["recent"][0]["job_id"])
+    run = web.get(url, params={"analysis_set_id":aid}, headers=_headers(grant,0,"read-watch")).json()["data"]["recent"][0]
+    assert run["release_id"] and any(s["action"]=="refresh_binding" for s in run["steps"]), run
+    assert saved_binding(web,pid,aid,grant)["validity_status"]=="valid"

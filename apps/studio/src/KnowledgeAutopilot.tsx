@@ -1,0 +1,206 @@
+import { useEffect, useRef, useState } from "react";
+import type { ComponentProps } from "react";
+import { ArrowLeft, ArrowUpRight, Check, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
+import { api, date, mutation } from "../../web/src/api";
+import { knowledgePath } from "./knowledgePropertiesModel";
+import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
+import type { Assessment, Issue, Run } from "./KnowledgeMaintenance";
+import "./knowledge-autopilot.css";
+
+type Props = ComponentProps<typeof KnowledgeMaintenance>;
+type Status = { enabled: boolean; version: number; selection_version: number; model_ready: boolean; recent: Run[] };
+const labels: Record<string, string> = {
+  queued: "等待检查", running: "正在核对依据", prepared: "已准备更新", completed: "检查完成",
+  waiting_input: "等待资料", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
+};
+const causes: Record<string, string> = {
+  NO_DOCUMENT_EVIDENCE: "空白章节暂未找到可用于补写的其他文档",
+  NO_DIRECT_ANSWER: "没有一条可独立回答问题的引文，保留空白章节",
+  IDENTICAL_DOCUMENTS: "发现正文完全相同的文档，已保留各自的引用与版本",
+  VKS_INVALID_EVIDENCE: "引文无法与当前资料逐字对应，已保留原文",
+  MODEL_CALL_LIMIT_OR_INTERRUPTED: "本轮已达调用上限或上一次请求被中断",
+  MODEL_REPLY_INVALID: "部分模型回复未通过核验，相关内容保持原样",
+  NO_VISIBLE_GRAPH_ISSUE: "当前没有可核对的图谱问题",
+  VKS_MODEL_NOT_CONFIGURED: "请在项目 AI 设置中启用模型",
+  NO_EXPORTABLE_EVIDENCE: "资料不在模型可读取的范围内",
+  EVIDENCE_CONFLICT: "资料之间存在冲突，已保留原文",
+  NO_APPLICABLE_CURRENT_ASSESSMENT: "暂时没有足够依据更新正文",
+  VKS_CHANGESET_STALE: "原文已变化，需要重新核对",
+};
+function summary(run: Run) {
+  const questions = run.steps.filter(s => s.action === "document_question" && s.state === "completed").length;
+  const parts = [];
+  if (questions) parts.push(questions + " 个文档问题");
+  if (run.assessment_ids.length) parts.push(run.assessment_ids.length + " 项图谱判断");
+  if (run.steps.some(step => step.action === "refresh_binding")) parts.push("已更新原型关联");
+  if (run.steps.some(step => step.action === "save_explanation")) parts.push("已补充原型讲解");
+  if (run.release_id) parts.push("已保存版本");
+  return parts.length ? " · " + parts.join(" · ") : "";
+}
+const busy = (run: Run) => ["queued", "running"].includes(run.state);
+const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VKS_INVALID_EVIDENCE"].includes(s.code ?? "")).length;
+const attention = (run: Run) => run.steps.some(s => s.code === "IDENTICAL_DOCUMENTS" || s.state === "conflict" || s.state === "waiting_input") || ["conflict", "failed", "waiting_input"].includes(run.state);
+
+export function KnowledgeAutopilot(props: Props) {
+  const [legacy, setLegacy] = useState(false);
+  const aid = props.scope.analysis_set_id;
+  if (!props.editable || props.scope.release_id || !aid) return <KnowledgeMaintenance {...props} />;
+  if (legacy) return <>
+    <button className="watch-return" onClick={() => setLegacy(false)}><ArrowLeft size={15}/>返回 AI 知识维护</button>
+    <KnowledgeMaintenance {...props} />
+  </>;
+  return <Overview key={props.projectId + aid} {...props} analysis={aid} onLegacy={() => setLegacy(true)} />;
+}
+
+function Overview({ projectId, analysis, onLegacy, onOpenChangeSet, onOpenSource, selectionVersion }: Props & {
+  analysis: string; onLegacy: () => void;
+}) {
+  const root = knowledgePath(projectId);
+  const [info, setInfo] = useState<Status>();
+  const [tab, setTab] = useState("维护动态");
+  const [issues, setIssues] = useState<Issue[]>();
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [tick, reload] = useState(0);
+  const pending = useRef(false);
+  const request = useRef<AbortController | null>(null);
+  const [selected, select] = useState<Run>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [results, setResults] = useState<(Assessment | null)[]>();
+  const [search, setSearch] = useState("");
+  const active = info?.recent.some(busy);
+  useEffect(() => {
+    const c = new AbortController();
+    request.current = c;
+    let timer = 0;
+    async function refresh() {
+      try {
+        const next = await api<Status>(root + "/autopilot?analysis_set_id=" + analysis, { signal: c.signal });
+        if (c.signal.aborted) return;
+        setInfo(next);
+        setError("");
+        if (next.enabled || next.recent.some(busy))
+          timer = window.setTimeout(refresh, next.recent.some(busy) ? 4000 : 45000);
+      } catch (e) { if (!c.signal.aborted) setError((e as Error).message); }
+    }
+    void refresh();
+    return () => { c.abort(); clearTimeout(timer); };
+  }, [root, analysis, selectionVersion, tick]);
+  useEffect(() => {
+    if (tab !== "知识缺口") return;
+    const c = new AbortController();
+    setIssues(undefined);
+    async function load() {
+      const all: Issue[] = [];
+      for (;;) {
+        const rows = await api<Issue[]>(root + "/maintenance-issues?analysis_set_id=" + analysis +
+          "&limit=100&offset=" + all.length, { signal: c.signal });
+        if (c.signal.aborted) return;
+        all.push(...rows);
+        if (rows.length < 100) break;
+      }
+      setIssues(all);
+    }
+    void load().catch((e: Error) => { if (!c.signal.aborted) setError(e.message); });
+    return () => c.abort();
+  }, [root, analysis, tab, active, tick, info?.selection_version]);
+  useEffect(() => { if (selected) dialog.current?.showModal(); }, [selected]);
+  async function command(operation: "enable" | "pause" | "check") {
+    if (!info || pending.current) return;
+    pending.current = true;
+    request.current?.abort();
+    setSaving(true);
+    setError("");
+    try {
+      const next = await api<Status>(root + "/autopilot", mutation("POST", {
+        operation, analysis_set_id: analysis, expected_version: info.version,
+      }));
+      setInfo(next);
+      setTab("维护动态");
+      reload(n => n + 1);
+    } catch (e) { setError((e as Error).message); }
+    finally { pending.current = false; setSaving(false); }
+  }
+  const runs = info?.recent ?? [];
+  const groups = new Map<string, Issue[]>();
+  for (const item of issues ?? []) {
+    if (![item.question, item.graph_key, item.missing_evidence].join(" ").toLowerCase().includes(search.trim().toLowerCase())) continue;
+    const group = groups.get(item.question) ?? [];
+    group.push(item);
+    groups.set(item.question, group);
+  }
+  const shown = runs.filter(r => tab !== "需要关注" || attention(r));
+  const current = runs.find(r => r.run_id === selected?.run_id) ?? selected;
+  const ids = current?.assessment_ids.join(",");
+  useEffect(() => {
+    setResults(undefined);
+    if (!ids) return;
+    const c = new AbortController();
+    void Promise.all(ids.split(",").map(id =>
+      api<Assessment>(root + "/assessments/" + id, { signal: c.signal }).catch(() => null)
+    )).then(items => { if (!c.signal.aborted) setResults(items); });
+    return () => c.abort();
+  }, [root, ids]);
+  return <section aria-label="AI 知识维护" className="watch">
+    <header><div><h1>AI 知识维护</h1><p>跟踪资料变化，核对业务依据，补充空白章节和有变动的引用。</p></div>
+      <button className="watch-primary" disabled={!info || saving || active} onClick={() => command("check")}>
+        {active ? <LoaderCircle className="spinning" size={17}/> : <ScanSearch size={17}/>}{active ? "检查中" : "立即检查"}
+      </button>
+    </header>
+    {error && <div role="alert">{error} <button onClick={() => reload(n => n + 1)}>重新读取</button></div>}
+    <div className="watch-summary">
+      <div className="watch-spark"><Sparkles size={23}/></div>
+      <div role="status"><strong>{!info ? "读取维护状态…" : active ? "正在检查知识库" : info.enabled ? "已开启自动维护" : "自动维护已关闭"}</strong>
+        <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "项目 AI 尚未配置，缺少模型时仅检查可用依据。" :
+          info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "开启后自动维护文档、AI 原型关联与讲解，随资料更新继续检查。"}</p></div>
+      <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving}
+        onClick={() => command(info?.enabled ? "pause" : "enable")}><span/></button>
+      <footer><span><Clock3 size={14}/>{runs.length ? "最近任务 · " + date(runs[0].created_at) : "尚无维护记录"}</span>
+        <span>检查可自动写入草稿并保存版本 · 可在变更中撤回</span></footer>
+    </div>
+    <div className="watch-tabs">{["维护动态", "需要关注", "知识缺口"].map(name =>
+      <button key={name} aria-pressed={name === tab} onClick={() => setTab(name)}>{name}</button>)}
+      <button className="watch-legacy" onClick={onLegacy}>旧版规则与记录</button></div>
+    {tab === "知识缺口" ? <>
+      <input type="search" value={search} aria-label="搜索知识缺口" placeholder="搜索所有问题、图谱或证据" onChange={e => setSearch(e.target.value)}/>
+      <p>{issues ? groups.size + " 组问题 · 各业务独立核对依据" : "正在读取图谱问题…"}</p>
+      {Array.from(groups).map(([name, items]) => <details key={name}><summary>{name} <small>{items.length} 项</small></summary>
+        {items.map(item => <article key={item.graph_key + item.gap_key}>
+          <strong>{item.graph_key}</strong><p>{item.missing_evidence}</p>
+          {item.assessment && <><p>{item.assessment.validity === "current" ? "当前判断" : "历史判断"} · {item.assessment.reason}</p>
+            {item.assessment.evidence_refs.map((ref, i) => <button key={i} onClick={() => onOpenSource?.(ref, ref.source_scope)}>查看依据 {i + 1}</button>)}</>}
+        </article>)}</details>)}
+    </> : <div className="watch-feed">
+      {info && !shown.length && <div className="watch-empty"><ScanSearch size={28}/>
+        <strong>{tab === "需要关注" ? "最近的任务没有待处理事项" : "从第一次检查开始"}</strong>
+        <p>{tab === "需要关注" ? "依据不足、冲突和失败的任务会显示在这里。" : "可以先单次检查，也可以开启持续维护。两种方式都会在这里留下记录。"}</p></div>}
+      {shown.map(run => <button className="watch-row" key={run.run_id} onClick={() => select(run)}>
+        {attention(run) ? <CircleAlert size={19} color="#b36923"/> : busy(run) ? <Clock3 size={18}/> : <Check size={18} color="#167563"/>}
+        <span><strong>{run.new_revision_ids.length ? "已更新 " + run.new_revision_ids.length + " 项内容" : rejected(run) ? rejected(run) + " 项未通过核验" : labels[run.state]}</strong>
+          <p>{run.event_kind === "manual" ? "主动检查" : run.event_kind === "ai_continue" ? "继续检查" : "资料变化"}{summary(run)}</p></span>
+        <small>{date(run.created_at)}</small><ArrowUpRight size={16}/>
+      </button>)}
+    </div>}
+    <dialog ref={dialog} onClose={() => select(undefined)} aria-label="维护详情">{current && <>
+      <header><strong>{labels[current.state]}</strong><button onClick={() => dialog.current?.close()}>关闭</button></header>
+      <p>{date(current.created_at)}{summary(current)}</p>
+      {Array.from(new Set(current.steps.map(step => step.code).filter(Boolean))).map(code =>
+        <p key={code}>{causes[code!] ?? "请在项目任务中查看详情（" + code + "）"}</p>)}
+      {ids && !results && <p role="status">正在读取判断依据…</p>}
+      {results?.map((a, i) => a ? <article key={a.assessment_id}>
+        <strong>{{ answerable: "有依据", insufficient: "依据不足", conflicting: "依据冲突", unknown: "待核对" }[a.answerability]}
+          {a.validity !== "current" && " · 历史判断"}</strong>
+        <small>{a.subject.graph_key}</small>
+        <p>{a.reason}</p>
+        {a.quotes.map(({quote, item_id}, j) => <blockquote key={item_id + j}>{quote}
+          {a.evidence_refs[j] && onOpenSource && <button onClick={() => {
+            dialog.current?.close();
+            onOpenSource(a.evidence_refs[j], a.evidence_refs[j].source_scope);
+          }}>查看原文</button>}</blockquote>)}
+      </article> : <p key={i}>本项判断暂时无法读取</p>)}
+      {current.assessment_ids.length > 0 && <button onClick={() => { dialog.current?.close(); setTab("知识缺口"); }}>查看问题与依据</button>}
+      {current.change_set_id && <button className="watch-primary" onClick={() => { dialog.current?.close(); onOpenChangeSet?.(current.change_set_id!); }}>查看变更与撤回</button>}
+      {attention(current) && <p>可补充项目资料后再次检查。任务详情可在顶部「项目任务」中查看。</p>}
+    </>}</dialog>
+  </section>;
+}

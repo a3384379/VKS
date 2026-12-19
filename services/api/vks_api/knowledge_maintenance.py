@@ -23,6 +23,7 @@ TRIGGER_EVENT = {
     "source_imported": {"source_imported"},
     "assessment_current": {"assessment_current"},
     "manual": {"manual"},
+    "ai_watch": {"ai_continue", "documents_changed", "source_imported", "assessment_current"},
 }
 
 
@@ -32,7 +33,7 @@ def _missing():
 
 def _rule_row(s, actor, pid, rule_id, *, lock=False):
     rule = s.get(KnowledgeMaintenanceRule, rule_id, with_for_update=lock)
-    if not rule or rule.project_id != pid or rule.owner_id != actor.id:
+    if not rule or rule.project_id != pid or rule.owner_id != actor.id or rule.trigger == "ai_watch":
         raise _missing()
     return rule
 
@@ -51,6 +52,7 @@ def list_rules(service, actor, pid, *, offset=0, limit=100):
                 .where(
                     KnowledgeMaintenanceRule.project_id == pid,
                     KnowledgeMaintenanceRule.owner_id == actor.id,
+                    KnowledgeMaintenanceRule.trigger != "ai_watch",
                 )
                 .order_by(KnowledgeMaintenanceRule.updated_at.desc(), KnowledgeMaintenanceRule.id)
                 .offset(offset).limit(limit)
@@ -220,7 +222,16 @@ def event_matches_subject(config, event):
 
 def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
     config = MaintenanceRuleFields.model_validate(rule.definition_json)
-    if not manual and (not rule.enabled or event.kind not in TRIGGER_EVENT[rule.trigger]):
+    if rule.trigger == "ai_watch":
+        from .knowledge_autopilot import active, current_continuation, identity
+
+        if rule.id != identity(analysis.project_id, analysis.id, rule.owner_id) or event.inputs_json.get("origin"):
+            return None
+        if event.kind == "ai_continue" and not current_continuation(s, rule, analysis, event):
+            return None
+        if not manual and (not rule.enabled or (event.kind != "assessment_current" and active(s, rule, analysis.selection_version))):
+            return None
+    elif not manual and (not rule.enabled or event.kind not in TRIGGER_EVENT[rule.trigger]):
         return None
     if not event_matches_subject(config, event):
         return None
@@ -342,7 +353,7 @@ def dispatch_events(service, *, limit=8):
         events = list(
             s.scalars(
                 select(KnowledgeOriginEvent)
-                .where(KnowledgeOriginEvent.processed.is_(False))
+                .where(KnowledgeOriginEvent.processed.is_(False), KnowledgeOriginEvent.created_at <= now())
                 .order_by(KnowledgeOriginEvent.created_at, KnowledgeOriginEvent.id)
                 .limit(limit)
                 .with_for_update(skip_locked=True)
@@ -365,7 +376,12 @@ def dispatch_events(service, *, limit=8):
                         .with_for_update()
                     )
                 )
+                from .knowledge_autopilot import identity
+
+                watching = {r.owner_id for r in rules if r.id == identity(event.project_id, analysis.id, r.owner_id)}
                 for rule in rules:
+                    if rule.owner_id in watching and rule.trigger != "ai_watch":
+                        continue
                     authorization = {
                         "version": 1,
                         "actor_id": rule.owner_id,
@@ -427,18 +443,24 @@ def list_runs(service, actor, pid, *, before=None, limit=20):
 
 
 def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, offset=0, limit=30):
-    with read_facts(s, pid):
-        overview = gap_overview(
-            BusinessGraphService(service),
-            actor,
-            pid,
-            release_id,
-            analysis_set_id,
-            include_supplement_status=True,
-            session=s,
-            graph_keys={graph_key} if graph_key else None,
-            issue_limit=None if gap_key else offset + limit,
-        )
+    try:
+        with read_facts(s, pid):
+            overview = gap_overview(
+                BusinessGraphService(service),
+                actor,
+                pid,
+                release_id,
+                analysis_set_id,
+                include_supplement_status=True,
+                session=s,
+                graph_keys={graph_key} if graph_key else None,
+                issue_limit=None if gap_key else offset + limit,
+            )
+    except DomainError as error:
+        # A valid draft may exist before its first graph release.
+        if analysis_set_id and not graph_key and error.code == "VKS_NOT_FOUND":
+            return []
+        raise
     visible = (
         (str(source), module.graph_key, gap)
         for module in overview.modules

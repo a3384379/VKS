@@ -52,7 +52,7 @@ const titles: Record<string, string> = {
   prepare_knowledge_changes: "准备知识变更",
   apply_knowledge_changes: "应用知识变更",
   run_knowledge_maintenance: "运行知识维护",
-  configure_knowledge_maintenance: "配置维护规则",
+  configure_knowledge_maintenance: "AI 知识维护",
   begin_sync_session: "开启同步会话",
   report_sync_progress: "报告同步进度",
   complete_sync_session: "结束同步会话",

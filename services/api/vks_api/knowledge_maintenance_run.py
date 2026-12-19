@@ -12,6 +12,7 @@ from .document_change_sets import ChangeSetService
 from .document_embeds import document_embeds, may_have_embeds
 from .document_references import _index_data, _visible_endpoints, _visible_reference, body_hash
 from .documents import DocumentService
+from .graph_review_citations import ReplyRejected
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
@@ -20,6 +21,7 @@ from .knowledge_assessments import (
     require_current_assessment,
     save_assessment,
 )
+from .knowledge_autopilot import continue_when_idle, identity, insert_evidence, window
 from .knowledge_evidence import EvidenceCollect, collect_evidence, require_current_evidence_pack
 from .knowledge_maintenance import JOB_KIND, _event_access, _missing, event_matches_subject, list_issues, run_origin
 from .knowledge_maintenance_contracts import MaintenanceRuleFields
@@ -28,7 +30,7 @@ from .knowledge_views import resolve_view_selection
 from .knowledge_workbench_contracts import OriginEvent
 from .knowledge_workbench_scope import resolve_scope
 from .models import Entity, Job, KnowledgeOriginEvent, Revision, now
-from .reading import ReadingService
+from .reading import ReadingService, revision_policy
 from .service import DomainError, canonical, sha
 
 WAIT_CODES = {"VKS_MODEL_NOT_CONFIGURED", "VKS_INVALID_EVIDENCE", "VKS_TARGET_UNAVAILABLE"}
@@ -150,6 +152,9 @@ class MaintenanceExecutor:
                 graph_key = graph_key or event.inputs_json.get("graph_key")
                 gap_key = gap_key or event.inputs_json.get("gap_key")
                 graph_release = graph_release or event.inputs_json.get("graph_release_id")
+            auto = run.rule_id == identity(pid, aid, actor.id)
+            size = config.limits.max_model_calls
+            offset = window(s, run) if auto and not gap_key else 0
             issues = list_issues(
                 self.service,
                 s,
@@ -159,9 +164,35 @@ class MaintenanceExecutor:
                 release_id=graph_release,
                 graph_key=graph_key,
                 gap_key=gap_key,
-                limit=max(1, config.limits.max_model_calls + config.limits.max_documents),
+                offset=offset,
+                limit=size + 1 if auto else max(1, size + config.limits.max_documents),
             )
-            return pid, aid, actor, config, scope, view, selection_hash, run_origin(run), targets, changed, issues
+            if (
+                auto
+                and event.kind == "ai_continue"
+                and ("after_document" in event.inputs_json or "prototype_tried" in event.inputs_json)
+            ):
+                issues = []
+            if auto and event.kind != "ai_continue" and offset and not issues:
+                issues = list_issues(self.service, s, actor, pid, aid, limit=size + 1)
+                offset = 0
+            next_offset = offset + size if auto and len(issues) > size else 0
+            if auto:
+                issues = issues[:size]
+            return (
+                pid,
+                aid,
+                actor,
+                config,
+                scope,
+                view,
+                selection_hash,
+                run_origin(run),
+                targets,
+                changed,
+                issues,
+                next_offset,
+            )
 
     def _targets(self, s, actor, pid, analysis, scope, selected, explicit, filtered, config):
         wants_refs = (
@@ -273,9 +304,11 @@ class MaintenanceExecutor:
         if "collect_evidence" not in config.actions:
             self._record_step(_step("collect_evidence", "skipped", code="NO_CURRENT_ASSESSMENT"))
             return None
+        autonomous = origin["rule_id"] == identity(pid, aid, actor.id)
+        prompt = f"{gap.question} {gap.missing_evidence}" if autonomous else gap.question
         request = EvidenceCollect(
             analysis_set_id=aid,
-            question=gap.question[:1000],
+            question=prompt[:1000],
             max_items=16,
             max_total_chars=8000,
             page_size=8,
@@ -302,7 +335,8 @@ class MaintenanceExecutor:
                 self._record_step(_step("reevaluate", "waiting_input", code="NO_EXPORTABLE_EVIDENCE", pack_id=pack_id))
                 return None
             fingerprint = sha(canonical([subject, pack["fingerprint"], model_fingerprint(settings)]))
-            permit = self._claim_model(gap.key, fingerprint)
+            call_key = sha(canonical(subject))
+            permit = self._claim_model(call_key, fingerprint)
             if permit is None:
                 self._record_step(_step("reevaluate", "waiting_input", code="MODEL_CALL_LIMIT_OR_INTERRUPTED"))
                 return None
@@ -329,13 +363,14 @@ class MaintenanceExecutor:
                     ):
                         raise DomainError("VKS_EVIDENCE_STALE", "模型分析输入已变化", 412)
 
+            question_key = "q1" if autonomous else gap.key
             decision = evaluate_gap_materials(
                 self.service,
                 actor,
                 pid,
                 [
                     {
-                        "key": gap.key,
+                        "key": question_key,
                         "question": gap.question,
                         "missing": gap.missing_evidence,
                         "excerpts": [item["quote"] for item in eligible],
@@ -344,17 +379,15 @@ class MaintenanceExecutor:
                 preflight=preflight,
                 expected_config=settings,
                 structured=True,
-            )[gap.key]
-            quotes, used = [], set()
-            for quotation in decision["quotes"]:
-                item = next(
-                    (entry for entry in eligible if quotation in entry["quote"] and entry["item_id"] not in used),
-                    None,
-                )
-                if not item:
+            )[question_key]
+            # Resolution already disambiguated identical passages. A single
+            # source can support several distinct, non-overlapping facts.
+            quotes = []
+            for _, index, quotation in decision["_resolved"]:
+                item = eligible[index]
+                if quotation not in item["quote"]:
                     raise DomainError("VKS_INVALID_EVIDENCE", "评估引文无法回到实际发送的原文", 422)
                 quotes.append({"pack_id": pack_id, "item_id": item["item_id"], "quote": quotation})
-                used.add(item["item_id"])
             supplied = dict(
                 decision,
                 quotes=quotes,
@@ -389,7 +422,7 @@ class MaintenanceExecutor:
                     permission_check=confirm,
                 )
                 rid = receipt["assessment_id"]
-                checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], gap.key: rid}
+                checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], call_key: rid}
                 checkpoint["assessment_ids"] = [*checkpoint.get("assessment_ids", []), rid]
                 checkpoint["steps"] = [
                     *checkpoint.get("steps", []),
@@ -421,7 +454,9 @@ class MaintenanceExecutor:
         return [
             item
             for item in items
-            if can_send(item["source"]["document_revision_id"])
+            if "**资料原文** ·" not in item["quote"]
+            and "**引用更新** ·" not in item["quote"]
+            and can_send(item["source"]["document_revision_id"])
             and (not item["source"].get("section_revision_id") or can_send(item["source"]["section_revision_id"]))
         ]
 
@@ -435,7 +470,8 @@ class MaintenanceExecutor:
             return None
         writes, operations = [], []
         with self.reader.db() as s:
-            self._fence(s)
+            _, run, _, _ = self._fence(s)
+            auto = run.rule_id == identity(pid, aid, actor.id)
             rows = [row for rid in sorted(targets) if (row := s.get(Revision, rid)) is not None]
             for row in rows:
                 if len(writes) >= config.limits.max_documents:
@@ -461,9 +497,32 @@ class MaintenanceExecutor:
                 if not findings:
                     continue
                 content = row.content
+                handled = {}
+                applied = []
                 for assessment in findings:
                     require_current_assessment(self.service, s, actor, pid, assessment["assessment_id"])
-                    content = _append_assessment(content, assessment)
+                    if not auto:
+                        content = _append_assessment(content, assessment)
+                        applied.append(assessment)
+                        continue
+                    for ref, target, _ in refs:
+                        if target["document_id"] == entity.id or not self._target_matches(assessment, target):
+                            continue
+                        chapter = next((c for c in chapters if c.id == ref["source"]["section_revision_id"]), None)
+                        source = s.get(Revision, target["section_revision_id"] or target["document_revision_id"])
+                        if not chapter or not source or any(revision_policy(s, source).values()):
+                            continue
+                        if any(revision_policy(s, s.get(Revision, target["document_revision_id"])).values()):
+                            continue
+                        revised = insert_evidence(
+                            content, chapter.content, assessment, source.content, _markdown_text, target, ref["id"]
+                        )
+                        if revised != content:
+                            applied.append(assessment)
+                            handled[ref["id"]] = assessment
+                            content = revised
+                            break
+                findings = applied
                 if content == row.content:
                     continue
                 writes.append(
@@ -482,6 +541,8 @@ class MaintenanceExecutor:
                         if target["document_id"] == entity.id:
                             continue
                         assessment = next((value for value in findings if self._target_matches(value, target)), None)
+                        if auto:
+                            assessment = handled.get(ref["id"])
                         if not assessment:
                             continue
                         operations.append(
@@ -521,12 +582,26 @@ class MaintenanceExecutor:
             origin=origin,
         )
 
+    def _documents_pending(self):
+        with self.reader.db() as s:
+            _, run, _, _ = self._fence(s)
+            return "after_document" in run.checkpoint_json
+
     def _complete(self, *, state, code=None):
         def finish(s, job, run, actor, config, checkpoint):
             if code:
                 step_state = state if state in {"conflict", "waiting_input", "failed"} else "skipped"
                 checkpoint["steps"] = [*checkpoint.get("steps", []), _step("maintenance", step_state, code=code)]
-            checkpoint["state"] = state
+            autonomous = run.rule_id == identity(run.project_id, run.analysis_set_id, run.owner_id)
+            if autonomous and (state in {"completed", "waiting_input"} or code == "EVIDENCE_CONFLICT"):
+                continue_when_idle(s, run, checkpoint)
+            if autonomous and state == "completed" and not checkpoint.get("new_revision_ids"):
+                blocked = {step["state"] for step in checkpoint.get("steps", [])}
+                checkpoint["state"] = (
+                    "conflict" if "conflict" in blocked else ("waiting_input" if "waiting_input" in blocked else state)
+                )
+            else:
+                checkpoint["state"] = state
             return self._completion_result(run, checkpoint)
 
         return self._change(finish)
@@ -599,7 +674,8 @@ class MaintenanceExecutor:
                     # The rule name is already validated. The generated prefix
                     # is outside the length limit for names entered in Studio.
                     SaveMaterialVersion.model_construct(
-                        analysis_set_id=aid, name="自动维护 · " + config.name,
+                        analysis_set_id=aid,
+                        name="自动维护 · " + config.name,
                         expected_selection_version=result["current_selection_version"],
                     ),
                     "maintenance." + run.id,
@@ -639,15 +715,29 @@ class MaintenanceExecutor:
                     selection_hash=checkpoint["view_fingerprint"],
                     view=checkpoint["view"],
                 )
-            pid, aid, actor, config, scope, view, view_hash, origin, targets, changed, issues = self._read_context()
+            pid, aid, actor, config, scope, view, view_hash, origin, targets, changed, issues, offset = (
+                self._read_context()
+            )
+            auto = origin["rule_id"] == identity(pid, aid, actor.id)
+            if auto:
+                self._change(lambda s, j, r, a, c, state: state.update(next_offset=offset))
+                self._record_step(_step("discover"))
+                if changed:
+                    self._record_step(_step("changed_references"))
             if config.trigger == "referenced_content_changed" and not changed:
                 return self._complete(state="skipped", code="NO_CHANGED_REFERENCES")
-            if not issues:
+            if not issues and not auto:
                 return self._complete(state="waiting_input", code="NO_VISIBLE_GRAPH_ISSUE")
             decisions = []
             conflicting = False
             for issue in issues:
-                assessment = self._assessment(pid, aid, actor, config, scope, view, origin, issue)
+                try:
+                    assessment = self._assessment(pid, aid, actor, config, scope, view, origin, issue)
+                except ReplyRejected:
+                    if not auto:
+                        raise
+                    self._record_step(_step("reevaluate", "waiting_input", code="MODEL_REPLY_INVALID"))
+                    continue
                 if assessment and assessment["validity"] == "current":
                     if assessment["answerability"] == "conflicting":
                         conflicting = True
@@ -659,6 +749,21 @@ class MaintenanceExecutor:
             if conflicting:
                 return self._complete(state="conflict", code="EVIDENCE_CONFLICT")
             plan = self._prepare(pid, aid, actor, config, scope, origin, targets, changed, decisions)
+            if plan is None and auto and not offset:
+                from .knowledge_document_review import document_plan
+
+                with self.reader.db() as s:
+                    _, row, _, _ = self._fence(s)
+                    followup = s.get(KnowledgeOriginEvent, row.event_id).inputs_json.get("prototype_tried")
+                if not followup:
+                    plan = document_plan(self, actor, pid, aid, scope, view, origin, _markdown_text, _step)
+                if not plan and config.enabled and not self._documents_pending():
+                    from .knowledge_prototype_review import maintain_prototype
+
+                    if maintain_prototype(self, actor, pid, aid, scope["selection_version"], _step):
+                        return self._complete(state="completed")
+                if not issues and not plan:
+                    return self._complete(state="completed")
             if plan is None:
                 return self._complete(
                     state="completed" if decisions and not targets else "waiting_input",

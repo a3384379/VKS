@@ -1,0 +1,70 @@
+.watch {
+  width: min(100%, 1192px);
+  padding: clamp(18px, 3.4vw, 54px);
+  margin-inline: auto;
+  color: var(--vks-ink);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.watch h1 { font-size: clamp(23px, 2vw, 30px); letter-spacing: -.025em; margin: 0; }
+.watch p { font-size: 14px; color: var(--vks-text); margin: 4px 0 0; font-weight: 400; }
+.watch button, .watch-return {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; background: transparent; color: var(--vks-strong); font: inherit;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+}
+.watch button:hover, .watch-return:hover { background: var(--vks-hover); }
+.watch button:disabled { opacity: .64; cursor: default; }
+.watch :focus-visible, .watch-return:focus-visible { outline: 2px solid var(--vks-primary); outline-offset: 3px; }
+.watch-return { margin: 18px 24px 0; }
+.watch header, .watch footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.watch button.watch-primary { background: var(--vks-primary); padding: 10px 17px; color: white; font-weight: 600; }
+.watch button.watch-primary:hover { background: var(--vks-strong); }
+.watch-summary {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
+  gap: 18px; margin: 26px 0; border: 1px solid #d9dff3; padding: 25px 27px 16px;
+  background: linear-gradient(110deg,#fff 30%,#f0f3ff); border-radius: 16px;
+}
+.watch-spark { display: grid; place-items: center; width: 46px; height: 46px; color: var(--vks-strong);
+  background: #ebeeff; border-radius: 14px; }
+.watch-summary strong, .watch dialog strong { font-size: 18px; }
+.watch button[role=switch] { padding: 3px; border-radius: 20px; width: 46px; background: #8993aa; justify-content: start; }
+.watch button[role=switch] span { width: 20px; height: 20px; border-radius: 50%; background: #fff; }
+.watch button[aria-checked=true] { background: var(--vks-primary); justify-content: end; }
+.watch footer { grid-column: 1/-1; padding-top: 14px; border-top: 1px solid #e3e7f6; font-size: 13px; color: #55617c; }
+.watch footer span { display: inline-flex; align-items: center; gap: 6px; }
+.watch-tabs { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--vks-line); }
+.watch-tabs button { color: var(--vks-text); border-radius: 0; padding: 10px 4px; border-bottom: 2px solid transparent; }
+.watch-tabs [aria-pressed=true] { color: var(--vks-strong); border-color: currentColor; font-weight: 650; }
+.watch-tabs .watch-legacy { margin-left: auto; font-size: 13px; }
+.watch-feed, .watch details { border-radius: 13px; background: #fff; border: 1px solid var(--vks-line); }
+.watch-feed:empty { display: none; }
+.watch .watch-row { display: grid; width: 100%; text-align: left; grid-template-columns: auto minmax(0,1fr) auto auto; gap: 16px; padding: 18px 24px; color: inherit; }
+.watch-row + .watch-row, .watch article { border-top: 1px solid var(--vks-line); }
+.watch small { color: #58647d; font-size: 13px; }
+.watch-empty { padding: 50px 18px; display: grid; justify-items: center; text-align: center; gap: 6px; }
+.watch-empty svg { color: var(--vks-strong); margin-bottom: 8px; }
+.watch input { width: 100%; border-radius: 9px; padding: 11px 15px; border: 1px solid var(--vks-line); font: inherit; }
+.watch details { padding: 14px 18px; margin-top: 10px; }
+.watch summary { cursor: pointer; font-weight: 600; }
+.watch summary small { margin-left: 8px; }
+.watch article { padding: 14px 0 0; margin-top: 12px; }
+.watch dialog { width: min(470px, 100%); margin: 0 0 0 auto; height: 100%; max-height: 100%; max-width: 100%; border: 0; color: inherit; padding: 28px; }
+.watch dialog::backdrop { background: #17203a45; }
+.watch dialog p, .watch [role=alert] { margin: 16px 0; }
+.watch [role=alert] { color: #a93123; }
+@media (max-width: 650px) {
+  .watch-summary { grid-template-columns: minmax(0,1fr) auto; gap: 14px; padding: 18px; }
+  .watch-spark { display: none; }
+  .watch-tabs { gap: 4px; }
+  .watch .watch-row { grid-template-columns: auto minmax(0,1fr) auto; padding: 14px; gap: 8px; }
+  .watch-row small { grid-row: 2; grid-column: 2; }
+  .watch-tabs .watch-legacy { font-size: 12px; }
+}
+.watch .watch-row { border-radius: 0; }
+.watch dialog article { padding: 18px 0; overflow-wrap: anywhere; border-top: 1px solid #e2e6f1; }
+.watch dialog article small { display: block; margin-top: 4px; color: #596682; }
+.watch dialog article p { margin: 8px 0; }
+.watch dialog blockquote { margin: 12px 0 0; padding: 10px 14px; background: #f5f7fc; border-left: 3px solid #909ae4; font-size: 14px; line-height: 1.7; }
+.watch dialog blockquote button { display: block; margin-top: 8px; }

@@ -1958,6 +1958,115 @@
         }
       }
     },
+    "/api/v4/projects/{pid}/knowledge/autopilot": {
+      "get": {
+        "summary": "Autopilot Status",
+        "operationId": "autopilot_status_api_v4_projects__pid__knowledge_autopilot_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutopilotStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Autopilot Command",
+        "operationId": "autopilot_command_api_v4_projects__pid__knowledge_autopilot_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutopilotCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutopilotStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v4/projects/{pid}/map-context": {
       "get": {
         "summary": "Map Context",
@@ -2515,6 +2624,74 @@
           "gap_key"
         ],
         "title": "AssessmentSubject"
+      },
+      "AutopilotCommand": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "enable",
+              "pause",
+              "check"
+            ],
+            "title": "Operation"
+          },
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation",
+          "analysis_set_id",
+          "expected_version"
+        ],
+        "title": "AutopilotCommand"
+      },
+      "AutopilotStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "selection_version": {
+            "type": "integer",
+            "title": "Selection Version"
+          },
+          "model_ready": {
+            "type": "boolean",
+            "title": "Model Ready"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceRun"
+            },
+            "type": "array",
+            "title": "Recent"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled",
+          "version",
+          "selection_version",
+          "model_ready",
+          "recent"
+        ],
+        "title": "AutopilotStatus"
       },
       "ChangeSetAI": {
         "properties": {
@@ -5819,6 +5996,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[Assessment]"
+      },
+      "PrototypeEnvelope_AutopilotStatus_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AutopilotStatus"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[AutopilotStatus]"
       },
       "PrototypeEnvelope_EvidencePage_": {
         "properties": {

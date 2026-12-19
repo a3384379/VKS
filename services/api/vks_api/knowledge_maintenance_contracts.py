@@ -149,3 +149,17 @@ class MaintenanceIssue(Form):
 class MaintenanceRunPage(Form):
     items: list[MaintenanceRun]
     next_before: str | None = None
+
+
+class AutopilotCommand(Form):
+    operation: Literal["enable", "pause", "check"]
+    analysis_set_id: UUID
+    expected_version: int = Field(ge=0, strict=True)
+
+
+class AutopilotStatus(Form):
+    enabled: bool
+    version: int
+    selection_version: int
+    model_ready: bool
+    recent: list[MaintenanceRun]

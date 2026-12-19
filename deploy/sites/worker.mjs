@@ -4,8 +4,8 @@ const COLLECTOR_ARCHIVE = "/api/v2/collector-agent";
 const API = /^\/api\/v(?:1|3)\/[A-Za-z0-9_./-]+$/;
 const V4_DOCUMENT_REFERENCE = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/document-references\/(?:query|check|comparison|rebuild|section-identity\/preview)$/;
 const V4_KNOWLEDGE = new Map([
-  ["GET", /^(?:schema|views|evidence-packs\/[A-Za-z0-9_-]+|change-sets\/[A-Za-z0-9_-]+(?:\/contents\/[A-Za-z0-9_-]+)?|maintenance-rules|maintenance-issues|maintenance-runs(?:\/[A-Za-z0-9_-]+)?|assessments\/[A-Za-z0-9_-]+)$/],
-  ["POST", /^(?:properties|query|views|views\/[A-Za-z0-9_-]+\/(?:archive|query)|evidence-packs|change-sets|change-sets\/[A-Za-z0-9_-]+\/(?:apply|revert|cancel)|maintenance-runs|maintenance-rules\/[A-Za-z0-9_-]+\/disable|assessments)$/],
+  ["GET", /^(?:autopilot|schema|views|evidence-packs\/[A-Za-z0-9_-]+|change-sets\/[A-Za-z0-9_-]+(?:\/contents\/[A-Za-z0-9_-]+)?|maintenance-rules|maintenance-issues|maintenance-runs(?:\/[A-Za-z0-9_-]+)?|assessments\/[A-Za-z0-9_-]+)$/],
+  ["POST", /^(?:autopilot|properties|query|views|views\/[A-Za-z0-9_-]+\/(?:archive|query)|evidence-packs|change-sets|change-sets\/[A-Za-z0-9_-]+\/(?:apply|revert|cancel)|maintenance-runs|maintenance-rules\/[A-Za-z0-9_-]+\/disable|assessments)$/],
   ["PUT", /^(?:schema|maintenance-rules)$/],
 ]);
 const KNOWLEDGE_PREFIX = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/knowledge\/(.+)$/;
