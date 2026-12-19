@@ -164,7 +164,15 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
                 const pager = main.querySelector(".document-reading-footer").getBoundingClientRect();
                 const info = main.querySelector(".hb-book-footer");
                 const center = (article.left + article.right) / 2;
-                return pager.left === article.left && pager.right === article.right &&
+                const button = main.querySelector(".document-reading-footer button:only-child");
+                const bounds = button.getBoundingClientRect();
+                return Math.abs((pager.left + pager.right) / 2 - center) < 1 &&
+                    Math.abs((bounds.left + bounds.right) / 2 - center) < 1 &&
+                    bounds.width <= 280 && bounds.height >= 44 && bounds.height <= 60 &&
+                    [...button.children].every(child => {
+                        const rect = child.getBoundingClientRect();
+                        return Math.abs((rect.left + rect.right) / 2 - center) < 1;
+                    }) &&
                     [info.firstChild, info.querySelector("span")].every(node => {
                         const range = document.createRange();
                         range.selectNodeContents(node);
