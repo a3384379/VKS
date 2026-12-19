@@ -1532,7 +1532,11 @@
             new Blob([data.payload.bytes], { type: "text/html" }),
           );
           frame.src = documentURL;
-        } else frame.srcdoc = prototypeSource;
+        } else {
+          // Keep keyboard navigation inside the same registered runtime.
+          if (!opaquePrototype) frame.allow = "focus-without-user-activation 'self'";
+          frame.srcdoc = prototypeSource;
+        }
         frame.hidden = false;
         document.querySelector("#status").hidden = true;
         loaded = true;

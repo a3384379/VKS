@@ -3,8 +3,14 @@ import { documentOutline } from "../../../packages/markdown-runtime/src/document
 import type { MarkdownSection } from "./RichMarkdown";
 import "../../../packages/markdown-runtime/src/document-navigation.css";
 
-export function DocumentArticleTitle({ title, children }: { title: string; children?: ReactNode }) {
-  return <div className="document-title chapter-heading">
+export function DocumentArticleTitle({ title, children, anchor, selected }: {
+  title: string;
+  children?: ReactNode;
+  anchor?: string;
+  selected?: boolean;
+}) {
+  return <div id={anchor ? "section-" + anchor : undefined} data-chapter={anchor}
+    className={`document-title chapter-heading${selected ? " chapter-selected" : ""}`}>
     <h1>{title}</h1>
     {children}
   </div>;

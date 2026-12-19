@@ -309,7 +309,10 @@ export function OriginalRuntime({
       navigationRequest = "",
       origin = opaquePrototype ? "null" : "";
     setStatus("正在读取原始资料…");
-    if (iframe.current) iframe.current.src = "about:blank";
+    if (iframe.current) {
+      iframe.current.removeAttribute("allow");
+      iframe.current.src = "about:blank";
+    }
     let runtimeTimer: ReturnType<typeof setTimeout> | undefined;
     let opened = false;
     let readingParts = 0;
@@ -517,6 +520,10 @@ export function OriginalRuntime({
           throw new Error("原始资料运行环境地址无效");
         if (disposed) return;
         origin = expected.origin;
+        // A restored bookmark can request keyboard focus after login.
+        // Restrict delegation to this registered interactive prototype origin.
+        if (iframe.current && kind === "prototype" && !inventoryOnly && !previewOnly)
+          iframe.current.allow = `focus-without-user-activation ${origin}`;
         iframe.current?.contentWindow?.location.replace(
           `${origin}/?registration=${encodeURIComponent(registration.registration)}&instance=${instance}`,
         );

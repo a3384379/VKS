@@ -667,6 +667,7 @@ export default function Workspace({
     } as Presentation);
   // Only an untargeted documents entry opens the overview. Explicit readers,
   // chapter links and version directories keep their own navigation semantics.
+  const documentCatalogReady = !!catalog && !catalog.prototype_only;
   const overviewEntry = inDocuments && !directory && !route.doc_directory &&
     !route.doc && !route.book && !!catalog?.documents.length;
   const readerChoice = route.reader || (overviewEntry ? "handbook" : presentation.mode);
@@ -1243,9 +1244,13 @@ export default function Workspace({
   useEffect(() => {
     if (!expandCatalog) return;
     const requestedScope = prefix + scope;
+    let cancelled = false;
     void reload({ expandIndex: expandCatalog }).catch((error) => {
-      if (currentScope.current === requestedScope) setError(text(error));
+      if (cancelled || currentScope.current !== requestedScope) return;
+      if (getRoute().view === "documents") setFailedScope(requestedScope);
+      setError(text(error));
     });
+    return () => { cancelled = true; };
   }, [expandCatalog, prefix, scope, reload]);
   useEffect(() => {
     if (invalid) return;
@@ -3243,6 +3248,14 @@ export default function Workspace({
   );
   const ArticleRail = handbookReader ? "div" : Fragment;
   const articleSections = useMemo(() => viewDoc ? documentMarkdownSections(viewDoc) : [], [viewDoc]);
+  // Markdown omits a duplicate H1. Anchor a title-only first chapter on the
+  // visible title instead of leaving an empty scroll target in the body.
+  const titleAnchor = titleChapter && titleChapter === viewDoc?.sections[0] &&
+    articleSections[0]?.render_start_line === 1 &&
+    /^ {0,3}#[ \t]+(.+)$/.exec(titleChapter.content.trimEnd())?.[1] === viewDoc.name
+    ? titleChapter.revision_id : undefined;
+  const bodySections = useMemo(() => titleAnchor ? articleSections.slice(1) : articleSections,
+    [articleSections, titleAnchor]);
   const documentArticle = useMemo(
     () =>
       !originalBook && route.view === "documents" ? (
@@ -3251,7 +3264,8 @@ export default function Workspace({
           <div className="reader-label">
             工作区文档 <span>· 准确修订</span>
           </div>
-          <DocumentArticleTitle title={viewDoc?.name || documentRef?.name || "选择一篇文档开始阅读"}>
+          <DocumentArticleTitle anchor={titleAnchor} selected={!!titleAnchor && titleAnchor === route.section}
+            title={viewDoc?.name || documentRef?.name || "选择一篇文档开始阅读"}>
             {titleChapter && chapterTools(titleChapter)}
             {viewDoc && <button type="button" id="studio-document-history" className="workspace-history-action"
               disabled={editing || !!documentEditor}
@@ -3305,7 +3319,7 @@ export default function Workspace({
               documentId={viewDoc.id}
               revisionId={viewDoc.revision_id}
               omitInitialTitle={viewDoc.name}
-              sections={articleSections}
+              sections={bodySections}
               selectedSection={route.section}
               onReferenceLink={openMarkdownReference}
               embedCards={embedCards}
@@ -3345,6 +3359,8 @@ export default function Workspace({
       handbookReader,
       standardNeighbors,
       articleSections,
+      bodySections,
+      titleAnchor,
       chapterEntries,
       ArticleRail,
       openStandardDocument,
@@ -4691,7 +4707,19 @@ export default function Workspace({
               onDocument={(doc) => jump({ view: "documents", doc, reader: lastRead.current?.reader || "" })} />
           </Suspense> : !scopeFailed && <p role="status">正在读取项目资料…</p>
         )}
-        {currentView === "documents" && handbookReader && (
+        {inDocuments && !documentCatalogReady && (
+          <div className="empty">
+            {scopeFailed ? (
+              <button type="button" onClick={() => setScopeRetry((attempt) => attempt + 1)}>重新读取文档目录</button>
+            ) : (
+              <p className="document-loading" role="status">
+                <LoaderCircle size={18} className="spinning" />
+                正在读取文档目录…
+              </p>
+            )}
+          </div>
+        )}
+        {inDocuments && documentCatalogReady && handbookReader && (
           <HandbookTemplate
             key={documentCache.id}
             projectName={
@@ -4732,7 +4760,7 @@ export default function Workspace({
             renderReader={documentArticle}
           />
         )}
-        {currentView === "documents" && !handbookReader && (
+        {inDocuments && documentCatalogReady && !handbookReader && (
           <DocumentLibrary
             key={documentCache.id}
             navigation={catalog?.navigation}
