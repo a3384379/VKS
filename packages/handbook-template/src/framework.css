@@ -816,3 +816,33 @@
   .vks-handbook .hb-rail { display: none; }
   .vks-handbook .hb-workspace { container-type: normal; }
 }
+
+/* Reading commands stay in tab order; secondary actions share a disclosure. */
+.vks-handbook .hb-more { position:relative; flex:none; }
+.vks-handbook .hb-more summary,
+.vks-handbook .hb-topbar > .document-advanced-tools > summary {
+  display:inline-flex; align-items:center; gap:6px; min-height:32px;
+  padding:6px 9px; border:1px solid var(--hb-line); border-radius:7px;
+  font:500 13px/1.4 system-ui; cursor:pointer; list-style:none;
+  color:var(--hb-ink); background:var(--hb-paper); white-space:nowrap;
+}
+.vks-handbook .hb-more summary::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
+.vks-handbook .hb-more summary::-webkit-details-marker {display:none}
+.vks-handbook .hb-more-list {
+  position:absolute; right:0; top:calc(100% + 6px); z-index:10;
+  display:grid; gap:2px; width:178px; padding:6px; border-radius:10px;
+  border:1px solid var(--hb-line); background:var(--hb-paper); box-shadow:0 8px 28px #19213920;
+}
+.vks-handbook .hb-more-list button {
+  justify-content:flex-start; padding:10px 12px; font-size:14px; border:0;
+}
+.vks-handbook .hb-more summary:focus-visible {outline:2px solid var(--hb-accent)}
+.vks-handbook .hb-search-icon {font:20px/16px system-ui}
+.vks-handbook[data-focus=true] .hb-more {display:none}
+@container (max-width: 680px) {
+  .vks-handbook .hb-actions .hb-search-launch .hb-search-icon {display:inline}
+  .vks-handbook .hb-actions .hb-search-launch .hb-search-text {display:none}
+  .vks-handbook .hb-actions > button,.vks-handbook .hb-more summary {min-height:36px; min-width:36px}
+  .vks-handbook .hb-more-list button {min-height:44px}
+}
+@media print { .vks-handbook .hb-more {display:none} }

@@ -112,12 +112,12 @@ def test_exported_article_uses_studio_typography_and_returns_to_top(reader_file)
             pane = page.locator(".doc-scroll")
             top = page.get_by_role("button", name="回到顶部", exact=True)
             expect(body).to_be_visible()
-            expect(body).to_have_css("color", "rgb(48, 61, 89)")
-            expect(body).to_have_css("font-size", "15px")
+            expect(body).to_have_css("color", "rgb(49, 58, 72)")
+            expect(body).to_have_css("font-size", "17px")
             for width in (1920, 1280, 390):
                 page.set_viewport_size({"width": width, "height": 740})
                 assert top.bounding_box()["width"] <= 44
-                expect(body).to_have_css("font-size", "15px" if width > 750 else "14px")
+                expect(body).to_have_css("font-size", "17px")
                 pane.evaluate("el => el.scrollTo({top: el.scrollHeight, behavior: 'instant'})")
                 assert pane.evaluate("el => el.scrollTop") > 300
                 top.focus()

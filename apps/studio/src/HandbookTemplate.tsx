@@ -1,3 +1,4 @@
+import { DocumentAdvancedTools } from "./DocumentAdvancedTools";
 import {
   useEffect,
   useId,
@@ -77,6 +78,7 @@ export type HandbookTemplateProps = {
   readOnly?: boolean;
   config?: Partial<HandbookConfig>;
   toolbar?: ReactNode;
+  moreTools?: ReactNode;
   renderReader: ReactNode;
   hidden?: boolean;
 };
@@ -102,6 +104,7 @@ export function HandbookTemplate({
   readOnly = false,
   config,
   toolbar,
+  moreTools,
   renderReader,
   hidden = false,
 }: HandbookTemplateProps) {
@@ -708,25 +711,15 @@ export function HandbookTemplate({
               {focus ? <Minimize size={15} /> : <Maximize size={15} />}
               <span>{focus ? "退出沉浸阅读" : "沉浸阅读"}</span>
             </button>}
-            {onAskAI && <button
-              onClick={onAskAI}
-              aria-label="向手册 AI 提问"
-              title="向 AI 提问"
-            >
-              <Sparkles size={16} />
-            </button>}
-            {showOverviewAction && <button onClick={overview}>总览</button>}
-            {!toolbar && !readOnly && (
-              <button onClick={onUpdate}>
-                <Upload size={13} />
-                更新文档
-              </button>
-            )}
-            {(!toolbar || onPrint) && <button onClick={() => (onPrint || (() => window.print()))()}>
-              <Printer size={13} />
-              打印 / PDF
-            </button>}
           </div>
+          {!focus && (moreTools ?? (!toolbar && <DocumentAdvancedTools label="更多">
+            {dismiss => <>
+              {showOverviewAction && reading && <button onClick={() => { dismiss(); overview(); }}><BookOpen size={15}/>总览</button>}
+              {onAskAI && <button onClick={() => { dismiss(); onAskAI(); }}><Sparkles size={15}/>向手册 AI 提问</button>}
+              {!readOnly && <button onClick={() => { dismiss(); onUpdate(); }}><Upload size={15}/>更新文档</button>}
+              <button onClick={() => { dismiss(); (onPrint || (() => window.print()))(); }}><Printer size={15}/>打印 / PDF</button>
+            </>}
+          </DocumentAdvancedTools>))}
         </header>
         <nav className="hb-categories" aria-label="手册文档分类">
           {pack?.categories.map((item) => (

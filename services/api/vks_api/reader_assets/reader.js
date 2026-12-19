@@ -1585,7 +1585,7 @@
       return candidates?.length ? { choose: (opener) => showReferenceChoices(candidates, opener) } : null;
     }
     const row = match.row;
-    if (row.excluded || row.resolution_status !== "resolved") return { choose: (opener) => showReferencePreview(row, "outgoing", opener), referenceId: row.id };
+    if (row.excluded || row.resolution_status !== "resolved") return { choose: (opener) => showReferencePreview(row, "outgoing", opener), referenceId: row.id, status: referenceMessage(row) };
     const { document_revision_id, section_revision_id } = row.target;
     return { document: document_revision_id, section: section_revision_id, referenceId: row.id,
       activate: (opener) => showReferencePreview(row, "outgoing", opener) };
@@ -3232,7 +3232,10 @@
     );
     if (state.assistant) renderAssistant();
   }
+  let disposeReading;
   function renderDocument() {
+    disposeReading?.();
+    disposeReading = undefined;
     const doc = documentMap.get(state.doc);
     if (handbookView && !doc) {
       handbookView.renderCover();
@@ -3339,6 +3342,15 @@
     replace(ui.docScroll, article, renderDocumentPagination(doc.id));
     ui.docScroll.scrollTop = 0;
     handbookView?.renderArticle();
+    disposeReading = window.VksReaderMarkdown.mountReading(article, ui.docScroll, doc.id,
+      () => data.documents.map(item => ({
+        id: item.id, title: item.title,
+        excerpt: async () => item.markdown || (sectionsByDocument.get(item.id) || []).slice(0, 3).map(s => s.content).join("\n"),
+        open: () => {
+          referenceReturn = { doc: state.doc, section: state.section, scroll: ui.docScroll.scrollTop };
+          openDocument(item.id);
+        },
+      })));
   }
   function scrollReadingPaneTo(node, center = false) {
     if (!node) return;

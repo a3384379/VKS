@@ -723,6 +723,7 @@ function render(source, options = {}) {
       } else if (frozen || options.link) {
         const target = frozen || options.link(href);
         if (target?.choose) {
+          if (target.status) result.dataset.readStatus = target.status;
           result.href = "#";
           result.setAttribute("aria-haspopup", "dialog");
           result.addEventListener("click", (event) => {
@@ -730,6 +731,7 @@ function render(source, options = {}) {
             target.choose(event.currentTarget);
           });
         } else if (target?.section || target?.document) {
+          if (target.document && !target.section) result.dataset.readRevision = target.document;
           result.href = "#" + new URLSearchParams(
             target.section ? { section: target.section } : { doc: target.document },
           );

@@ -812,6 +812,7 @@ export const RichMarkdown = memo(function RichMarkdown({
               <a
                 id={anchor}
                 href={"#" + destination.match.revision_id}
+                data-read-revision={!destination.fragment ? destination.match.revision_id : undefined}
                 aria-haspopup={reading.previewDocumentLinks && destination.match.revision_id !== doc.revision_id ? "dialog" : undefined}
                 onClick={(event) => {
                   event.preventDefault();

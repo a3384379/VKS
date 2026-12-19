@@ -74,6 +74,7 @@ import type {
   RevealResult,
 } from "./runtime";
 import "./document-references.css";
+import { mountReading } from "../../../packages/markdown-runtime/src/readingTools";
 import type { OpenReference } from "./DocumentReferences";
 import type { ReferenceSaveResult, ReferenceUndo } from "./ReferenceEdit";
 import { ReferenceDialog, ReferencePreview } from "./ReferencePreview";
@@ -3364,6 +3365,16 @@ export default function Workspace({
       openMarkdownReference,
     ],
   );
+  useLayoutEffect(() => {
+    const article = reader.current;
+    if (!article || !viewDoc || !documentArticle) return;
+    return mountReading(article, article.closest<HTMLElement>(".hb-main") || article, viewDoc.revision_id,
+      () => (catalog?.documents || []).map(doc => ({
+        id: doc.revision_id, title: doc.name,
+        excerpt: signal => markdownReading.loadDocument?.(doc.revision_id, signal) ?? Promise.resolve(""),
+        open: () => markdownReading.onDocument?.(doc, ""),
+      })));
+  }, [documentArticle, viewDoc, catalog?.documents, markdownReading]);
   const knownRuntimePosition = previewPosition?.instanceId === prototype.current?.instanceId &&
     previewPosition?.packageId === p?.id && previewPosition?.scope === prefix + scope
     ? previewPosition?.position : undefined;
@@ -4114,6 +4125,82 @@ export default function Workspace({
     }, false, inBusinessGraph || inGraphLanding ? { vksReturnKey: undefined } : {});
   }
 
+  const documentTools = currentView === "documents" && (handbookReader || nativePackage || handbookPackages.length > 1 || batchEditCatalog ||
+            toolbarDocument || (route.release && canCopyDocument)) && (
+            <DocumentAdvancedTools key={workspaceReferenceKey} label={handbookReader ? "更多" : "高级"}>
+              {(dismiss) => <>
+                {handbookReader && route.project && <button type="button" disabled={editing} onClick={() => {
+                  dismiss();
+                  pendingNativeLocation.current = null;
+                  setCitationChat(null);
+                  navigate({ doc: "", section: "", reader: "handbook" });
+                }}><LayoutGrid size={16} aria-hidden="true" /><span>总览</span></button>}
+                {handbookReader && assistantPage && <button type="button" onClick={() => { dismiss(); toggleAssistant(); }}>
+                  <Sparkles size={16} aria-hidden="true" /><span>向手册 AI 提问</span>
+                </button>}
+                {handbookReader && referenceContext && viewDoc && (
+                  <button type="button" aria-expanded={referencePanelOpen} aria-label="文档引用"
+                    onClick={() => {
+                      dismiss();
+                      referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey);
+                    }}>
+                    <Link2 size={16} aria-hidden="true" /><span>文档引用</span>
+                  </button>
+                )}
+                {handbookReader && catalog?.editable && (
+                  <button type="button" onClick={() => { dismiss(); navigate({ view: "materials" }); }}>
+                    <FileText size={16} aria-hidden="true" /><span>更新文档</span>
+                  </button>
+                )}
+                {toolbarDocument && <button type="button" aria-label="编辑草稿文档" onClick={() => {
+                  dismiss();
+                  setDocumentEditor(toolbarDocument);
+                }}><FileText size={16} aria-hidden="true" /><span>编辑文档</span></button>}
+                {batchEditCatalog && (
+                  <Suspense fallback={<button type="button" disabled>
+                    <FileDiff size={16} aria-hidden="true" /><span>批量编辑</span>
+                  </button>}>
+                    <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
+                      selectionVersion={batchEditCatalog.selection_version} onApplied={refreshReferenceWorkspace} />
+                  </Suspense>
+                )}
+                {handbookReader && <button type="button" onClick={() => { dismiss(); window.print(); }}>
+                  <Printer size={15} aria-hidden="true" /><span>打印 / PDF</span>
+                </button>}
+                {route.release && canCopyDocument && <button type="button" onClick={() => { dismiss(); copyPosition(); }}>
+                  <Copy size={14} aria-hidden="true" /><span>复制准确位置</span>
+                </button>}
+                {nativePackage && !originalBook && <button type="button" onClick={() => {
+                  dismiss();
+                  navigate({ reader: "source" });
+                }}><FileText size={14} aria-hidden="true" />
+                  <span>{nativeDetail && !nativeDetail.matches_index ? "查看导入原件" : "查看原文"}</span>
+                </button>}
+                {originalBook && <button type="button" onClick={() => { dismiss(); toggleAssistant(); }}>
+                  <Link2 size={14} aria-hidden="true" /><span>关联知识</span>
+                </button>}
+                {nativePackage && accountId && (
+                  <NativeNetworkSettings account={accountId} project={route.project}
+                    packageId={nativePackage.package_key || nativePackage.id}
+                    onOrigins={(origins) => setNetwork({ key: networkKey, origins })} />
+                )}
+                {handbookPackages.length > 1 && <label className="document-advanced-choice">
+                  <FolderOpen size={16} aria-hidden="true" />
+                  <span>原始文档包</span>
+                  <span className="document-advanced-select">
+                    <select aria-label="原始文档包" value={nativePackage?.id || ""} onChange={(event) => {
+                      const book = event.target.value;
+                      dismiss();
+                      navigate({ book, doc: "", section: "", reader: "source" });
+                    }}>
+                      {!nativePackage && <option value="">选择原样资料包</option>}
+                      {handbookPackages.map((pack) => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+                    </select>
+                  </span>
+                </label>}
+              </>}
+            </DocumentAdvancedTools>
+          );
   const contextBar = (
       <div className="contextbar" style={inStorage || currentView === "dashboard" || currentView === "versions" || currentView === "integrations" ? { display: "none" } : undefined}>
         <div>
@@ -4185,7 +4272,7 @@ export default function Workspace({
               返回工作草稿
             </button>
           )}
-          {currentView === "documents" && route.project && (
+          {currentView === "documents" && !handbookReader && route.project && (
             <button
               type="button"
               className="document-overview-action"
@@ -4260,73 +4347,7 @@ export default function Workspace({
               </button>}
             </div>
           )}
-          {currentView === "documents" && (handbookReader || nativePackage || handbookPackages.length > 1 || batchEditCatalog ||
-            toolbarDocument || (route.release && canCopyDocument)) && (
-            <DocumentAdvancedTools key={workspaceReferenceKey} label={handbookReader ? "更多" : "高级"}>
-              {(dismiss) => <>
-                {handbookReader && referenceContext && viewDoc && (
-                  <button type="button" aria-expanded={referencePanelOpen} aria-label="文档引用"
-                    onClick={() => {
-                      dismiss();
-                      referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey);
-                    }}>
-                    <Link2 size={16} aria-hidden="true" /><span>文档引用</span>
-                  </button>
-                )}
-                {handbookReader && catalog?.editable && (
-                  <button type="button" onClick={() => { dismiss(); navigate({ view: "materials" }); }}>
-                    <FileText size={16} aria-hidden="true" /><span>更新文档</span>
-                  </button>
-                )}
-                {toolbarDocument && <button type="button" aria-label="编辑草稿文档" onClick={() => {
-                  dismiss();
-                  setDocumentEditor(toolbarDocument);
-                }}><FileText size={16} aria-hidden="true" /><span>编辑文档</span></button>}
-                {batchEditCatalog && (
-                  <Suspense fallback={<button type="button" disabled>
-                    <FileDiff size={16} aria-hidden="true" /><span>批量编辑</span>
-                  </button>}>
-                    <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
-                      selectionVersion={batchEditCatalog.selection_version} onApplied={refreshReferenceWorkspace} />
-                  </Suspense>
-                )}
-                {handbookReader && <button type="button" onClick={() => { dismiss(); window.print(); }}>
-                  <Printer size={15} aria-hidden="true" /><span>打印 / PDF</span>
-                </button>}
-                {route.release && canCopyDocument && <button type="button" onClick={() => { dismiss(); copyPosition(); }}>
-                  <Copy size={14} aria-hidden="true" /><span>复制准确位置</span>
-                </button>}
-                {nativePackage && !originalBook && <button type="button" onClick={() => {
-                  dismiss();
-                  navigate({ reader: "source" });
-                }}><FileText size={14} aria-hidden="true" />
-                  <span>{nativeDetail && !nativeDetail.matches_index ? "查看导入原件" : "查看原文"}</span>
-                </button>}
-                {originalBook && <button type="button" onClick={() => { dismiss(); toggleAssistant(); }}>
-                  <Link2 size={14} aria-hidden="true" /><span>关联知识</span>
-                </button>}
-                {nativePackage && accountId && (
-                  <NativeNetworkSettings account={accountId} project={route.project}
-                    packageId={nativePackage.package_key || nativePackage.id}
-                    onOrigins={(origins) => setNetwork({ key: networkKey, origins })} />
-                )}
-                {handbookPackages.length > 1 && <label className="document-advanced-choice">
-                  <FolderOpen size={16} aria-hidden="true" />
-                  <span>原始文档包</span>
-                  <span className="document-advanced-select">
-                    <select aria-label="原始文档包" value={nativePackage?.id || ""} onChange={(event) => {
-                      const book = event.target.value;
-                      dismiss();
-                      navigate({ book, doc: "", section: "", reader: "source" });
-                    }}>
-                      {!nativePackage && <option value="">选择原样资料包</option>}
-                      {handbookPackages.map((pack) => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
-                    </select>
-                  </span>
-                </label>}
-              </>}
-            </DocumentAdvancedTools>
-          )}
+          {!handbookReader && documentTools}
           {currentView === "documents" && nativePackage && originalBook && <button type="button"
             className="document-overview-action" onClick={() => navigate({ reader: "standard" })}>
             <FileText size={14} aria-hidden="true" /> 返回文档
@@ -4684,6 +4705,7 @@ export default function Workspace({
             currentDocument={viewDoc}
             scopeKey={accountId + ":" + route.project + ":" + scope}
             toolbar={contextBar}
+            moreTools={documentTools}
             selectionVersion={catalog?.selection_version}
             diagramCount={catalog?.diagram_count}
             loadDocument={(revision) => documentCache.load(revision)}
