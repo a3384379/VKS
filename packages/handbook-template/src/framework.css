@@ -386,15 +386,16 @@
 .vks-handbook .hb-reading-note button {
   margin-top: 15px;
 }
+.vks-handbook .hb-main { --hb-page-width: 956px; }
 .vks-handbook .hb-article-path {
-  max-width: 956px;
+  max-width: var(--hb-page-width);
   margin: 18px auto 10px;
   color: var(--hb-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 .vks-handbook .hb-article {
-  max-width: 956px;
+  max-width: var(--hb-page-width);
   margin: 0 auto;
   background: var(--hb-paper);
   border: 1px solid var(--hb-line);
@@ -801,8 +802,8 @@
   .vks-handbook[data-focus=true] .hb-actions button:not(.hb-focus-toggle) { display: none; }
   .vks-handbook[data-focus=true] .hb-actions { margin-left: auto; }
   @container (min-width: 1010px) {
-    .vks-handbook[data-read-paper] .hb-main :is(.hb-article,.hb-article-path) { max-width: 1136px; }
-    .vks-handbook[data-focus=false] .hb-main:has(.hb-rail:not(:empty)) :is(.hb-article,.hb-article-path) { max-width: 1520px; }
+    .vks-handbook[data-read-paper] .hb-main { --hb-page-width: 1136px; }
+    .vks-handbook[data-focus=false] .hb-main:has(.hb-rail:not(:empty)) { --hb-page-width: 1520px; }
     .vks-handbook[data-focus=false] .hb-article .document-reader:has(.hb-rail:not(:empty)) {
       display: grid; grid-template-columns: minmax(0,1fr) clamp(215px, 22cqw, 360px); gap: 0 32px; align-items: start;
     }
@@ -847,3 +848,63 @@
   .vks-handbook .hb-more-list button {min-height:44px}
 }
 @media print { .vks-handbook .hb-more {display:none} }
+
+
+@media screen {
+  .vks-handbook[data-read-paper] .hb-main > .document-reading-footer {
+    width: 100%;
+    max-width: var(--hb-page-width);
+    margin: 12px auto 0;
+    border: 0;
+    padding: 0;
+    align-items: stretch;
+  }
+  .vks-handbook[data-read-paper] .hb-main > .document-reading-footer button {
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: start;
+    padding: 12px clamp(12px, 2cqw, 28px);
+    background: var(--rd-page);
+    border: 1px solid var(--rd-line);
+    border-radius: 10px;
+    white-space: normal;
+  }
+  .vks-handbook[data-read-paper] .hb-main > .document-reading-footer .document-reading-next {
+    align-items: flex-end;
+    text-align: end;
+  }
+  .vks-handbook[data-read-paper] .hb-main > .document-reading-footer button:is(:hover,:focus-visible) {
+    color: var(--rd-link);
+    border-color: var(--rd-link);
+    background: var(--rd-mark);
+  }
+  .vks-handbook[data-read-paper] .hb-main > .hb-book-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    width: 100%;
+    max-width: var(--hb-page-width);
+    margin: 18px auto 0;
+    padding: 0;
+    text-align: center;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+    line-height: 1.65;
+    font-size: 12px;
+    color: var(--rd-muted);
+  }
+  .vks-handbook[data-read-paper] .hb-book-footer > br { display: none; }
+  .vks-handbook[data-read-paper] .hb-book-footer > span {
+    font-size: 12px;
+    color: inherit;
+  }
+  /* Keep the fixed back-to-top control below the next article at scroll end. */
+  .vks-handbook[data-read-paper] .hb-main:has(> .hb-book-footer) {
+    padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  @media (max-width: 760px) {
+    .vks-handbook[data-read-paper] .hb-main > .hb-book-footer {
+      padding-inline: 44px;
+    }
+  }
+}
