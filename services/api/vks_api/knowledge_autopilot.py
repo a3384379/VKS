@@ -129,14 +129,31 @@ def window(s, run):
         select(Run)
         .where(
             Run.rule_id == run.rule_id,
-            Run.rule_version == run.rule_version,
+            Run.analysis_set_id == run.analysis_set_id,
+            Run.owner_id == run.owner_id,
+            Run.project_id == run.project_id,
             Run.id != run.id,
             Run.created_at < run.created_at,
         )
         .order_by(Run.created_at.desc())
         .limit(1)
     )
-    return previous.checkpoint_json.get("next_offset", 0) if previous else 0
+    if not previous:
+        return 0
+    if previous.rule_version == run.rule_version and not previous.checkpoint_json.get("state"):
+        # Failed jobs may have computed the next page before finishing this one.
+        return previous.checkpoint_json.get("batch_start", max(0, previous.checkpoint_json.get("next_offset", 0) - 8))
+    # Toggling the watch changes its version, even when the draft is unchanged.
+    # Reuse only a finished batch on the same selection, never its write authority.
+    if previous.rule_version != run.rule_version:
+        if previous.checkpoint_json.get("state") not in {"waiting_input", "completed"}:
+            return 0
+        before = s.get(Job, previous.job_id)
+        current = s.get(Job, run.job_id)
+        version = before and before.input_json.get("expected_selection_version")
+        if version is None or not current or version != current.input_json.get("expected_selection_version"):
+            return 0
+    return previous.checkpoint_json.get("next_offset", 0)
 
 
 def insert_evidence(markdown, section, assessment, target, escape, endpoint, ref_id):
@@ -207,6 +224,7 @@ def continue_when_idle(s, run, checkpoint):
             inputs_json={
                 "selection_version": analysis.selection_version,
                 "previous_run": run.id,
+                "refresh_sources": checkpoint.get("refresh_sources", False),
                 "policy_version": policy.row_version,
                 **({"prototype_tried": checkpoint["prototype_tried"]} if checkpoint.get("prototype_tried") else {}),
                 **({"after_document": checkpoint["after_document"]} if "after_document" in checkpoint else {}),

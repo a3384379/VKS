@@ -16,6 +16,17 @@ from tests.ui.test_frontend_browser import chromium_path
 materials = test_materials.materials
 
 
+def mount_rule_component(page):
+    """Exercise the retired editor in isolation. Studio no longer links to it."""
+    page.route(
+        "**/KnowledgeAutopilot.tsx*",
+        lambda route: route.fulfill(
+            content_type="application/javascript",
+            body='export { KnowledgeMaintenance as KnowledgeAutopilot } from "./KnowledgeMaintenance.tsx";',
+        ),
+    )
+
+
 def test_studio_maintenance_rule_edit_run_and_mobile_layout(materials, tmp_path, monkeypatch):
     web, service, _owner, _manager, projects = materials
     pid, aid = projects[0]
@@ -24,6 +35,7 @@ def test_studio_maintenance_rule_edit_run_and_mobile_layout(materials, tmp_path,
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 900})
+            mount_rule_component(page)
             page.set_default_timeout(12_000)
             start_requests = []
             page.on("request", lambda request: start_requests.append(request) if
@@ -31,7 +43,6 @@ def test_studio_maintenance_rule_edit_run_and_mobile_layout(materials, tmp_path,
             page.goto(url + "/" + fragment)
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
-            page.get_by_role("button", name="旧版规则与记录").click()
             panel = page.get_by_role("region", name="自动维护", exact=True)
             expect(panel.get_by_text("当前范围没有可读的已记录问题。")).to_be_visible()
             panel.get_by_role("button", name="新增规则", exact=True).click()
@@ -77,10 +88,10 @@ def test_studio_maintenance_rule_edit_run_and_mobile_layout(materials, tmp_path,
 
 def open_maintenance(browser, url, pid, aid, width=390):
     page = browser.new_page(viewport={"width": width, "height": 844})
+    mount_rule_component(page)
     page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
     page.get_by_label("密码", exact=True).fill("owner")
     page.get_by_role("button", name="打开交互工作台", exact=True).click()
-    page.get_by_role("button", name="旧版规则与记录").click()
     panel = page.get_by_role("region", name="自动维护", exact=True)
     return page, panel
 
@@ -352,6 +363,7 @@ def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
         pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 1440, "height": 900})
+        mount_rule_component(page)
         page.route("**/maintenance-issues?*", lambda route: route.fulfill(json={"data": records}))
         page.route("**/assessments/*", lambda route: route.fulfill(json={"data": {
             **records[0]["assessment"], "origin": "service_model", "evaluator_version": "1",
@@ -360,7 +372,6 @@ def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
         page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
-        page.get_by_role("button", name="旧版规则与记录").click()
         panel = page.get_by_role("region", name="自动维护", exact=True)
         rows = panel.locator(".maintenance-issue")
         expect(rows).to_have_count(len(records))
@@ -415,6 +426,7 @@ def test_ai_maintenance_without_rules(materials, tmp_path, monkeypatch):
         switch = panel.get_by_role("switch", name="自动维护")
         expect(switch).to_be_enabled(timeout=20000)
         expect(panel.get_by_text("新增规则")).to_have_count(0)
+        expect(panel.get_by_text("旧版规则与记录")).to_have_count(0)
         switch.click()
         expect(switch).to_be_checked()
         expect(panel.get_by_text("等待检查", exact=True)).to_be_visible()
@@ -428,3 +440,39 @@ def test_ai_maintenance_without_rules(materials, tmp_path, monkeypatch):
         switch.click()
         expect(switch).not_to_be_checked()
         page.screenshot(path=tmp_path / "phone.png")
+
+
+def test_watch_surfaces_evidence_without_claiming_writes(materials, tmp_path, monkeypatch):
+    web, _, _, _, [(pid, aid), _] = materials
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        run = {
+            "run_id": "first", "event_kind": "manual", "created_at": "2026-12-19T15:37:51Z",
+            "state": "waiting_input", "assessment_ids": ["one", "two"], "new_revision_ids": [],
+            "steps": [{"action": "assessment", "state": "completed", "assessment_id": key} for key in ("one", "two")],
+        }
+        page.route("**/autopilot?*", lambda route: route.fulfill(json={"enabled": False, "recent": [run]}))
+
+        def assessment(route):
+            key = route.request.url.split("/")[-1]
+            route.fulfill(json={
+                "assessment_id": key, "validity": "current", "subject": {"graph_key": key},
+                "answerability": "answerable" if key == "one" else "insufficient",
+                "reason": "押金处理已有核对依据" if key == "one" else "字段映射缺失",
+                "quotes": [], "evidence_refs": [],
+            })
+
+        page.route("**/assessments/*", assessment)
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        row = page.locator(".watch-row")
+        for phrase in ("本轮未写入", "沿用 2 项已有判断", "有依据 1 项 · 依据不足 1 项", "押金处理已有核对依据"):
+            expect(row).to_contain_text(phrase)
+        assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+        row.click()
+        expect(page.get_by_role("dialog")).to_contain_text("字段映射缺失")

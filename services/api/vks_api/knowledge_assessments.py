@@ -61,9 +61,20 @@ def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key)
     if key not in cache:
         cache[key] = GraphSupplements(BusinessGraphService(service))._graph(s, actor, pid, graph_release_id, graph_key)
     data = cache[key]
-    if not data or gap_key not in data[2]:
+    if not data:
         raise _missing()
-    gap = data[2][gap_key]
+    gap = data[2].get(gap_key)
+    if gap is None:
+        # Cross-module impacts must resolve against the entire named version.
+        from .business_graph_overview import gap_overview
+
+        overview = gap_overview(
+            BusinessGraphService(service), actor, pid, graph_release_id, None,
+            graph_keys={graph_key}, session=s, include_supplement_status=False, include_checklist=False,
+        )
+        gap = next((g for m in overview.modules if m.graph_key == graph_key for g in m.gaps if g.key == gap_key), None)
+        if gap is None:
+            raise _missing()
     from .document_embeds import may_have_embeds
     from .knowledge_evidence import _embed_fingerprint
 
@@ -341,6 +352,21 @@ def _receipt_question(service, s, actor, pid, record):
         if error.code in {"VKS_NOT_FOUND", "VKS_TARGET_UNAVAILABLE", "VKS_SAVED_SCOPE_REQUIRED", "VKS_FORBIDDEN"}:
             raise _missing() from error
         raise
+
+
+def authorize_history_id(service, s, actor, pid, assessment_id):
+    """Project a receipt identifier without recomputing answer freshness for a full-access owner."""
+    if not (actor.human and actor.id == service.owner_id
+            and service._can(s, actor, pid, "source:read") and service._can(s, actor, pid, "trace:read")):
+        require_current_assessment(service, s, actor, pid, assessment_id, current=False)
+        return
+    from .versioning.service import VersionService
+
+    record = _stored_receipt(service, s, actor, pid, assessment_id)
+    versions = VersionService(service)
+    versions.authorize_read_scope(s, actor, pid, record["graph_release_id"])
+    versions._named(s, pid, record["graph_release_id"])
+    _authorize_receipt_inputs(service, s, actor, pid, record)
 
 
 def input_revisions(service, s, actor, pid, assessment_id):

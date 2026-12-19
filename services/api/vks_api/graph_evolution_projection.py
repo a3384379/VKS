@@ -567,6 +567,10 @@ def project(graph, groups, *, seed=None):
             elif not contains_statement(step["action"], rule):
                 step["action"] += "\n" + rule
         elif change.kind == "effect":
+            from .graph_effect_quality import invalid_effect
+
+            if error := invalid_effect(change.label, change.operation, [change.source.quote]):
+                raise DomainError("VKS_INVALID_EVIDENCE", error, 422)
             key = object_index.object_key(change)
             if key not in objects:
                 objects[key] = {"key": key, "label": change.label, "correlation_keys": [], "evidence_keys": []}

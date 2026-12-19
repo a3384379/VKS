@@ -153,6 +153,8 @@ def _run_state(job, checkpoint):
 
 
 def run_projection(service, s, actor, run):
+    from .knowledge_graph_notes import note_changes
+
     job = s.get(Job, run.job_id)
     event = s.get(KnowledgeOriginEvent, run.event_id)
     checkpoint = run.checkpoint_json
@@ -165,11 +167,11 @@ def run_projection(service, s, actor, run):
     ]
     assessment_ids = []
     if checkpoint.get("assessment_ids"):
-        from .knowledge_assessments import require_current_assessment
+        from .knowledge_assessments import authorize_history_id
 
         for aid in checkpoint["assessment_ids"]:
             try:
-                require_current_assessment(service, s, actor, run.project_id, aid, current=False)
+                authorize_history_id(service, s, actor, run.project_id, aid)
             except DomainError:
                 continue
             assessment_ids.append(aid)
@@ -190,6 +192,7 @@ def run_projection(service, s, actor, run):
         "steps": steps,
         "assessment_ids": assessment_ids,
         "new_revision_ids": ids,
+        "changes": note_changes(service, s, actor, run.project_id, checkpoint, ids, assessment_ids),
         "change_set_id": checkpoint.get("change_set_id"),
         "release_id": checkpoint.get("release_id"),
         "created_at": run.created_at,

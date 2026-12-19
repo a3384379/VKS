@@ -758,6 +758,13 @@ class ChangeSetService:
             analysis.sources = [*analysis.sources, *pending_sources]
         analysis.selection_version += 1
         refresh_index(self.service, s, analysis, infer_bindings=False)
+        if record.plan_json.get("origin_run_id"):
+            from .knowledge_prototype_review import carry_explanations
+
+            carry_explanations(
+                self.service, s, actor, analysis.project_id, analysis.id,
+                [(projected.edits[row.entity_id].previous.revision, row) for row, *_ in installed],
+            )
         revisions = [item[0].id for item in installed]
         record_document_change(
             self.service, s, actor, analysis, change_set_id=record.id, origin=record.plan_json["origin_event"],

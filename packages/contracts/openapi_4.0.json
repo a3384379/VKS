@@ -4752,6 +4752,56 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "MaintenanceChange": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "supplement",
+              "refresh"
+            ],
+            "title": "Kind"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          },
+          "after": {
+            "type": "string",
+            "title": "After"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "assessment_id",
+          "title",
+          "section",
+          "kind",
+          "before",
+          "after"
+        ],
+        "title": "MaintenanceChange"
+      },
       "MaintenanceConditions": {
         "properties": {
           "assessment_origin": {
@@ -5045,6 +5095,13 @@
       },
       "MaintenanceRun": {
         "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
           "run_id": {
             "type": "string",
             "format": "uuid",

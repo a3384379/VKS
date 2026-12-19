@@ -291,6 +291,11 @@ def change_block(change, step):
     if change.kind not in ("rule", "branch", "effect"):
         return None
     quote = change.source.quote
+    if change.kind == "effect":
+        from .graph_effect_quality import invalid_effect
+
+        if issue := invalid_effect(change.label, change.operation, [quote]):
+            return issue
     if not classify(quote).business:
         return "引文只说明资料进度或统计结果，请补充实际业务规则。"
     claims = [quote]

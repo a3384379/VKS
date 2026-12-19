@@ -9,15 +9,14 @@
 }
 .watch h1 { font-size: clamp(23px, 2vw, 30px); letter-spacing: -.025em; margin: 0; }
 .watch p { font-size: 14px; color: var(--vks-text); margin: 4px 0 0; font-weight: 400; }
-.watch button, .watch-return {
+.watch button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   border: 0; background: transparent; color: var(--vks-strong); font: inherit;
   padding: 7px 10px; border-radius: 8px; cursor: pointer;
 }
-.watch button:hover, .watch-return:hover { background: var(--vks-hover); }
+.watch button:hover { background: var(--vks-hover); }
 .watch button:disabled { opacity: .64; cursor: default; }
-.watch :focus-visible, .watch-return:focus-visible { outline: 2px solid var(--vks-primary); outline-offset: 3px; }
-.watch-return { margin: 18px 24px 0; }
+.watch :focus-visible { outline: 2px solid var(--vks-primary); outline-offset: 3px; }
 .watch header, .watch footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .watch button.watch-primary { background: var(--vks-primary); padding: 10px 17px; color: white; font-weight: 600; }
 .watch button.watch-primary:hover { background: var(--vks-strong); }
@@ -37,7 +36,6 @@
 .watch-tabs { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--vks-line); }
 .watch-tabs button { color: var(--vks-text); border-radius: 0; padding: 10px 4px; border-bottom: 2px solid transparent; }
 .watch-tabs [aria-pressed=true] { color: var(--vks-strong); border-color: currentColor; font-weight: 650; }
-.watch-tabs .watch-legacy { margin-left: auto; font-size: 13px; }
 .watch-feed, .watch details { border-radius: 13px; background: #fff; border: 1px solid var(--vks-line); }
 .watch-feed:empty { display: none; }
 .watch .watch-row { display: grid; width: 100%; text-align: left; grid-template-columns: auto minmax(0,1fr) auto auto; gap: 16px; padding: 18px 24px; color: inherit; }
@@ -60,7 +58,6 @@
   .watch-tabs { gap: 4px; }
   .watch .watch-row { grid-template-columns: auto minmax(0,1fr) auto; padding: 14px; gap: 8px; }
   .watch-row small { grid-row: 2; grid-column: 2; }
-  .watch-tabs .watch-legacy { font-size: 12px; }
 }
 .watch .watch-row { border-radius: 0; }
 .watch dialog article { padding: 18px 0; overflow-wrap: anywhere; border-top: 1px solid #e2e6f1; }
@@ -68,3 +65,13 @@
 .watch dialog article p { margin: 8px 0; }
 .watch dialog blockquote { margin: 12px 0 0; padding: 10px 14px; background: #f5f7fc; border-left: 3px solid #909ae4; font-size: 14px; line-height: 1.7; }
 .watch dialog blockquote button { display: block; margin-top: 8px; }
+.watch .watch-counts { margin-top: 12px; font-size: 13px; font-weight: 600; }
+.watch .watch-finding {
+  margin-top: 8px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--vks-primary);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.watch dialog .watch-change p { padding: 10px 14px; white-space: pre-line; background: var(--vks-hover); border-radius: 8px; }
+.watch dialog .watch-change p:last-child { background: #edf8f3; color: #14573f; }

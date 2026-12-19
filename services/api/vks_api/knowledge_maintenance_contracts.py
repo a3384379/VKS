@@ -121,7 +121,18 @@ class RunStep(Form):
     pack_id: UUID | None = None
 
 
+class MaintenanceChange(Form):
+    document_id: UUID
+    assessment_id: UUID
+    title: str
+    section: str
+    kind: Literal["supplement", "refresh"]
+    before: str
+    after: str
+
+
 class MaintenanceRun(Form):
+    changes: list[MaintenanceChange] = Field(default_factory=list)
     run_id: UUID
     job_id: UUID
     rule_id: UUID

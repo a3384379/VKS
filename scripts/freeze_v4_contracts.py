@@ -163,7 +163,7 @@ def mcp_document():
                            [ApplyChange, RevertChange], ChangeSetPlan | ChangeSetResult, write=True),
             tool("run_knowledge_maintenance", "按准确规则版本和草稿范围启动有界维护。",
                  MaintenanceRunRequest, MaintenanceRun, write=True),
-            operation_tool("configure_knowledge_maintenance", "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。旧规则兼容 get/save/disable。",
+            operation_tool("configure_knowledge_maintenance", "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。",
                            [ReadAutopilot, AutopilotCommand, ReadMaintenance, SaveMaintenance, DisableMaintenance],
                            AutopilotStatus | MaintenanceRule | list[MaintenanceRule], write=True, keyless=(ReadAutopilot, ReadMaintenance)),
         ],

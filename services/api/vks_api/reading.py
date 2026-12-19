@@ -231,7 +231,21 @@ def artifact_policy(s, artifact, _active=None):
         if artifact.id not in cache:
             cache[artifact.id] = _artifact_policy(s, artifact)
         return dict(cache[artifact.id])
-    return _artifact_policy(s, artifact, _active)
+    if artifact is None:
+        return _artifact_policy(s, artifact, _active)
+    # One call may traverse the same immutable document through hundreds of
+    # sibling sections. Cache by traversal path to retain cycle/depth guards.
+    bucket = "vks_policy_traversal"
+    root = bucket not in s.info
+    cache = s.info.setdefault(bucket, {})
+    key = (artifact.id, frozenset(_active or ()))
+    try:
+        if key not in cache:
+            cache[key] = _artifact_policy(s, artifact, _active)
+        return dict(cache[key])
+    finally:
+        if root:
+            s.info.pop(bucket, None)
 
 
 def _artifact_policy(s, artifact, _active=None):
