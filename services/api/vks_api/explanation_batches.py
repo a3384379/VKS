@@ -123,13 +123,16 @@ def read_explanation(engine, s, actor, pid, form):
     if not binding or binding["excluded"] or binding["validity_status"] != "valid":
         return None
     found = saved_explanations(
-        engine.service, s, pid, [binding_reference(binding)], readable_capabilities(engine.service, s, actor, pid)
+        engine.service, s, pid, [binding_reference(binding)], readable_capabilities(engine.service, s, actor, pid),
+        # Saving a version can reorder relations. Citation order comes from the saved answer.
+        unordered=bool(form.release_id),
     )
     if binding["id"] not in found:
         return None
     _, data = found[binding["id"]]
     refs = {section["revision_id"]: section for section in binding["sections"]}
-    analysis, _ = engine.links.reader.reading.baseline(s, actor, pid, form.analysis_set_id, form.release_id)
+    # Use the same snapshot projection as InteractiveKnowledgeService.binding.
+    analysis, _ = engine.links.reader.reading.baseline(s, actor, pid, form.analysis_set_id, form.release_id, graph=True)
     return {
         **{key: data[key] for key in ("title", "explanation", "unknowns", "confidence", "model_id")},
         "sections": [refs[rid] for rid in data["section_ids"]],
