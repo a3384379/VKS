@@ -172,6 +172,15 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
             expect(
                 book.get_by_role("navigation", name="文章翻页").get_by_role("button", name=re.compile("Other source"))
             ).to_have_count(0)
+            more = book.locator(".hb-more summary")
+            assert book.locator(".hb-actions > *").evaluate_all(
+                "items => items.map(item => item.getAttribute('aria-label') || item.querySelector('summary')?.textContent)"
+            ) == ["搜索全文", "阅读设置", "沉浸阅读", "更多"]
+            expect(book.get_by_role("button", name="打印 / PDF")).to_be_hidden()
+            more.click()
+            page.keyboard.press("Escape")
+            expect(more).to_be_focused()
+            more.click()
             book.locator(".hb-actions").get_by_role("button", name="手册总览", exact=True).click()
             expect(book.locator(".hb-cover")).to_be_visible()
             expect(book.get_by_role("button", name="继续阅读 Rules", exact=True)).to_be_visible()
@@ -180,6 +189,7 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
             page.locator(".search-result").first.click()
             expect(page).to_have_url(re.compile(r"#section=s1$"))
             expect(book.locator(".hb-article h1")).to_have_text("Overview")
+            more.click()
             book.get_by_role("button", name="向手册 AI 提问", exact=True).click()
             assistant = page.frame_locator('iframe[title="知识手册 AI 助手"]')
             expect(assistant.locator("#fh-ai-question")).to_be_visible()
@@ -210,6 +220,7 @@ def test_handbook_export_mobile_directory_and_deep_link(handbook_file):
             book = page.get_by_role("region", name="知识手册阅读模板")
             expect(book.locator(".hb-article h1")).to_have_text("Rules")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert book.locator(".hb-main").bounding_box()["y"] < 260
             book.get_by_role("button", name="打开手册目录", exact=True).click()
             expect(book.get_by_label("手册目录", exact=True)).to_be_visible()
             book.get_by_label("文档资料包", exact=True).select_option("two")
@@ -219,5 +230,63 @@ def test_handbook_export_mobile_directory_and_deep_link(handbook_file):
             expect(page.get_by_role("textbox", name="搜索知识库", exact=True)).to_be_focused()
             page.keyboard.press("Escape")
             expect(page.get_by_role("textbox", name="搜索知识库", exact=True)).to_have_count(0)
+        finally:
+            browser.close()
+
+
+def test_reading_preferences_and_structured_links_offline(tmp_path):
+    source = (
+        "## 进一步阅读\n\n资金问题给源单；文件问题给批次；入口问题给路径。\n\n"
+        "- [异常处理日志](other.md)、[线程池上下文](other.md)。\n"
+        "- [模拟面试](other.md)\n\n"
+        "保留 [普通链接](other.md) 前后文。\n\n"
+        "### detail\n\n原始内容"
+    )
+    path = tmp_path / "read.html"
+    path.write_bytes(html_library({
+        "schema_version": 1, "reader_mode": "standard",
+        "project": {"id": "read", "name": "阅读"}, "snapshot": {"id": "v1", "name": "阅读"},
+        "documents": [{"id": "a", "title": "告警定位手册", "path": "a.md", "markdown": source,
+                       "sections": [{"id": "s", "title": "进一步阅读", "content": source, "heading_level": 2}]},
+                      {"id": "b", "title": "告警定位实例", "path": "other.md",
+                       "sections": [{"id": "t", "title": "详情", "content": "# 详情\n\n使用请求编号追踪异常日志。\n\n```json\n{}\n```"}]}],
+        "prototypes": [], "bindings": [], "rag": {"chunks": []}, "ai": {"model": ""},
+    }))
+    with sync_playwright() as engine:
+        browser = engine.chromium.launch(executable_path=chromium_path(engine))
+        try:
+            page = browser.new_page(offline=True)
+            page.goto(path.as_uri() + "#doc=a")
+            reader = page.locator("article.document-reader")
+            expect(reader.locator(".reading-pairs dt")).to_have_count(3)
+            expect(reader.locator("[data-reading-links] a")).to_have_count(3)
+            expect(reader.locator("[data-read-group]")).to_have_count(2)
+            expect(reader.locator(".reading-suggestions button")).to_have_text("告警定位实例")
+            reader.locator("[data-reading-links] a").first.hover()
+            expect(reader.locator(".reading-excerpt")).to_contain_text("请求编号")
+            page.keyboard.press("Escape")
+            page.mouse.move(1, 1)
+            expect(reader.get_by_text("保留", exact=False).first).to_be_visible()
+            reader.locator(".reading-settings").click()
+            controls = reader.locator(".reading-options")
+            controls.get_by_label("字号").select_option("21")
+            controls.get_by_label("纸张").select_option("深色")
+            controls.get_by_label("内容").select_option("原文排版")
+            controls.get_by_text("完成").click()
+            page.reload()
+            expect(reader.locator(".reading-pairs")).to_be_hidden()
+            expect(reader.locator(".markdown")).to_have_css("font-size", "21px")
+            expect(reader.locator(".markdown")).to_have_css("color", "rgb(220, 225, 235)")
+            page.set_viewport_size({"width": 375, "height": 720})
+            reader.locator(".reading-settings").click()
+            controls.get_by_text("恢复默认").click()
+            page.keyboard.press("Escape")
+            expect(reader.locator(".reading-pairs")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            reader.locator("[data-reading-links] a").first.click()
+            reader.locator(".reading-code").get_by_text("折叠").click()
+            expect(reader.locator(".markdown pre")).to_be_hidden()
+            reader.locator(".reading-code").get_by_text("展开").click()
+            expect(reader.locator(".markdown pre")).to_be_visible()
         finally:
             browser.close()

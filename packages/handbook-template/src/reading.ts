@@ -156,7 +156,7 @@ export function renderOverview(container: HTMLElement, options: {
 export function trackReading(pane: HTMLElement, id: string, history: ReturnType<typeof readingHistory>) {
   const root = pane.closest<HTMLElement>(".vks-handbook")!;
   const outline = pane.querySelector<HTMLDetailsElement>(".hb-rail .article-toc");
-  if (outline && pane.clientWidth >= 1010) outline.open = true;
+  if (outline && pane.clientWidth >= 1010 && outline.closest<HTMLElement>(".document-reader")?.dataset.readRail !== "收起") outline.open = true;
   let headings: { link: HTMLAnchorElement; target: HTMLElement }[] | undefined;
   function findHeadings() {
     return Array.from(pane.querySelectorAll<HTMLAnchorElement>(".article-toc a[href^='#section-']")).flatMap(link => {
@@ -184,7 +184,7 @@ export function trackReading(pane: HTMLElement, id: string, history: ReturnType<
       let start = 0, end = headings.length;
       while (start < end) {
         const mid = (start + end) >>> 1;
-        if (progress === 100 || headings[mid].target.getBoundingClientRect().top <= top) start = mid + 1;
+        if (pane.scrollTop >= height - 1 || headings[mid].target.getBoundingClientRect().top <= top) start = mid + 1;
         else end = mid;
       }
       current = headings[start - 1]?.link;
@@ -195,10 +195,13 @@ export function trackReading(pane: HTMLElement, id: string, history: ReturnType<
       selected?.setAttribute("aria-current", "location");
       if (selected && outline?.open && pane.clientWidth >= 1010) {
         const nav = selected.parentElement!;
-        const viewport = nav.getBoundingClientRect();
+        // Portable handbooks scroll the rail, Studio scrolls the inner nav.
+        const rail = outline.closest<HTMLElement>(".hb-rail")!;
+        const scroller = nav.scrollHeight > nav.clientHeight ? nav : rail;
+        const viewport = scroller.getBoundingClientRect();
         const item = selected.getBoundingClientRect();
         if (item.bottom > viewport.bottom || item.top < viewport.top) {
-          nav.scrollTop += item.top - viewport.top - viewport.height / 3;
+          scroller.scrollTop += item.top - viewport.top - viewport.height / 3;
         }
       }
     }

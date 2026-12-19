@@ -76,11 +76,12 @@
       sidebar.append(brand);
     }
     const search = action(
-      "⌕　搜索全文",
+      "",
       onSearch,
       "hb-search-launch",
       "搜索全文",
     );
+    search.append(element("span", "hb-search-icon", "⌕"), element("span", "hb-search-text", "搜索全文"));
     search.title = "搜索文档全文（⌘ K / Ctrl K）";
     const sourcePicker = element("label", "hb-package-picker", "文档资料包");
     sourcePicker.append(packageSelect);
@@ -134,16 +135,37 @@
     }
     setFocus(false);
     window.addEventListener("keydown", event => {
-      if (event.key === "Escape" && root.dataset.focus === "true" && !document.querySelector("dialog[open]")) {
+      if (event.key === "Escape" && root.dataset.focus === "true" && !document.querySelector("dialog[open], .reading-options:popover-open")) {
         setFocus(false);
         focus.focus();
       }
     });
-    actions.append(
-      search, focus, action("✧", onAskAI, "", "向手册 AI 提问"),
-      action("总览", onOverview, "", "手册总览"),
-      action("打印 / PDF", onPrint || (() => window.print()), "", "打印 / PDF"),
-    );
+    const more = element("details", "hb-more");
+    const trigger = element("summary", "", "更多");
+    const list = element("div", "hb-more-list");
+    const overview = action("总览", onOverview, "", "手册总览");
+    list.append(overview, action("向手册 AI 提问", onAskAI),
+      action("打印 / PDF", onPrint || (() => window.print())));
+    more.append(trigger, list);
+    function closeMore() {
+      more.open = false;
+      trigger.focus({preventScroll: true});
+    }
+    list.addEventListener("click", closeMore, true);
+    more.addEventListener("keydown", event => {
+      if (event.key === "Escape" && more.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMore();
+      }
+    });
+    document.addEventListener("pointerdown", event => {
+      if (more.open && !more.contains(event.target)) more.open = false;
+    });
+    more.addEventListener("focusout", event => {
+      if (event.relatedTarget && !more.contains(event.relatedTarget)) more.open = false;
+    });
+    actions.append(search, focus, more);
     const toggle = action("☰", () => {
       if (getState().doc) articleCollapsed = !articleCollapsed;
       else overviewDirectory = !overviewDirectory;
@@ -195,6 +217,7 @@
       toggle.setAttribute("aria-expanded", String(!collapsed));
       toggle.setAttribute("aria-label", collapsed ? "展开文档目录" : "收起文档目录");
       focus.hidden = !doc;
+      overview.hidden = !doc;
       if (!doc && root.dataset.focus === "true") setFocus(false);
       sourcePicker.hidden = packList.length < 2;
       categoryTitle.textContent = category?.name || "项目文档";

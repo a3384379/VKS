@@ -283,3 +283,22 @@ test("readonly host retains reading, exact links and AI but removes document upd
   assert.match(html, /<strong>Exact source<\/strong>/);
   assert.doesNotMatch(html, /更新文档|导入文档|Hidden category|Hidden name/);
 });
+
+test("reading preferences validate each field and structured reading keeps prose intact", async () => {
+  const { preferences, comparison, readingPurpose, suggestReading } =
+    await server.ssrLoadModule("/../../packages/markdown-runtime/src/readingTools.ts");
+  assert.deepEqual(preferences("{broken"), preferences(null));
+  const prefs = preferences(JSON.stringify({size: "21", theme: "url(x)", width: -5}));
+  assert.equal(prefs.size, "21");
+  assert.equal(prefs.width, "42");
+  assert.equal(prefs.theme, "明亮");
+  assert.equal(comparison("请先检查；然后定位；最后处理。"), null);
+  assert.equal(comparison("资金问题给源单；文件问题给批次。"), null);
+  const source = "先核对。资金问题给源单；文件问题给批次；入口问题给路径。分别记录。";
+  assert.deepEqual(comparison(source).rows, [["资金问题","源单"],["文件问题","批次"],["入口问题","路径"]]);
+  assert.equal(readingPurpose("其他资料")[1], "");
+  const match = { id: "a", title: "订单同步排查" };
+  assert.deepEqual(suggestReading("订单同步流程", [
+    match, {id:"b", title:"订单同步排查"}, {id:"c",title:"仓库配置"},
+  ]), [match]);
+});
