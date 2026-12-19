@@ -21,6 +21,11 @@ assistant = test_assistant.assistant
 @pytest.mark.parametrize("detached", [False, True])
 def test_numbered_and_card_sources_preview_before_navigation(assistant, tmp_path, monkeypatch, tab, detached):
     (web, _service, _owner, pid, aid, grant, package, section, _), _body, calls = assistant
+    # Exercise the title-only source and a body chapter regardless of UUID order.
+    section = next(
+        row for row in _service.workspace(_owner, pid, aid)["entities"]
+        if row["type"] == "section" and row["content"].startswith("# ") == detached
+    )
     binding = test_assistant.form(aid, package, section)
     binding["target"]["frame_path"] = []
     revision = section["revision_id"]
@@ -117,7 +122,12 @@ def test_numbered_and_card_sources_preview_before_navigation(assistant, tmp_path
             panel.locator("button.citation:visible").first.click()
             add.evaluate("(button) => { button.dataset.readingReturnMarker = 'preserved'; }")
             preview_stays_on_prototype().get_by_role("button", name="打开文档原文", exact=True).click()
-            expect(page.locator(".document-reader .chapter-selected")).to_be_visible()
+            selected = page.locator(".document-reader .chapter-selected")
+            expect(selected).to_be_visible()
+            expect(selected).to_have_attribute("id", "section-" + revision)
+            if detached:
+                expect(selected.locator("h1")).to_be_visible()
+                expect(page.locator(".document-reader h1")).to_have_count(1)
             expect(page.locator(".document-reader .reverse-link")).to_have_count(0)
             document_url = page.url
             page.get_by_role("button", name="回到原型", exact=False).click()

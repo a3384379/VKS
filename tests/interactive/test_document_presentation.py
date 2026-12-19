@@ -519,3 +519,40 @@ def test_document_questions_work_without_prototype_and_do_not_create_bindings(ma
         headers={"X-CSRF-Token": auth["csrf_token"]},
     )
     assert ambiguous.status_code == 422 and len(calls) == 1
+
+
+def test_document_entry_waits_for_full_catalog(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    test_materials.install(service, owner, manager, pid, aid)
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page()
+        loading = page.get_by_text("正在读取文档目录…", exact=True)
+        observed = []
+
+        def fail_first_catalog(route):
+            if "prototype_entry=" in route.request.url or observed:
+                route.continue_()
+                return
+            observed.append((
+                loading.is_visible(),
+                page.get_by_text("当前版本没有可阅读的文档", exact=True).count(),
+                page.get_by_text("选择一篇文档开始阅读", exact=True).count(),
+            ))
+            route.fulfill(status=500, json={"error": {"code": "TEMPORARY", "message": "目录加载失败"}})
+
+        page.route("**/interactive/catalog?*", fail_first_catalog)
+        page.goto(url + f"/#project={pid}&analysis={aid}&view=prototype")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.get_by_role("button", name="知识文档", exact=True).click()
+        retry = page.get_by_role("button", name="重新读取文档目录", exact=True)
+        expect(retry).to_be_visible()
+        assert observed == [(True, 0, 0)]
+        retry.click()
+        expect(page.get_by_role("region", name="手册阅读总览")).to_be_visible()
+        expect(loading).to_have_count(0)
