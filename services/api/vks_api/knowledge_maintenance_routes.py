@@ -7,6 +7,7 @@ from fastapi import Depends, Header, Query, Request
 from pydantic import Field
 
 from .knowledge_assessments import AssessmentInput, read_assessment, submit_assessment
+from .knowledge_autopilot import control
 from .knowledge_maintenance import (
     _missing,
     disable_rule,
@@ -18,6 +19,8 @@ from .knowledge_maintenance import (
     save_rule,
 )
 from .knowledge_maintenance_contracts import (
+    AutopilotCommand,
+    AutopilotStatus,
     Form,
     MaintenanceIssue,
     MaintenanceRule,
@@ -113,3 +116,11 @@ def install_knowledge_maintenance_routes(app, service, actor, envelope):
     @app.get(prefix + "/assessments/{assessment_id}", response_model=PrototypeEnvelope[Assessment])
     def read(pid: UUID, assessment_id: UUID, request: Request, a: ActorDep):
         return envelope(request, read_assessment(service, a, str(pid), str(assessment_id)))
+
+    @app.get(prefix + "/autopilot", response_model=PrototypeEnvelope[AutopilotStatus])
+    def autopilot_status(pid: UUID, analysis_set_id: UUID, request: Request, a: ActorDep):
+        return envelope(request, control(service, a, str(pid), str(analysis_set_id)))
+
+    @app.post(prefix + "/autopilot", response_model=PrototypeEnvelope[AutopilotStatus])
+    def autopilot_command(pid: UUID, form: AutopilotCommand, request: Request, a: ActorDep, key: Key):
+        return envelope(request, control(service, a, str(pid), str(form.analysis_set_id), form, key))

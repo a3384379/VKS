@@ -28,7 +28,8 @@ type RuleFields = {
   limits: { max_documents: number; max_model_calls: number; max_rounds: number };
 };
 type Rule = RuleFields & { rule_id: string; row_version: number; updated_at: string };
-type Assessment = {
+export type Assessment = {
+  subject: { graph_key: string; gap_key: string };
   assessment_id: string; origin: "service_model" | "external_agent" | "manual" | "legacy";
   answerability: "answerable" | "insufficient" | "conflicting" | "unknown";
   validity: "current" | "stale" | "unavailable" | "unknown";
@@ -36,8 +37,8 @@ type Assessment = {
   evidence_refs: (Target & { source_scope: KnowledgeScope })[];
   reason: string; evaluator_version: string; created_at: string;
 };
-type Issue = { graph_release_id: string; graph_key: string; gap_key: string; question: string; missing_evidence: string; assessment?: Assessment };
-type Run = {
+export type Issue = { graph_release_id: string; graph_key: string; gap_key: string; question: string; missing_evidence: string; assessment?: Assessment };
+export type Run = {
   run_id: string; job_id: string; rule_id: string; rule_version: number; event_kind: string; state: string;
   created_at: string; origin: { parent_run_id: string | null; root_event_id: string };
   steps: { action: string; state: string; code?: string | null; assessment_id?: string | null }[];

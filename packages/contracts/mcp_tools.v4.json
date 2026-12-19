@@ -10118,7 +10118,7 @@
     },
     {
       "name": "configure_knowledge_maintenance",
-      "description": "读取、保存或停用项目的内置维护规则。",
+      "description": "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。旧规则兼容 get/save/disable。",
       "required_scopes": [
         "knowledge:edit"
       ],
@@ -10136,6 +10136,16 @@
             "maxLength": 128
           },
           "operation": {},
+          "analysis_set_id": {
+            "format": "uuid",
+            "title": "Analysis Set Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
           "offset": {
             "default": 0,
             "maximum": 2147483647,
@@ -10216,6 +10226,186 @@
           {
             "properties": {
               "operation": {
+                "const": "status",
+                "title": "Operation",
+                "type": "string"
+              },
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "analysis_set_id"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "actions"
+                  ]
+                },
+                {
+                  "required": [
+                    "conditions"
+                  ]
+                },
+                {
+                  "required": [
+                    "enabled"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_version"
+                  ]
+                },
+                {
+                  "required": [
+                    "limit"
+                  ]
+                },
+                {
+                  "required": [
+                    "limits"
+                  ]
+                },
+                {
+                  "required": [
+                    "mode"
+                  ]
+                },
+                {
+                  "required": [
+                    "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
+                  ]
+                },
+                {
+                  "required": [
+                    "row_version"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                {
+                  "required": [
+                    "trigger"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "enable",
+                  "pause",
+                  "check"
+                ],
+                "title": "Operation",
+                "type": "string"
+              },
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "expected_version": {
+                "minimum": 0,
+                "title": "Expected Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "operation",
+              "analysis_set_id",
+              "expected_version",
+              "idempotency_key"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "actions"
+                  ]
+                },
+                {
+                  "required": [
+                    "conditions"
+                  ]
+                },
+                {
+                  "required": [
+                    "enabled"
+                  ]
+                },
+                {
+                  "required": [
+                    "limit"
+                  ]
+                },
+                {
+                  "required": [
+                    "limits"
+                  ]
+                },
+                {
+                  "required": [
+                    "mode"
+                  ]
+                },
+                {
+                  "required": [
+                    "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
+                  ]
+                },
+                {
+                  "required": [
+                    "row_version"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                {
+                  "required": [
+                    "trigger"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "operation": {
                 "const": "get",
                 "title": "Operation",
                 "type": "string"
@@ -10247,12 +10437,22 @@
                 },
                 {
                   "required": [
+                    "analysis_set_id"
+                  ]
+                },
+                {
+                  "required": [
                     "conditions"
                   ]
                 },
                 {
                   "required": [
                     "enabled"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_version"
                   ]
                 },
                 {
@@ -10395,6 +10595,16 @@
               "anyOf": [
                 {
                   "required": [
+                    "analysis_set_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_version"
+                  ]
+                },
+                {
+                  "required": [
                     "limit"
                   ]
                 },
@@ -10439,12 +10649,22 @@
                 },
                 {
                   "required": [
+                    "analysis_set_id"
+                  ]
+                },
+                {
+                  "required": [
                     "conditions"
                   ]
                 },
                 {
                   "required": [
                     "enabled"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_version"
                   ]
                 },
                 {
@@ -10638,6 +10858,43 @@
       },
       "outputSchema": {
         "$defs": {
+          "AutopilotStatus": {
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "title": "Enabled",
+                "type": "boolean"
+              },
+              "version": {
+                "title": "Version",
+                "type": "integer"
+              },
+              "selection_version": {
+                "title": "Selection Version",
+                "type": "integer"
+              },
+              "model_ready": {
+                "title": "Model Ready",
+                "type": "boolean"
+              },
+              "recent": {
+                "items": {
+                  "$ref": "#/$defs/MaintenanceRun"
+                },
+                "title": "Recent",
+                "type": "array"
+              }
+            },
+            "required": [
+              "enabled",
+              "version",
+              "selection_version",
+              "model_ready",
+              "recent"
+            ],
+            "title": "AutopilotStatus",
+            "type": "object"
+          },
           "MaintenanceConditions": {
             "additionalProperties": false,
             "properties": {
@@ -10787,6 +11044,118 @@
             "title": "MaintenanceRule",
             "type": "object"
           },
+          "MaintenanceRun": {
+            "additionalProperties": false,
+            "properties": {
+              "run_id": {
+                "format": "uuid",
+                "title": "Run Id",
+                "type": "string"
+              },
+              "job_id": {
+                "format": "uuid",
+                "title": "Job Id",
+                "type": "string"
+              },
+              "rule_id": {
+                "format": "uuid",
+                "title": "Rule Id",
+                "type": "string"
+              },
+              "rule_version": {
+                "title": "Rule Version",
+                "type": "integer"
+              },
+              "event_kind": {
+                "title": "Event Kind",
+                "type": "string"
+              },
+              "origin": {
+                "$ref": "#/$defs/OriginEvent"
+              },
+              "state": {
+                "enum": [
+                  "queued",
+                  "running",
+                  "prepared",
+                  "completed",
+                  "waiting_input",
+                  "conflict",
+                  "failed",
+                  "cancelled",
+                  "skipped"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "steps": {
+                "items": {
+                  "$ref": "#/$defs/RunStep"
+                },
+                "title": "Steps",
+                "type": "array"
+              },
+              "change_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Change Set Id"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Id"
+              },
+              "assessment_ids": {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "title": "Assessment Ids",
+                "type": "array"
+              },
+              "new_revision_ids": {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "title": "New Revision Ids",
+                "type": "array"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "job_id",
+              "rule_id",
+              "rule_version",
+              "event_kind",
+              "origin",
+              "state",
+              "steps",
+              "created_at"
+            ],
+            "title": "MaintenanceRun",
+            "type": "object"
+          },
           "MaintenanceScope": {
             "additionalProperties": false,
             "properties": {
@@ -10869,11 +11238,130 @@
             },
             "title": "MaintenanceScope",
             "type": "object"
+          },
+          "OriginEvent": {
+            "additionalProperties": false,
+            "properties": {
+              "root_event_id": {
+                "format": "uuid",
+                "title": "Root Event Id",
+                "type": "string"
+              },
+              "rule_id": {
+                "format": "uuid",
+                "title": "Rule Id",
+                "type": "string"
+              },
+              "rule_version": {
+                "minimum": 1,
+                "title": "Rule Version",
+                "type": "integer"
+              },
+              "input_fingerprint": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "Input Fingerprint",
+                "type": "string"
+              },
+              "origin_run_id": {
+                "format": "uuid",
+                "title": "Origin Run Id",
+                "type": "string"
+              },
+              "parent_run_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Run Id"
+              }
+            },
+            "required": [
+              "root_event_id",
+              "rule_id",
+              "rule_version",
+              "input_fingerprint",
+              "origin_run_id"
+            ],
+            "title": "OriginEvent",
+            "type": "object"
+          },
+          "RunStep": {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "title": "Action",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "completed",
+                  "skipped",
+                  "waiting_input",
+                  "conflict",
+                  "failed"
+                ],
+                "title": "State",
+                "type": "string"
+              },
+              "code": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Code"
+              },
+              "assessment_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Assessment Id"
+              },
+              "pack_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pack Id"
+              }
+            },
+            "required": [
+              "action",
+              "state"
+            ],
+            "title": "RunStep",
+            "type": "object"
           }
         },
         "properties": {
           "data": {
             "anyOf": [
+              {
+                "$ref": "#/$defs/AutopilotStatus"
+              },
               {
                 "$ref": "#/$defs/MaintenanceRule"
               },
@@ -10896,7 +11384,7 @@
           "data",
           "meta"
         ],
-        "title": "PrototypeEnvelope[Union[MaintenanceRule, list[MaintenanceRule]]]",
+        "title": "PrototypeEnvelope[Union[AutopilotStatus, MaintenanceRule, list[MaintenanceRule]]]",
         "type": "object"
       },
       "annotations": {

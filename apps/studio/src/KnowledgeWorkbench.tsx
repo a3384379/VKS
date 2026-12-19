@@ -2,7 +2,7 @@ import { BookOpen, FolderSync, ListChecks, PencilLine, Search, Workflow } from "
 import { DocumentChangeSets } from "./DocumentChangeSets";
 import { KnowledgeEvidencePanel } from "./KnowledgeEvidencePanel";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
-import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
+import { KnowledgeAutopilot } from "./KnowledgeAutopilot";
 import type { ComponentProps } from "react";
 import { MaterialSync } from "./MaterialSync";
 import type { KnowledgeScope, Target } from "./knowledgePropertiesModel";
@@ -47,7 +47,11 @@ export function KnowledgeWorkbench({ syncTarget, openPackage, projectId, scope, 
     <div className="vks-workbench-content" key={selected}>
       {selected === "library" && <KnowledgeLibrary {...{ projectId, scope, editable, selectionVersion, onOpen, onSaved }} />}
       {selected === "evidence" && <KnowledgeEvidencePanel {...{ projectId, scope, documents, onOpen }} />}
-      {selected === "maintenance" && <KnowledgeMaintenance projectId={projectId} scope={scope}
+      {selected === "maintenance" && blockedReason && scope.analysis_set_id &&
+        <section className="vks-workbench-readonly" role="status">
+          <Workflow aria-hidden="true" /><h1>AI 知识维护</h1><p>{blockedReason}完成后自动恢复维护面板。</p>
+        </section>}
+      {selected === "maintenance" && !(blockedReason && scope.analysis_set_id) && <KnowledgeAutopilot key={projectId + ":" + scope.analysis_set_id} projectId={projectId} scope={scope}
         editable={editable} selectionVersion={selectionVersion} onOpenSource={onOpen} onOpenChangeSet={onOpenChangeSet} />}
       {selected === "directory" && editableAnalysis && <MaterialSync initial={syncTarget} openPackage={openPackage} onSaved={onSaved}
         key={projectId + ":" + editableAnalysis} project={projectId} analysis={editableAnalysis} />}

@@ -11,21 +11,31 @@ else:
 
 
 def mcp_document():
-    from vks_api.document_reference_contracts import ReferenceCheck, ReferenceCheckPage, ReferencePage, ReferenceQuery
-    from vks_api.prototype_contracts import PrototypeEnvelope
-
-    from pydantic import BaseModel, Field
     from typing import Literal
     from uuid import UUID
 
+    from pydantic import BaseModel, Field
     from vks_api.document_change_set_contracts import (
-        ChangeSetAccepted, ChangeSetAI, ChangeSetApply, ChangeSetBatch, ChangeSetPlan, ChangeSetPrepare,
-        ChangeSetResult, ChangeSetRevert,
+        ChangeSetAccepted,
+        ChangeSetAI,
+        ChangeSetApply,
+        ChangeSetBatch,
+        ChangeSetPlan,
+        ChangeSetPrepare,
+        ChangeSetResult,
+        ChangeSetRevert,
     )
+    from vks_api.document_reference_contracts import ReferenceCheck, ReferenceCheckPage, ReferencePage, ReferenceQuery
     from vks_api.knowledge_evidence import EvidenceCollect, EvidencePage
-    from vks_api.knowledge_maintenance_contracts import MaintenanceRule, MaintenanceRuleWrite, MaintenanceRun, MaintenanceRunRequest
+    from vks_api.knowledge_maintenance_contracts import (
+        MaintenanceRule,
+        MaintenanceRuleWrite,
+        MaintenanceRun,
+        MaintenanceRunRequest,
+    )
     from vks_api.knowledge_properties import PropertySchema, PropertySchemaWrite
     from vks_api.knowledge_views import SavedView, SavedViewPage, ViewArchive, ViewWrite, WorkspaceScope
+    from vks_api.prototype_contracts import PrototypeEnvelope
     from vks_api.schemas import SearchInput
 
     class ViewsRead(WorkspaceScope):
@@ -52,6 +62,12 @@ def mcp_document():
     class RevertChange(ChangeSetRevert):
         operation: Literal["revert"]
         change_set_id: UUID
+
+    from vks_api.knowledge_maintenance_contracts import AutopilotCommand, AutopilotStatus
+
+    class ReadAutopilot(BaseModel):
+        operation: Literal["status"]
+        analysis_set_id: UUID
 
     class ReadMaintenance(BaseModel):
         operation: Literal["get"]
@@ -147,9 +163,9 @@ def mcp_document():
                            [ApplyChange, RevertChange], ChangeSetPlan | ChangeSetResult, write=True),
             tool("run_knowledge_maintenance", "按准确规则版本和草稿范围启动有界维护。",
                  MaintenanceRunRequest, MaintenanceRun, write=True),
-            operation_tool("configure_knowledge_maintenance", "读取、保存或停用项目的内置维护规则。",
-                           [ReadMaintenance, SaveMaintenance, DisableMaintenance],
-                           MaintenanceRule | list[MaintenanceRule], write=True, keyless=(ReadMaintenance,)),
+            operation_tool("configure_knowledge_maintenance", "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。旧规则兼容 get/save/disable。",
+                           [ReadAutopilot, AutopilotCommand, ReadMaintenance, SaveMaintenance, DisableMaintenance],
+                           AutopilotStatus | MaintenanceRule | list[MaintenanceRule], write=True, keyless=(ReadAutopilot, ReadMaintenance)),
         ],
     }
 

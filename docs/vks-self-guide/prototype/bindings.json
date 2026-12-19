@@ -38,7 +38,7 @@
   {"page": "library.html", "control_id": "library-open-doc", "label": "文档阅读与引用", "document": "文档阅读与引用.md", "section": "查找文档和准确章节"},
   {"page": "evidence.html", "control_id": "evidence-search", "label": "检索", "document": "知识工作台.md", "section": "证据检索"},
   {"page": "evidence.html", "control_id": "evidence-view", "label": "打开原文", "document": "知识工作台.md", "section": "证据检索"},
-  {"page": "maintenance.html", "control_id": "maintenance-rule", "label": "维护规则", "document": "知识工作台.md", "section": "自动维护"},
+  {"page": "maintenance.html", "control_id": "maintenance-rule", "label": "立即检查", "document": "知识工作台.md", "section": "自动维护"},
   {"page": "directory.html", "control_id": "directory-scan", "label": "立即检查", "document": "知识工作台.md", "section": "资料同步"},
   {"page": "directory.html", "control_id": "directory-pause", "label": "暂停", "document": "知识工作台.md", "section": "资料同步"},
   {"page": "desk.html", "control_id": "amend", "label": "收据更正", "document": "演示业务.md", "section": "收据更正"},

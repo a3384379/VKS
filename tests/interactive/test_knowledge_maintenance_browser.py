@@ -31,6 +31,7 @@ def test_studio_maintenance_rule_edit_run_and_mobile_layout(materials, tmp_path,
             page.goto(url + "/" + fragment)
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            page.get_by_role("button", name="旧版规则与记录").click()
             panel = page.get_by_role("region", name="自动维护", exact=True)
             expect(panel.get_by_text("当前范围没有可读的已记录问题。")).to_be_visible()
             panel.get_by_role("button", name="新增规则", exact=True).click()
@@ -79,6 +80,7 @@ def open_maintenance(browser, url, pid, aid, width=390):
     page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
     page.get_by_label("密码", exact=True).fill("owner")
     page.get_by_role("button", name="打开交互工作台", exact=True).click()
+    page.get_by_role("button", name="旧版规则与记录").click()
     panel = page.get_by_role("region", name="自动维护", exact=True)
     return page, panel
 
@@ -358,6 +360,7 @@ def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
         page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.get_by_role("button", name="旧版规则与记录").click()
         panel = page.get_by_role("region", name="自动维护", exact=True)
         rows = panel.locator(".maintenance-issue")
         expect(rows).to_have_count(len(records))
@@ -395,3 +398,33 @@ def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
         assert not draft["enabled"] and draft["mode"] == "plan_only"
         assert draft["scope"] == {"target_document_ids": [], "graph_release_id": records[1]["graph_release_id"],
                                   "graph_key": "invoice", "gap_key": "invoice-review"}
+
+
+def test_ai_maintenance_without_rules(materials, tmp_path, monkeypatch):
+    web, _, _, _, [(pid, aid), _] = materials
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        panel = page.get_by_role("region", name="AI 知识维护")
+        switch = panel.get_by_role("switch", name="自动维护")
+        expect(switch).to_be_enabled(timeout=20000)
+        expect(panel.get_by_text("新增规则")).to_have_count(0)
+        switch.click()
+        expect(switch).to_be_checked()
+        expect(panel.get_by_text("等待检查", exact=True)).to_be_visible()
+        page.screenshot(path=tmp_path / "watch.png")
+        for width in (1440, 768, 390):
+            page.set_viewport_size({"width": width, "height": 844})
+            assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+        panel.get_by_text("等待检查", exact=True).click()
+        expect(panel.get_by_role("dialog")).to_be_visible()
+        page.keyboard.press("Escape")
+        switch.click()
+        expect(switch).not_to_be_checked()
+        page.screenshot(path=tmp_path / "phone.png")

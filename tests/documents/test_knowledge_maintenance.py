@@ -11,7 +11,18 @@ from vks_api.association_inference import response_for
 from vks_api.jobs import execute_job, reconcile
 from vks_api.knowledge_maintenance import dispatch_events
 from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
-from vks_api.models import Analysis, Artifact, Evidence, Job, KnowledgeOriginEvent, Relation, Release, Revision, Selection, uid
+from vks_api.models import (
+    Analysis,
+    Artifact,
+    Evidence,
+    Job,
+    KnowledgeOriginEvent,
+    Relation,
+    Release,
+    Revision,
+    Selection,
+    uid,
+)
 from vks_api.object_store import ObjectCatalog
 
 from tests.documents.test_reference_core import documents, install, reference_query
@@ -330,7 +341,8 @@ def test_assessment_event_only_starts_rules_for_its_subject(pilot, monkeypatch):
     assert finished["steps"][-1]["code"] == "EVENT_OUTSIDE_RULE_SCOPE"
 
 
-def test_rule_acknowledges_only_the_reference_with_exact_current_evidence(pilot, monkeypatch):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_rule_acknowledges_only_the_reference_with_exact_current_evidence(pilot, monkeypatch, automatic):
     owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
     workspace = service, owner, pid, aid, test_materials.MaterialService(service)
     graph, issue = test_business_graph_supplements.current_gap(pilot, "Visible question")
@@ -366,30 +378,36 @@ def test_rule_acknowledges_only_the_reference_with_exact_current_evidence(pilot,
         )
 
     monkeypatch.setattr(ai_gateway, "request_model", model)
-    _data(
-        mutate(
-            "/maintenance-rules",
-            {
-                "name": "Maintain changed links",
-                "enabled": True,
-                "trigger": "referenced_content_changed",
-                "scope": {
-                    "graph_release_id": graph["release_id"],
-                    "graph_key": graph["graph_key"],
-                    "gap_key": issue["key"],
+    if automatic:
+        result = _data(mutate("/autopilot", {"operation": "enable", "analysis_set_id": aid, "expected_version": 0}))
+        assert result["enabled"] and len(result["recent"]) == 1
+        execute_job(service, result["recent"][0]["job_id"])
+        assert _data(web.get(prefix + "/maintenance-rules", headers=auth)) == []
+    else:
+        _data(
+            mutate(
+                "/maintenance-rules",
+                {
+                    "name": "Maintain changed links",
+                    "enabled": True,
+                    "trigger": "referenced_content_changed",
+                    "scope": {
+                        "graph_release_id": graph["release_id"],
+                        "graph_key": graph["graph_key"],
+                        "gap_key": issue["key"],
+                    },
+                    "actions": [
+                        "collect_evidence",
+                        "reevaluate",
+                        "prepare_document_changes",
+                        "apply_changes",
+                        "acknowledge_handled_references",
+                    ],
+                    "mode": "automatic",
                 },
-                "actions": [
-                    "collect_evidence",
-                    "reevaluate",
-                    "prepare_document_changes",
-                    "apply_changes",
-                    "acknowledge_handled_references",
-                ],
-                "mode": "automatic",
-            },
-            verb="PUT",
+                verb="PUT",
+            )
         )
-    )
     install(
         workspace,
         {
@@ -399,8 +417,21 @@ def test_rule_acknowledges_only_the_reference_with_exact_current_evidence(pilot,
         package_id=package["package_id"],
     )
     assert reference_query(workspace, source, direction="outgoing")["items"][0]["content_status"] == "changed"
+    if automatic:
+        # The legacy pilot graph is attached to a saved version, outside the
+        # draft. A new graph assessment makes the exact subject discoverable.
+        dispatch_events(service)
+        execute_job(service, _data(web.get(prefix + "/maintenance-runs", headers=auth))["items"][0]["job_id"])
+        pack = _data(mutate("/evidence-packs", {"analysis_set_id": aid, "question": issue["question"]}))
+        item = next(i for i in pack["items"] if QUOTE in i["quote"])
+        _data(mutate("/assessments", {
+            "graph_release_id": graph["release_id"], "graph_key": graph["graph_key"], "gap_key": issue["key"],
+            "pack_id": pack["pack_id"], "answerability": "answerable", "reason": "External basis",
+            "quotes": [{"pack_id": pack["pack_id"], "item_id": item["item_id"], "quote": QUOTE}],
+            "evaluator_version": "test",
+        }))
     dispatch_events(service)
-    [run] = _data(web.get(prefix + "/maintenance-runs", headers=auth))["items"]
+    run, *_ = _data(web.get(prefix + "/maintenance-runs", headers=auth))["items"]
     execute_job(service, run["job_id"])
     completed = _data(web.get(f"{prefix}/maintenance-runs/{run['run_id']}", headers=auth))
     assert completed["state"] == "completed", json.dumps(completed["steps"], ensure_ascii=False)
@@ -409,7 +440,11 @@ def test_rule_acknowledges_only_the_reference_with_exact_current_evidence(pilot,
     [confirmed] = reference_query(workspace, current, direction="outgoing")["items"]
     assert confirmed["reference_id"] == link["reference_id"] and confirmed["content_status"] == "unchanged"
     dispatch_events(service)
-    assert len(_data(web.get(prefix + "/maintenance-runs", headers=auth))["items"]) == 1
+    assert len(_data(web.get(prefix + "/maintenance-runs", headers=auth))["items"]) == (3 if automatic else 1)
+    if automatic:
+        assert completed["release_id"] and completed["change_set_id"]
+        assert _data(mutate("/autopilot", {"operation": "pause", "analysis_set_id": aid,
+                                         "expected_version": result["version"]}))["enabled"] is False
 
 
 def test_saved_assessment_is_visible_after_newer_draft_and_other_gap_history(pilot):
@@ -486,3 +521,136 @@ def test_rule_and_visible_issue_pages_reach_past_the_original_limits(pilot):
     questions = [row["question"] for row in first + later]
     assert len(first) == 30 and len(set(questions)) == len(questions)
     assert all(f"Additional visible question {i}" in questions for i in range(37))
+
+
+def test_document_only_autopilot(pilot, monkeypatch):
+    owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
+    workspace = service, owner, pid, aid, test_materials.MaterialService(service)
+    install(workspace, {"guide.md": "# Guide\n\n## Visible question?\n\n待补充\n\n## Another question?\n\nHuman answer.",
+                        "proof.md": "# Visible question\n\n" + QUOTE})
+    test_business_graph_gap_ai.configure(service, pid)
+    calls = []
+
+    def model(config, body):
+        [entry] = json.loads(body["input"][1]["content"])["gaps"]
+        calls.append(entry["question"])
+        return response_for({"decisions": [{"key": entry["key"], "answerability": "answerable",
+                             "reason": "Exact quote found.", "quotes": [QUOTE]}]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    for version in (0, 1):
+        result = _data(mutate("/autopilot", {"operation": "check", "analysis_set_id": aid, "expected_version": version}))
+        execute_job(service, result["recent"][0]["job_id"])
+        run = _data(web.get(prefix + "/autopilot", params={"analysis_set_id": aid}, headers=auth))["recent"][0]
+        assert run["state"] == "completed", run["steps"]
+        assert bool(run["release_id"]) == (version == 0)
+    assert calls == ["Visible question?"]
+    with service.db() as s:
+        current = s.get(Revision, documents(workspace)["Guide"]["entity_revision_id"])
+        assert current.content.count(QUOTE) == 1 and "Human answer." in current.content
+        version = s.get(Analysis, aid).selection_version
+
+    change_id = result["recent"][-1]["change_set_id"]
+    plan = _data(web.get(prefix + "/change-sets/" + change_id, headers=auth))
+    reverse = _data(mutate(f"/change-sets/{change_id}/revert", {
+        "expected_selection_version": version, "plan_fingerprint": plan["plan_fingerprint"]
+    }))
+    restored = _data(mutate(f"/change-sets/{reverse['change_set_id']}/apply", {
+        "expected_selection_version": reverse["base_selection_version"],
+        "plan_fingerprint": reverse["plan_fingerprint"], "mode": reverse["mode"],
+    }))
+    assert restored["state"] == "applied"
+    repeated = _data(mutate("/autopilot", {"operation": "check", "analysis_set_id": aid, "expected_version": 1}))
+    execute_job(service, repeated["recent"][0]["job_id"])
+    assert calls == ["Visible question?"]
+    with service.db() as s:
+        current = s.get(Revision, documents(workspace)["Guide"]["entity_revision_id"])
+        assert "待补充" in current.content and QUOTE not in current.content
+
+
+@pytest.mark.parametrize("pause", [False, True])
+def test_watch_continuation_respects_pause_and_never_repeats(pilot, monkeypatch, pause):
+    from vks_api.service import now
+    owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
+    workspace = service, owner, pid, aid, test_materials.MaterialService(service)
+    install(workspace, {"guide.md": "# Guide\n\n## Visible question?\n\n待补充",
+                        "second.md": "# Second\n\n## Visible question?\n\nTODO",
+                        "proof.md": "# Visible question\n\n" + QUOTE})
+    test_business_graph_gap_ai.configure(service, pid)
+
+    def model(config, body):
+        return response_for({"decisions": [{"key": "q1", "answerability": "answerable",
+                             "reason": "Exact quote found.", "quotes": [QUOTE]}]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    result = _data(mutate("/autopilot", {"operation": "enable", "analysis_set_id": aid, "expected_version": 0}))
+    execute_job(service, result["recent"][0]["job_id"])
+    dispatch_events(service)
+    with service.db() as s:
+        event = s.scalar(select(KnowledgeOriginEvent).where(KnowledgeOriginEvent.kind == "ai_continue"))
+        assert event and not event.processed
+        event.created_at = now()
+    if pause:
+        _data(mutate("/autopilot", {"operation": "pause", "analysis_set_id": aid, "expected_version": 1}))
+    dispatch_events(service)
+    history = _data(web.get(prefix + "/autopilot", params={"analysis_set_id": aid}, headers=auth))["recent"]
+    assert len(history) == (1 if pause else 2)
+    if not pause:
+        execute_job(service, history[0]["job_id"])
+        dispatch_events(service)
+        history = _data(web.get(prefix + "/autopilot", params={"analysis_set_id": aid}, headers=auth))["recent"]
+        assert len(history) == 2 and all(run["release_id"] for run in history)
+
+
+def test_watch_scope_and_manual_edits_are_respected(pilot):
+    from vks_api.knowledge_autopilot import control, insert_evidence
+
+    owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
+    initial = {"operation": "enable", "analysis_set_id": aid, "expected_version": 0}
+    started = _data(mutate("/autopilot", initial))
+    assert started["enabled"]
+    assert not control(service, owner, pid, aid)["recent"]
+    assert mutate("/autopilot", initial).status_code == 412
+    repeated = _data(mutate("/autopilot", {**initial, "operation": "check", "expected_version": 1}))
+    assert len(repeated["recent"]) == 1
+    _data(mutate("/autopilot", {**initial, "operation": "pause", "expected_version": 1}))
+    execute_job(service, started["recent"][0]["job_id"])
+    current = _data(web.get(prefix + "/autopilot", params={"analysis_set_id": aid}, headers=auth))
+    assert not current["enabled"] and not current["recent"][0]["new_revision_ids"]
+
+    ref = {"document_id": "a", "document_revision_id": "r1"}
+    def append(text, quote):
+        decision = {"quotes": [{"quote": quote}], "evidence_refs": [ref]}
+        return insert_evidence(text, text, decision, quote, str, ref, "link")
+
+    note = append("## Rules", QUOTE)
+    assert QUOTE in note
+    changed = append(note, "A more recent source.")
+    assert QUOTE not in changed and "A more recent source." in changed
+    manual = note.replace(QUOTE, "My own clarification.")
+    assert append(manual, "A more recent source.") == manual
+
+
+def test_watch_refreshes_managed_answer_when_source_changes(pilot, monkeypatch):
+    owner, service, aid, pid, _web, _auth, _prefix, mutate = _fixture(pilot)
+    workspace = service, owner, pid, aid, test_materials.MaterialService(service)
+    install(workspace, {"guide.md": "# Guide\n\n## Visible question?\n\n待补充"})
+    test_business_graph_gap_ai.configure(service, pid)
+    package = None
+    answers = [QUOTE, "Visible question now uses the revised collection record."]
+
+    def model(config, body):
+        [entry] = json.loads(body["input"][1]["content"])["gaps"]
+        quote = next(a for a in answers if any(a in text for text in entry["excerpts"]))
+        return response_for({"decisions": [{"key": "q1", "answerability": "answerable",
+                             "reason": "Current source.", "quotes": [quote]}]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    for version, answer in enumerate(answers):
+        package = install(workspace, {"proof.md": "# Visible question\n\n" + answer},
+                          package_id=package["package_id"] if package else None)
+        result = _data(mutate("/autopilot", {"operation":"check", "analysis_set_id":aid, "expected_version":version}))
+        execute_job(service, result["recent"][0]["job_id"])
+        with service.db() as s:
+            text = s.get(Revision, documents(workspace)["Guide"]["entity_revision_id"]).content
+            assert answer in text and text.count("资料原文") == 1

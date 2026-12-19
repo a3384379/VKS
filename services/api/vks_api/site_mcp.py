@@ -19,6 +19,7 @@ from .integration_requests import code_or_none, observe_site
 from .service import DomainError
 
 AUTHORING_TOOLS = (
+    "configure_knowledge_maintenance",
     "list_projects",
     "open_workspace",
     "list_workspace_documents",

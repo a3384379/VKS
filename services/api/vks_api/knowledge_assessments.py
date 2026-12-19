@@ -67,7 +67,7 @@ def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key)
     from .document_embeds import may_have_embeds
     from .knowledge_evidence import _embed_fingerprint
 
-    analysis, release = ReadingService(service).baseline(s, actor, pid, release_id=graph_release_id)
+    analysis, release = ReadingService(service).baseline(s, actor, pid, release_id=graph_release_id, graph=True)
     supporting = []
     for evidence in gap.evidence:
         document = _readable_revision(service, s, actor, pid, str(evidence.document_revision_id))

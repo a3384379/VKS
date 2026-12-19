@@ -374,6 +374,11 @@ class APIBridge:
         if name == "run_knowledge_maintenance":
             return await self.request("POST", knowledge + "/maintenance-runs", body=a, key=key)
         if name == "configure_knowledge_maintenance":
+            if a.get("operation") == "status":
+                a.pop("operation")
+                return await self.request("GET", knowledge + "/autopilot", params=a)
+            if a.get("operation") in ("enable", "pause", "check"):
+                return await self.request("POST", knowledge + "/autopilot", body=a, key=key)
             operation = a.pop("operation")
             if operation == "get":
                 return await self.request("GET", knowledge + "/maintenance-rules", params=a)

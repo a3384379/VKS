@@ -17,6 +17,7 @@ pilot = test_business_graphs.pilot
 use_test_data_directory = test_business_graphs.use_test_data_directory
 
 SITE_TOOLS = {
+    "configure_knowledge_maintenance",
     "list_projects", "open_workspace", "list_workspace_documents", "get_workspace_document",
     "save_workspace_document", "save_workspace_snapshot", "list_business_graphs", "inspect_business_graph", "get_business_graph_improvement_plan",
     "get_business_graph_authoring", "save_business_graph", "get_business_graph_gap", "submit_business_graph_gap_evidence", "reassess_business_graph_gaps", "import_business_graph_supplements",
@@ -77,6 +78,8 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot, catalogue):
 
             current = await call("open_workspace")
             assert current["analysis_set_id"] == analysis_id and current["editable"]
+            status = await call("configure_knowledge_maintenance", operation="status", analysis_set_id=analysis_id)
+            assert status["version"] == 0 and not status["enabled"]
             catalog = await call("list_business_graphs", analysis_set_id=analysis_id)
             assert next(row for row in catalog["modules"] if row["graph_key"] == graph_key)["release_id"] == previous_release
             report = await call("inspect_business_graph", analysis_set_id=analysis_id, graph_key=graph_key)
