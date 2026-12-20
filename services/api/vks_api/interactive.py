@@ -1108,9 +1108,9 @@ class InteractiveKnowledgeService:
                 cache[key] = documents
         return self._citation_documents(s, documents.values(), section_keys)
 
-    def save(self, actor, pid, form, expected, key, *, generation=None, validate=None):
+    def save(self, actor, pid, form, expected, key, *, generation=None, validate=None, session=None):
         service = self.service
-        with service.db() as s:
+        with (nullcontext(session) if session is not None else service.db()) as s:
             analysis, choices = draft(s, service, actor, pid, form.analysis_set_id, allow_frozen=True)
             package = next(
                 (p for p in self._packages(s, actor, pid, choices, kind="prototype", package_id=form.package_id)), None

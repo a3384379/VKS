@@ -82,9 +82,12 @@ def retire(service, s, actor, analysis, run, checkpoint, job, semantic=None):
     decisions = {}
     if semantic:
         from .prototype_semantics import gap_model_config, inputs
-        config, material, decisions = semantic
-        if (gap_model_config(service, actor, pid, session=s) != config
-                or inputs(service, s, actor, pid, aid, config) != material):
+
+        config, material, decisions, confidence = semantic
+        if (
+            gap_model_config(service, actor, pid, session=s) != config
+            or inputs(service, s, actor, pid, aid, config) != material
+        ):
             raise DomainError("VKS_VERSION_CONFLICT", "依据或模型设置已变化", 412)
     current = {r.entity_id: r for r in roots(s, pid, aid) if r.metadata_json[ROOT]["kind"] == "prototype"}
     packages = {r.artifact_id for r in current.values()}
@@ -161,6 +164,7 @@ def retire(service, s, actor, analysis, run, checkpoint, job, semantic=None):
         if ROOT in row.metadata_json:
             old[row.artifact_id].append(row)
     receipts = []
+    plans = []
     for edge in broken:
         action = s.get(Revision, edge.from_revision_id)
         point = s.get(Revision, edge.to_revision_id)
@@ -188,7 +192,8 @@ def retire(service, s, actor, analysis, run, checkpoint, job, semantic=None):
         before, after = prior.metadata_json[ROOT], latest.metadata_json[ROOT]
         if (
             before.get("warnings")
-            or before.get("format") not in {"html", "static-site"}
+            or before.get("format") not in {"html", "static-site", "charge-prototype"}
+            or any((m.get("inventory") or {}).get("truncated") for m in (before, after))
             or before["format"] != after.get("format")
             or after.get("warnings")
             or after.get("base_revision_id") != prior.id
@@ -213,16 +218,37 @@ def retire(service, s, actor, analysis, run, checkpoint, job, semantic=None):
             anchor["target"], before.get("targets", []), after.get("targets", []), targets
         )
         kind, destination = decisions.get(action.id, ("uncertain", None))
-        if destination and reason != "uncertain":
-            successor = actions[destination].metadata_json["interactive_anchor"]["target"]
+        proposed = material.get(destination) if destination else None
+        if before["format"] == "charge-prototype" and not destination:
+            # Offline bundles can expose only a subset of runtime controls.
+            # Absence from the static inventory alone is never proof of removal.
+            continue
+        create = proposed and "target" in proposed
+        if destination:
+            if not proposed:
+                continue
+            successor = (
+                proposed["target"] if create else actions[destination].metadata_json["interactive_anchor"]["target"]
+            )
+            if create:
+                key = successor["route"], successor["selector"], tuple(successor["frame_path"])
+                if key in targets:
+                    continue
+                reason, candidate = target_decision(
+                    anchor["target"], before["targets"], after["targets"], {*targets, key}
+                )
             found = match_target(successor, after["targets"])
-            if (not found or found["label"] != successor["label"]
-                    or (candidate and candidate != found)):
+            if (
+                reason == "uncertain"
+                or not found
+                or found["label"] != successor["label"]
+                or (candidate and candidate != found)
+            ):
                 continue
             candidate, reason = found, kind
         elif semantic and action.id in material and kind == "uncertain":
             continue
-        if candidate:
+        if candidate and not create:
             dest = targets[candidate["route"], candidate["selector"], tuple(candidate["frame_path"])]
             if destination and dest.from_revision_id != destination:
                 continue
@@ -243,10 +269,38 @@ def retire(service, s, actor, analysis, run, checkpoint, job, semantic=None):
             record["destination"] = dest.from_revision_id
         if reason == "uncertain":
             continue
+        plans.append((record, action, point, edge, refs, latest, reason, len(missing), len(generated), destination))
+
+    # Validate the entire group before writing any part of a merge.
+    created = {}
+    planned = {plan[1].id for plan in plans}
+    for record, action, point, edge, refs, latest, reason, missing_count, generated_count, destination in plans:
+        if destination:
+            sources = {k for k, (_, dest) in decisions.items() if dest == destination}
+            if not sources <= planned:
+                continue
+            item = material[destination]
+            if "target" in item:
+                from .prototype_successors import create_binding
+
+                if destination not in created:
+                    created[destination] = create_binding(
+                        service,
+                        s,
+                        actor,
+                        analysis,
+                        item,
+                        config["model_id"],
+                        min(confidence[k] for k in sources),
+                        run.id,
+                    )
+                saved = created[destination]
+                record["destination"] = saved.from_revision_id
+                record["revisions"].extend([saved.from_revision_id, saved.to_revision_id, item["revision"]])
         # Exclusion is distinct from validity and lock state. Never modify a
         # section, the generated observation document or a saved explanation.
         record.update(
-            current_package=latest.id, reason=reason, citations=len(missing), supplements=len(generated), edges={}
+            current_package=latest.id, reason=reason, citations=missing_count, supplements=generated_count, edges={}
         )
         for row in [edge, *refs]:
             row.excluded = True

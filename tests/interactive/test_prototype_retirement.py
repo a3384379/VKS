@@ -3,6 +3,7 @@
 from io import BytesIO
 from zipfile import ZipFile
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
 from vks_api.interactive import InteractiveBinding, InteractiveKnowledgeService
@@ -155,6 +156,8 @@ def test_semantic_successors_require_two_exact_quotes_and_consistent_groups():
         "text": "Ship the parcel today.",
     }
     data = {"old": {**common, "old": True}, "new": {**common, "old": False, "label": "Send parcel"}}
+    data["unrelated"] = {**data["new"], "package": "elsewhere"}
+    data["page"] = {**data["new"], "page": True}
     decisions = [
         {
             "old": "O0",
@@ -167,6 +170,11 @@ def test_semantic_successors_require_two_exact_quotes_and_consistent_groups():
     ]
 
     def send(body):
+        rows = json.loads(body["input"][1]["content"])
+        fields = body["text"]["format"]["schema"]["$defs"]["Match"]["properties"]
+        assert fields["old"]["enum"] == [f"O{i}" for i in range(len(decisions))]
+        assert fields["new"]["enum"] == ["", "N0"]
+        assert set(rows) == {*fields["old"]["enum"], "N0"}
         return {
             "output": [
                 {"type": "message", "content": [{"type": "output_text", "text": json.dumps({"matches": decisions})}]}
@@ -241,3 +249,132 @@ def test_project_model_rename_preserves_destination(materials, monkeypatch):
     assert run["cleanup_release_id"]
     rows = [x for x in links.bindings(owner, pid, aid) if not x["excluded"]]
     assert len(rows) == 1 and rows[0]["sections"][0]["revision_id"] == section["revision_id"]
+
+
+def offline_pages(pages):
+    import json
+    from base64 import b64encode
+    from gzip import compress
+
+    payload = {
+        "routeMap": {"/" + path: path for path in pages},
+        "pages": {path: {"title": path, "html": html} for path, html in pages.items()},
+        "resources": [],
+        "repoAssets": {},
+    }
+    return (
+        b'<script id="prototypePackPayload" type="application/octet-stream">'
+        + b64encode(compress(json.dumps(payload).encode()))
+        + b"</script>"
+    )
+
+
+@pytest.mark.parametrize("scenario", ["verified", "denied", "ambiguous", "no-proof"])
+def test_offline_successor_finds_chapter_and_creates_one_model_binding(materials, monkeypatch, scenario):
+    import json
+
+    from vks_api import ai_gateway
+    from vks_api.prototype_semantics import gap_model_config, inputs
+
+    from tests.interactive.test_business_graph_gap_ai import configure
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    args = service, owner, manager, pid, aid
+    proto = stage(*args, "prototype", offline_pages({"desk.html": '<button id="ship">Ship</button>'}))
+    doc = stage(*args, "documents", "# Dispatch\n\nShip the parcel.")
+    activate(*args, [proto, doc])
+    links = InteractiveKnowledgeService(service)
+    cat = selected(service, owner, pid, aid)
+    section = links.document(owner, pid, cat["documents"][0]["revision_id"], aid)["sections"][0]
+    links.save(
+        owner,
+        pid,
+        InteractiveBinding(
+            analysis_set_id=aid,
+            package_id=proto["artifact_id"],
+            target={**target, "route": "/desk.html", "frame_path": ["actualPage"]},
+            point={"title": "Dispatch", "summary": "Ship the parcel."},
+            section_revision_ids=[section["revision_id"]],
+        ),
+        str(cat["selection_version"]),
+        uid(),
+    )
+    updated = stage(
+        *args,
+        "prototype",
+        offline_pages({"order.html": '<button id="send">Send parcel</button><button id="ignore">Help</button>'}),
+        proto["package_id"],
+    )
+    manual = stage(
+        *args,
+        "documents",
+        "# Send parcel\n\nSend the parcel now.\n\n# Stock\n\nCheck inventory.",
+        doc["package_id"],
+        filename="current.md",
+    )
+    updates = [updated, manual]
+    if scenario == "ambiguous":
+        updates.append(
+            stage(*args, "documents", "# Send parcel\n\nSend a competing parcel.", filename="other.md", name="Other")
+        )
+    change = activate(*args, updates)
+    if change.get("job_id"):
+        service.process_job(change["job_id"])
+    configure(service, pid)
+    config = gap_model_config(service, owner, pid)
+    if scenario == "denied":
+        from vks_api import prototype_successors
+
+        monkeypatch.setattr(prototype_successors, "permits_project_model", lambda *a, **kw: False)
+    with service.db() as s:
+        data = inputs(service, s, owner, pid, aid, config)
+
+    def snapshot():
+        from vks_api.models import Selection
+
+        with service.db() as s:
+            return (
+                set(s.scalars(select(Selection.entity_revision_id).where(Selection.analysis_set_id == aid))),
+                {
+                    (edge.id, edge.row_version, edge.excluded, edge.validity_status)
+                    for edge in s.scalars(select(Relation).where(Relation.analysis_set_id == aid))
+                },
+            )
+
+    baseline = snapshot()
+    if scenario in {"denied", "ambiguous"}:
+        assert all(v["old"] for v in data.values())
+    else:
+        assert sorted(v["label"] for v in data.values()) == ["Send parcel", "Ship"]
+
+    def respond(config, body):
+        if body["text"]["format"]["name"] != "prototype_successors":
+            raise ValueError("No explanation in this test")
+        match = {
+            "old": "O0",
+            "new": "N0",
+            "kind": "moved",
+            "confidence": 0.97,
+            "old_quote": "Ship the parcel",
+            "new_quote": "Missing source!" if scenario == "no-proof" else "Send the parcel now",
+        }
+        return {
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": json.dumps({"matches": [match]})}]}
+            ],
+            "usage": {"input_tokens": 100, "output_tokens": 50},
+        }
+
+    monkeypatch.setattr(ai_gateway, "request_model", respond)
+    run = check(service, owner, pid, aid)
+    if scenario != "verified":
+        assert not run["cleanup_release_id"]
+        assert run["cleanup"][0]["reason"] == "uncertain"
+        assert baseline == snapshot()
+        return
+    assert run["cleanup"][0]["reason"] == "moved"
+    assert run["cleanup_release_id"]
+    rows = [x for x in links.bindings(owner, pid, aid) if not x["excluded"]]
+    assert len(rows) == 1 and rows[0]["origin"] == "model" and rows[0]["validity_status"] == "valid"
+    assert rows[0]["sections"][0]["revision_id"] == next(v["revision"] for v in data.values() if not v["old"])
