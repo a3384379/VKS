@@ -181,8 +181,8 @@ def host_facts(script, route, pages, modules):
             and ".modules[" in script and "OfflinePrototype.mount(" in script):
         return []
     facts = [
-        f"加载脚本读取 route，未提供时声明的默认值为 {defaults[0]}。另读取 component 参数。"
-        "这是动态预览入口，具体展示内容应按当前参数核对，不能把所有组件视为同时出现。",
+        (f"加载脚本读取 route，未提供时声明的默认值为 {defaults[0]}。另读取 component 参数。"
+        "这是动态预览入口，具体展示内容应按当前参数核对，不能把所有组件视为同时出现。"),
         "脚本引用组件清单与模块集合。资源缺失提示属于异常分支，不能据此判断当前已经发生故障。",
     ]
     folder = route.lstrip("/")[:-5] + "/"
@@ -391,7 +391,7 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
     from .business_graph_gap_ai import gap_model_config
     from .knowledge_maintenance import run_origin
     from .material_parser import parse
-    from .materials import ActivateMaterials, MaterialService, MaterialSource, SaveMaterialVersion
+    from .materials import ActivateMaterials, MaterialService, MaterialSource
     from .models import Analysis, Artifact
     from .service import DomainError
 
@@ -429,14 +429,8 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
             analysis.selection_version += 1
             service.audit(s, principal, pid, "prototype.supplement", run.id)
             s.flush()
-            release = MaterialService(service).save_workspace_version(
-                principal, pid, SaveMaterialVersion.model_construct(
-                    analysis_set_id=aid, name="自动维护 · 复用原型依据",
-                    expected_selection_version=analysis.selection_version
-                ), "maintenance." + run.id, session=s,
-            )
-            state["release_id"] = release["id"]
-            state["steps"] = [*state.get("steps", []), step("supplement_binding"), step("save_snapshot")]
+            state["pending_snapshot"] = True
+            state["steps"] = [*state.get("steps", []), step("supplement_binding")]
             return True
 
         return executor._change(reconnect)
@@ -480,24 +474,11 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         )
         s.flush()
         added = attach_supplements(service, s, principal, pid, analysis, group)
-        release = manager.save_workspace_version(
-            principal,
-            pid,
-            SaveMaterialVersion.model_construct(
-                analysis_set_id=aid,
-                name="自动维护 · " + title,
-                expected_selection_version=analysis.selection_version,
-            ),
-            "maintenance." + run.id,
-            session=s,
-        )
-        state["release_id"] = release["id"]
-        state["prototype_tried"] = []
+        state["pending_snapshot"] = True
         state["steps"] = [
             *state.get("steps", []),
             *[step("inspect_prototype") for _ in chapters],
             *[step("supplement_binding") for _ in range(added)],
-            step("save_snapshot"),
         ]
         return True
 
@@ -579,7 +560,6 @@ def refresh_citations(executor, pid, aid, version, rows, step):
     """Revalidate migrated, locked pointers only when the cited basis survived."""
     from sqlalchemy import select
 
-    from .materials import MaterialService, SaveMaterialVersion
     from .models import Analysis, Artifact, Evidence, Relation, Revision
     from .prototype_edit import _evidence
 
@@ -621,13 +601,8 @@ def refresh_citations(executor, pid, aid, version, rows, step):
         analysis.selection_version += 1
         service.audit(s, actor, pid, "prototype.citations.refresh", run.id)
         s.flush()
-        release = MaterialService(service).save_workspace_version(
-            actor, pid, SaveMaterialVersion.model_construct(
-                analysis_set_id=aid, name="自动维护 · 复核章节引用", expected_selection_version=analysis.selection_version
-            ), "maintenance." + run.id, session=s,
-        )
-        state["release_id"] = release["id"]
-        state["steps"] = [*state.get("steps", []), *[step("refresh_citation") for _ in repaired], step("save_snapshot")]
+        state["pending_snapshot"] = True
+        state["steps"] = [*state.get("steps", []), *[step("refresh_citation") for _ in repaired]]
         return True
 
     return executor._change(write)

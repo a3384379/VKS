@@ -35,6 +35,20 @@ def verification_instruction(deferred):
     )
 
 
+def save_prototypes(service, s, actor, run, checkpoint, expected, step):
+    """Commit the accumulated prototype edits at the end of the pass."""
+    release = MaterialService(service).save_workspace_version(
+        actor, run.project_id,
+        SaveMaterialVersion.model_construct(
+            analysis_set_id=run.analysis_set_id, name="自动维护 · 原型关联与讲解",
+            expected_selection_version=expected,
+        ), "maintenance." + run.id, session=s,
+    )
+    checkpoint["release_id"] = release["id"]
+    checkpoint["pending_snapshot"] = False
+    checkpoint["steps"] = [*checkpoint.get("steps", []), step("save_snapshot")]
+
+
 def maintain_prototype(executor, actor, pid, aid, version, step):
     service = executor.service
     engine = InteractiveAssistant(service)
@@ -72,6 +86,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         saved = saved_explanations(service, s, pid, [binding_reference(b) for b in valid], caps)
         missing = [b for b in valid if b["id"] not in saved and b["id"] not in tried]
         # A restricted reassociation must not starve accessible explanations.
+        missing_count = sum(b["id"] not in saved for b in valid)
         candidates = (missing + stale) if len(tried) % 2 else (stale + missing)
         deferred = not candidates
         if deferred:
@@ -92,10 +107,16 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         direct = available(service, s, actor, pid, aid, [item]).get(marker(item)) if eligible(s, item) else None
         evidence_id = direct.id if direct else None
         caption = direct.name.split(" · 原型核对")[0] if direct else ""
-        if evidence_id and evidence_id not in ref["section_ids"]:
-            if not reassociating:
-                evidence_id = None
-                caption = ""
+        if not reassociating and evidence_id and evidence_id not in ref["section_ids"]:
+            evidence_id = None
+            caption = ""
+
+    def progress(s, job, run, principal, config, state):
+        totals = dict(state.get("totals", {}))
+        totals["lectures"] = max(totals.get("lectures", 0), totals.get("save_explanation", 0) + missing_count)
+        state["totals"] = totals
+
+    executor._change(progress)
     if not evidence_id and investigate(executor, actor, pid, aid, version, candidates, step):
         return True
     key = sha(canonical(ref))
@@ -171,6 +192,13 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if error.code == "VKS_FORBIDDEN":
             with executor.reader.db() as s:
                 validate(s)
+        retry = event.inputs_json.get("retry_attempt", 0)
+        if error.details.get("upstream_status") in (429, 500, 502, 503, 504) and retry < 2:
+            executor._change(lambda s, j, r, a, c, state: state.update(
+                prototype_tried=list(tried), retry_attempt=retry + 1,
+            ))
+            executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
+            return False
         executor._record_step(step("prototype", "waiting_input", code=error.code))
         return False
     if not done:
@@ -184,17 +212,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         return False
 
     def save(s, job, run, principal, policy, checkpoint):
-        release = MaterialService(service).save_workspace_version(
-            principal,
-            pid,
-            SaveMaterialVersion.model_construct(
-                analysis_set_id=aid, name="自动维护 · 原型关联与讲解", expected_selection_version=expected
-            ),
-            "maintenance." + run.id,
-            session=s,
-        )
         checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
-        checkpoint["release_id"] = release["id"]
+        checkpoint["pending_snapshot"] = True
         # Successful items leave the missing set naturally. Only blocked items
         # consume the finite skip list. A refreshed link still needs a lecture.
         checkpoint["prototype_tried"] = list(tried)
@@ -204,8 +223,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         checkpoint["steps"] = [
             *checkpoint.get("steps", []),
             step("refresh_binding" if reassociating else "save_explanation"),
-            step("save_snapshot"),
         ]
+        if len(candidates) == 1 and not tried:
+            save_prototypes(service, s, principal, run, checkpoint, expected, step)
 
     executor._change(save)
     return True

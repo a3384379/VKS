@@ -231,15 +231,25 @@ def event_matches_subject(config, event):
 
 def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
     config = MaintenanceRuleFields.model_validate(rule.definition_json)
+    previous = None
     if rule.trigger == "ai_watch":
         from .knowledge_autopilot import active, current_continuation, identity
 
         if rule.id != identity(analysis.project_id, analysis.id, rule.owner_id) or event.inputs_json.get("origin"):
             return None
-        if event.kind == "ai_continue" and not current_continuation(s, rule, analysis, event):
-            return None
-        if not manual and (not rule.enabled or (event.kind != "assessment_current" and active(s, rule, analysis.selection_version))):
-            return None
+        if event.kind == "ai_continue":
+            if not current_continuation(s, rule, analysis, event):
+                return None
+            previous = s.get(KnowledgeMaintenanceRun, event.inputs_json["previous_run"])
+            if (not previous or previous.checkpoint_json.get("continuation") != event.id
+                    or previous.rule_version != rule.row_version or previous.owner_id != actor.id):
+                return None
+        once = previous and event.inputs_json.get("once")
+        if not manual:
+            if not rule.enabled and not once:
+                return None
+            if event.kind != "assessment_current" and active(s, rule, analysis.selection_version):
+                return None
     elif not manual and (not rule.enabled or event.kind not in TRIGGER_EVENT[rule.trigger]):
         return None
     if not event_matches_subject(config, event):
@@ -296,12 +306,21 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
         rule_version=rule.row_version,
         root_event_id=parent.root_event_id if parent else event.id,
         event_id=event.id,
-        parent_run_id=parent.id if parent else None,
+        parent_run_id=(previous.parent_run_id or previous.id) if previous else (parent.id if parent else None),
         job_id=job.id,
         input_sha256=fingerprint,
         round=round_number,
-        checkpoint_json={},
+        checkpoint_json={
+            "batch": previous.checkpoint_json.get("batch", 1) + 1,
+            "totals": previous.checkpoint_json.get("totals", {}),
+            "attention": previous.checkpoint_json.get("attention", False),
+            "pending_snapshot": previous.checkpoint_json.get("pending_snapshot", False),
+        } if previous else {},
     )
+    if previous:
+        # Keep the task head directly addressable without scanning its activity history.
+        head = s.get(KnowledgeMaintenanceRun, run.parent_run_id, with_for_update=True)
+        head.checkpoint_json = {**head.checkpoint_json, "latest_batch": run.id}
     s.add(run)
     s.flush()
     return run
@@ -369,6 +388,11 @@ def dispatch_events(service, *, limit=8):
             )
         )
         for event in events:
+            if event.kind == "ai_continue" and event.inputs_json.get("previous_run"):
+                prior = s.get(KnowledgeMaintenanceRun, event.inputs_json["previous_run"])
+                if prior and s.get(Job, prior.job_id).state in ("running", "queued", "retry_wait"):
+                    # Job completion commits separately from the continuation event.
+                    continue
             analysis = s.get(Analysis, event.analysis_set_id)
             if analysis and analysis.project_id == event.project_id and analysis.state != "frozen":
                 matches = {trigger for trigger, kinds in TRIGGER_EVENT.items() if event.kind in kinds}
@@ -377,7 +401,7 @@ def dispatch_events(service, *, limit=8):
                         select(KnowledgeMaintenanceRule)
                         .where(
                             KnowledgeMaintenanceRule.project_id == event.project_id,
-                            KnowledgeMaintenanceRule.enabled,
+                            KnowledgeMaintenanceRule.enabled | (event.kind == "ai_continue" and bool(event.inputs_json.get("once"))),
                             KnowledgeMaintenanceRule.trigger.in_(matches),
                             KnowledgeMaintenanceRule.updated_at <= event.created_at,
                         )

@@ -316,11 +316,11 @@ class MaintenanceExecutor:
             for rid, analysis in ((None, aid), (latest, None)):
                 selection = graphs._selected_graphs(s, actor, pid, rid, analysis)
                 if not selection:
-                    raise error
+                    raise
                 tree, root = selection
                 ref = tree.find(pid, root, "graphs", key)
                 if not ref:
-                    raise error
+                    raise
                 hashes.append(tree.record(ref)["payload_hash"])
             if hashes[0] != hashes[1]:
                 raise
@@ -662,6 +662,23 @@ class MaintenanceExecutor:
                 )
             else:
                 checkpoint["state"] = state
+            if autonomous:
+                if (checkpoint.get("pending_snapshot") and not checkpoint.get("release_id")
+                        and not (checkpoint.get("prototype_first") and checkpoint.get("continuation"))
+                        and state in ("completed", "waiting_input")):
+                    from .knowledge_prototype_review import save_prototypes
+                    save_prototypes(self.service, s, actor, run, checkpoint,
+                                    job.input_json["expected_selection_version"], _step)
+                if checkpoint.get("release_id") and not checkpoint.get("prototype_first"):
+                    checkpoint["pending_snapshot"] = False
+                totals = dict(checkpoint.get("totals", {}))
+                for step in checkpoint.get("steps", []):
+                    if step["state"] == "completed":
+                        action = step["action"]
+                        totals[action] = totals.get(action, 0) + 1
+                    if step["state"] in ("waiting_input", "conflict", "failed"):
+                        checkpoint["attention"] = True
+                checkpoint["totals"] = totals
             return self._completion_result(run, checkpoint)
 
         return self._change(finish)
@@ -788,14 +805,14 @@ class MaintenanceExecutor:
                     and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id):
                 self._change(self._repair_graphs)
             # Start with prototype gaps so a large graph backlog cannot starve them.
-            if (not existing and config.enabled and row.rule_id == identity(pid, aid, actor.id)
-                    and (event.kind == "manual" or event.inputs_json.get("prototype_first"))):
+            if (not existing and row.rule_id == identity(pid, aid, actor.id)
+                    and (event.kind != "ai_continue" or event.inputs_json.get("prototype_first"))):
                 from .knowledge_prototype_review import maintain_prototype
 
                 with self.reader.db() as s:
                     self._fence(s)
                     version = s.get(Analysis, aid).selection_version
-                    self.service._version(version, event.inputs_json["selection_version"])
+                    self.service._version(version, _job.input_json["expected_selection_version"])
                 if maintain_prototype(self, actor, pid, aid, version, _step):
                     self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
                     return self._complete(state="completed")
@@ -865,7 +882,7 @@ class MaintenanceExecutor:
                     followup = s.get(KnowledgeOriginEvent, row.event_id).inputs_json.get("prototype_tried")
                 if not followup:
                     plan = document_plan(self, actor, pid, aid, scope, view, origin, _markdown_text, _step)
-                if not plan and config.enabled and not self._documents_pending():
+                if not plan and not self._documents_pending() and not event.inputs_json.get("prototype_first"):
                     from .knowledge_prototype_review import maintain_prototype
 
                     if maintain_prototype(self, actor, pid, aid, scope["selection_version"], _step):
@@ -879,7 +896,7 @@ class MaintenanceExecutor:
                 )
 
             def remember(s, job, row, principal, policy, state):
-                if auto and not offset and issues and "after_document" not in state and config.enabled:
+                if auto and not offset and issues and "after_document" not in state:
                     # A final graph write must not starve the independent document/prototype pass.
                     state["after_document"] = ""
                 state["change_set_id"] = plan["change_set_id"]

@@ -412,6 +412,7 @@ def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
 
 
 def test_ai_maintenance_without_rules(materials, tmp_path, monkeypatch):
+    import re
     web, _, _, _, [(pid, aid), _] = materials
     with (
         native_studio(web.app, tmp_path, monkeypatch) as url,
@@ -429,6 +430,10 @@ def test_ai_maintenance_without_rules(materials, tmp_path, monkeypatch):
         expect(panel.get_by_text("旧版规则与记录")).to_have_count(0)
         switch.click()
         expect(switch).to_be_checked()
+        task = panel.get_by_role("button", name=re.compile("正在维护.*1 条动态"))
+        expect(task).to_have_attribute("aria-expanded", "false")
+        task.click()
+        expect(task).to_have_attribute("aria-expanded", "true")
         expect(panel.get_by_text("等待检查", exact=True)).to_be_visible()
         page.screenshot(path=tmp_path / "watch.png")
         for width in (1440, 768, 390):
@@ -551,3 +556,43 @@ def test_maintenance_separates_citations_supplements_and_saved_lectures(material
         expect(rows.nth(1)).not_to_contain_text("已补充原型讲解")
         expect(rows.nth(2)).to_contain_text("已补充原型讲解")
         assert rows.evaluate_all("items => items.every(el => el.scrollWidth <= el.clientWidth)")
+
+
+def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatch):
+    web, _, _, _, [(pid, aid), _] = materials
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        requests = []
+
+        def history(route):
+            row = {"run_id": "last", "event_kind": "ai_continue", "created_at": "2026-12-19T15:37:51Z",
+                   "state": "completed", "assessment_ids": [], "new_revision_ids": [], "steps": []}
+            if "task_id=first" in route.request.url:
+                requests.append(route.request.url)
+                older = "before=last" in route.request.url
+                row["steps"] = [{"action": "refresh_citation" if older else "save_explanation", "state": "completed"}]
+                route.fulfill(json={"recent": [row], "next_before": None if older else "last"})
+            else:
+                assert "grouped=true" in route.request.url
+                row["task"] = {"id": "first", "started": row["created_at"], "trigger": "manual",
+                               "count": 37, "totals": {"refresh_citation": 17, "save_explanation": 33}}
+                route.fulfill(json={"recent": [row]})
+
+        page.route("**/autopilot?*", history)
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        task = page.locator(".watch-task > button")
+        expect(task).to_contain_text("37 条动态")
+        expect(task).to_contain_text("更新引用 17 · 生成讲解 33")
+        assert not requests and task.evaluate("el => el.scrollWidth <= el.clientWidth")
+        task.click()
+        expect(page.locator(".watch-activities")).to_contain_text("已补充原型讲解")
+        page.get_by_role("button", name="较早动态").click()
+        expect(page.locator(".watch-activities")).to_contain_text("已复核并更新 1 条过期引用")
+        task.click()
+        expect(page.locator(".watch-activities")).to_have_count(0)

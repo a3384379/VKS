@@ -119,11 +119,12 @@ def install_knowledge_maintenance_routes(app, service, actor, envelope):
 
     @app.get(prefix + "/autopilot", response_model=PrototypeEnvelope[AutopilotStatus])
     def autopilot_status(pid: UUID, analysis_set_id: UUID, request: Request, a: ActorDep,
-                         before: UUID | None = None, compact: bool = False):
+                         before: UUID | None = None, compact: bool = False, grouped: bool = False, task_id: UUID | None = None):
         return envelope(request, control(service, a, str(pid), str(analysis_set_id),
-                                         before=str(before) if before else None, compact=compact))
+                                         before=str(before) if before else None, compact=compact, grouped=grouped,
+                                         task_id=str(task_id) if task_id else None))
 
     @app.post(prefix + "/autopilot", response_model=PrototypeEnvelope[AutopilotStatus])
     def autopilot_command(pid: UUID, form: AutopilotCommand, request: Request, a: ActorDep, key: Key,
-                          compact: bool = False):
-        return envelope(request, control(service, a, str(pid), str(form.analysis_set_id), form, key, compact=compact))
+                          compact: bool = False, grouped: bool = False):
+        return envelope(request, control(service, a, str(pid), str(form.analysis_set_id), form, key, compact=compact, grouped=grouped))

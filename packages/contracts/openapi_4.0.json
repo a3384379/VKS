@@ -2009,6 +2009,33 @@
               "default": false,
               "title": "Compact"
             }
+          },
+          {
+            "name": "grouped",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Grouped"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
+            }
           }
         ],
         "responses": {
@@ -2056,6 +2083,16 @@
               "type": "boolean",
               "default": false,
               "title": "Compact"
+            }
+          },
+          {
+            "name": "grouped",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Grouped"
             }
           },
           {
@@ -5144,6 +5181,16 @@
       },
       "MaintenanceRun": {
         "properties": {
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MaintenanceTask"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prototype_title": {
             "anyOf": [
               {
@@ -5431,6 +5478,49 @@
         "additionalProperties": false,
         "type": "object",
         "title": "MaintenanceScope"
+      },
+      "MaintenanceTask": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "started": {
+            "type": "string",
+            "title": "Started"
+          },
+          "trigger": {
+            "type": "string",
+            "title": "Trigger"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "totals": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Totals"
+          },
+          "attention": {
+            "type": "boolean",
+            "title": "Attention"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "started",
+          "trigger",
+          "count",
+          "totals",
+          "attention"
+        ],
+        "title": "MaintenanceTask"
       },
       "MapContext": {
         "properties": {

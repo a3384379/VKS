@@ -194,6 +194,10 @@ async def test_full_workbench_apply_replay_and_compensation(materials, transport
             assert not started["enabled"] and started["recent"][0]["job_id"]
             page = await call("configure_knowledge_maintenance", {**auto, "operation": "status", "compact": True})
             assert page["recent"][0]["run_id"] == started["recent"][0]["run_id"]
+            grouped = await call("configure_knowledge_maintenance", {**auto, "operation": "status", "grouped": True})
+            task_id = grouped["recent"][0]["task"]["id"]
+            activities = await call("configure_knowledge_maintenance", {**auto, "operation": "status", "task_id": task_id})
+            assert activities["recent"][0]["run_id"] == task_id
             older = await call("configure_knowledge_maintenance", {
                 **auto, "operation": "status", "compact": True, "before": page["recent"][0]["run_id"],
             })

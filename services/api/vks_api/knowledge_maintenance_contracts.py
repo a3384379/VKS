@@ -131,7 +131,17 @@ class MaintenanceChange(Form):
     after: str
 
 
+class MaintenanceTask(Form):
+    id: UUID
+    started: str
+    trigger: str
+    count: int
+    totals: dict[str, int]
+    attention: bool
+
+
 class MaintenanceRun(Form):
+    task: MaintenanceTask | None = None
     prototype_title: str | None = None
     changed_title: str | None = None
     changes: list[MaintenanceChange] = Field(default_factory=list)
