@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import { ArrowUpRight, Check, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
 import { api, date, mutation } from "../../web/src/api";
 import { knowledgePath } from "./knowledgePropertiesModel";
 import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
@@ -8,13 +8,17 @@ import type { Assessment, Issue, Run } from "./KnowledgeMaintenance";
 import "./knowledge-autopilot.css";
 
 type Props = ComponentProps<typeof KnowledgeMaintenance>;
-type Status = { enabled: boolean; version: number; selection_version: number; model_ready: boolean; recent: Run[]; next_before?: string | null };
+type TaskRun = Run & { task?: {
+  id: string; started: string; trigger: string; count: number; totals: Record<string, number>; attention: boolean;
+} | null };
+type Status = { enabled: boolean; version: number; selection_version: number; model_ready: boolean; recent: TaskRun[]; next_before?: string | null };
 const issuePageSize = 20;
 const labels: Record<string, string> = {
   queued: "等待检查", running: "正在核对依据", prepared: "已准备更新", completed: "检查完成",
   waiting_input: "本轮未写入", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
 };
 const causes: Record<string, string> = {
+  MODEL_BACKOFF: "模型暂时繁忙，已安排延迟重试。",
   VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",
   VKS_FORBIDDEN: "当前权限或模型设置不允许处理该项，已保留原关联",
   NO_DOCUMENT_EVIDENCE: "空白章节暂未找到可用于补写的其他文档",
@@ -77,6 +81,72 @@ const busy = (run: Run) => ["queued", "running"].includes(run.state);
 const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VKS_INVALID_EVIDENCE"].includes(s.code ?? "")).length;
 const attention = (run: Run) => run.steps.some(s => s.code === "IDENTICAL_DOCUMENTS" || s.state === "conflict" || s.state === "waiting_input") || ["conflict", "failed", "waiting_input"].includes(run.state);
 
+const triggerName = (kind: string) => kind === "manual" ? "主动检查" : kind === "ai_continue" ? "继续检查" : "资料变化";
+
+function Activity({run, select}: {run: Run; select: (row: Run) => void}) {
+  return <button className="watch-row" onClick={() => select(run)}>
+    {attention(run) ? <CircleAlert size={18} color="#b36923"/> : busy(run) ? <Clock3 size={18}/> : <Check size={18} color="#167563"/>}
+    <span><strong>{outcome(run)}</strong>
+      <p>{triggerName(run.event_kind)}{summary(run)}</p>
+      {(run.prototype_title || run.changed_title) && <p>{run.prototype_title || run.changed_title}</p>}</span>
+    <small>{date(run.created_at)}</small><ArrowUpRight size={16}/>
+  </button>;
+}
+
+function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; select: (row: Run) => void}) {
+  const task = run.task;
+  const [open, expand] = useState(false);
+  const [pages, move] = useState<string[]>([]);
+  const [result, load] = useState<Status>();
+  const [error, fail] = useState("");
+  const [tick, retry] = useState(0);
+  const cursor = pages.at(-1);
+  const revision = cursor ? "" : run.run_id + run.state;
+  useEffect(() => {
+    if (!open || !task) return;
+    const c = new AbortController();
+    fail("");
+    api<Status>(endpoint + "&compact=true&task_id=" + encodeURIComponent(task.id)
+      + (cursor ? "&before=" + encodeURIComponent(cursor) : ""), {signal: c.signal})
+      .then(data => { if (!c.signal.aborted) load(data); })
+      .catch(e => { if (!c.signal.aborted) fail(e.message); });
+    return () => c.abort();
+  }, [open, task?.id, endpoint, cursor, revision, tick]);
+  if (!task || task.count === 1 && !busy(run)) return <Activity run={run} select={select}/>;
+  const warning = task.attention || attention(run);
+  const counts = [["refresh_citation","更新引用"], ["inspect_prototype","核对界面"], ["supplement_binding","补充依据"],
+    ["refresh_binding","修复关联"], ["save_explanation","生成讲解"], ["repair_graph_effect","修复图谱"],
+    ["apply_changes","更新文档"], ["save_snapshot","保存版本"]]
+    .filter(([key]) => task.totals[key]).map(([key, label]) => label + " " + task.totals[key]);
+  const total = task.totals.lectures;
+  const done = task.totals.save_explanation || 0;
+  const title = busy(run) ? "正在维护" : run.state === "completed" ? (warning ? "检查结束，有待关注项" : "维护完成")
+    : run.state === "waiting_input" && counts.length ? "部分完成，仍有待关注项" : labels[run.state];
+  return <div className="watch-task">
+    <button className="watch-row" aria-expanded={open} onClick={() => expand(!open)}>
+      {busy(run) ? <LoaderCircle className="spinning" size={18}/> : warning ? <CircleAlert size={18} color="#b36923"/> : <Check size={18} color="#167563"/>}
+      <span><strong>{title}<em>{task.count} 条动态</em></strong>
+        <p>{triggerName(task.trigger)} · {counts.join(" · ") || outcome(run)}</p>
+        {busy(run) && total > 0 && <span className="watch-progress">
+          <progress aria-label="讲解生成进度" value={done} max={total}/>讲解 {done} / {total}
+        </span>}
+      </span>
+      <small>{date(task.started)}</small><ChevronDown size={16}/>
+    </button>
+    {open && <div className="watch-activities">
+      {error ? <p role="alert">{error} <button onClick={() => retry(tick + 1)}>重试</button></p>
+        : !result ? <p role="status">正在读取维护动态…</p> : <>
+          {result.recent.map(row => <Activity key={row.run_id} run={row} select={select}/>)}
+          {(cursor || result.next_before) && <nav className="watch-pages" aria-label="任务动态分页">
+            <button disabled={!cursor} onClick={() => { load(undefined); move(pages.slice(0,-1)); }}>较新动态</button>
+            <span>第 {pages.length + 1} 页</span>
+            <button disabled={!result.next_before} onClick={() => { if (result.next_before) { load(undefined); move([...pages,result.next_before]); } }}>较早动态</button>
+          </nav>}
+        </>}
+    </div>}
+  </div>;
+}
+
 export function KnowledgeAutopilot(props: Props) {
   const aid = props.scope.analysis_set_id;
   if (!props.editable || props.scope.release_id || !aid) return <KnowledgeMaintenance {...props} editable={false} />;
@@ -127,7 +197,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     let timer = 0;
     async function refresh() {
       try {
-        const next = await api<Status>(root + "/autopilot?analysis_set_id=" + analysis + "&compact=true" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""), { signal: c.signal });
+        const next = await api<Status>(root + "/autopilot?analysis_set_id=" + analysis + "&compact=true&grouped=true" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""), { signal: c.signal });
         if (c.signal.aborted) return;
         setInfo(next);
         setError("");
@@ -158,7 +228,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     setSaving(true);
     setError("");
     try {
-      const next = await api<Status>(root + "/autopilot?compact=true", mutation("POST", {
+      const next = await api<Status>(root + "/autopilot?compact=true&grouped=true", mutation("POST", {
         operation, analysis_set_id: analysis, expected_version: info.version,
       }));
       setInfo(next);
@@ -176,7 +246,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     group.push(item);
     groups.set(item.question, group);
   }
-  const shown = runs.filter(r => tab !== "需要关注" || attention(r));
+  const shown = runs.filter(r => tab !== "需要关注" || attention(r) || r.task?.attention);
   const current = detail?.run_id === selected?.run_id ? detail : selected;
   const ids = detail?.assessment_ids.join(",");
   const results = loaded && loaded.ids === ids ? loaded.items : undefined;
@@ -193,19 +263,21 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
   }, [root, ids]);
   return <section aria-label="AI 知识维护" className="watch">
     <header><div><h1>AI 知识维护</h1><p>跟踪资料变化，核对业务依据，补充空白章节和有变动的引用。</p></div>
+      {active && !info?.enabled ? <button className="watch-primary" disabled={saving}
+        onClick={() => command("pause")}>停止本轮检查</button> :
       <button className="watch-primary" disabled={!info || saving || active} onClick={() => command("check")}>
         {active ? <LoaderCircle className="spinning" size={17}/> : <ScanSearch size={17}/>}{active ? "检查中" : "立即检查"}
-      </button>
+      </button>}
     </header>
     {error && <div role="alert">{error} <button onClick={() => reload(n => n + 1)}>重新读取</button></div>}
     <div className="watch-summary">
       <div className="watch-spark"><Sparkles size={23}/></div>
       <div role="status"><strong>{!info ? "读取维护状态…" : active ? "正在检查知识库" : info.enabled ? "已开启自动维护" : "自动维护已关闭"}</strong>
         <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "项目 AI 尚未配置，缺少模型时仅检查可用依据。" :
-          info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "开启后自动维护文档、AI 原型关联与讲解，随资料更新继续检查。"}</p></div>
-      <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving}
+          info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "立即检查会完成本轮维护。开启后，资料更新时也会自动检查。"}</p></div>
+      <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving || (active && !info.enabled)}
         onClick={() => command(info?.enabled ? "pause" : "enable")}><span/></button>
-      <footer><span><Clock3 size={14}/>{runs.length ? (cursor ? "本页首条 · " : "最近任务 · ") + date(runs[0].created_at) : "尚无维护记录"}</span>
+      <footer><span><Clock3 size={14}/>{runs.length ? (cursor ? "本页首条 · " : "最近任务 · ") + date(runs[0].task?.started ?? runs[0].created_at) : "尚无维护记录"}</span>
         <span>检查可自动写入草稿并保存版本 · 可在变更中撤回</span></footer>
     </div>
     <div className="watch-tabs">{["维护动态", "需要关注", "知识缺口"].map(name =>
@@ -230,13 +302,8 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
       {info && !shown.length && <div className="watch-empty"><ScanSearch size={28}/>
         <strong>{tab === "需要关注" ? "本页没有待处理事项" : "从第一次检查开始"}</strong>
         <p>{tab === "需要关注" ? "依据不足、冲突和失败的任务会显示在这里。" : "可以先单次检查，也可以开启持续维护。两种方式都会在这里留下记录。"}</p></div>}
-      {shown.map(run => <button className="watch-row" key={run.run_id} onClick={() => select(run)}>
-        {attention(run) ? <CircleAlert size={19} color="#b36923"/> : busy(run) ? <Clock3 size={18}/> : <Check size={18} color="#167563"/>}
-        <span><strong>{outcome(run)}</strong>
-          <p>{run.event_kind === "manual" ? "主动检查" : run.event_kind === "ai_continue" ? "继续检查" : "资料变化"}{summary(run)}</p>
-          {(run.prototype_title || run.changed_title) && <p>{run.prototype_title || run.changed_title}</p>}</span>
-        <small>{date(run.created_at)}</small><ArrowUpRight size={16}/>
-      </button>)}
+      {shown.map(run => <TaskRow key={run.task?.id ?? run.run_id} run={run} endpoint={root + "/autopilot?analysis_set_id=" + analysis}
+        select={select} />)}
       {(cursor || info?.next_before) && <nav className="watch-pages" aria-label="维护记录分页">
         <button disabled={!cursor} onClick={() => { setInfo(undefined); setPages(p => p.slice(0, -1)); }}>上一页</button>
         <span aria-live="polite">第 {pages.length + 1} 页</span>

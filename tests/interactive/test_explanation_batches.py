@@ -5,6 +5,7 @@ import gzip
 import json
 from datetime import datetime, timedelta
 
+import pytest
 from bs4 import BeautifulSoup
 from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
@@ -314,7 +315,8 @@ def test_watch_fills_explanation_without_replacing_manual_binding(assistant):
     assert saved_binding(web,pid,aid,grant) == before and len(calls)==1
 
 
-def test_watch_refreshes_only_model_owned_stale_anchor(assistant):
+@pytest.mark.parametrize("cited", [True, False])
+def test_watch_refreshes_only_model_owned_stale_anchor(assistant, monkeypatch, cited):
     from vks_api.jobs import execute_job
     from vks_api.models import Relation
 
@@ -323,11 +325,27 @@ def test_watch_refreshes_only_model_owned_stale_anchor(assistant):
     with service.db() as s:
         edge = s.get(Relation, link["binding_id"])
         edge.validity_status = "stale"
+    if cited:
+        original = ai_gateway.request_model
+
+        def with_reference(config, payload):
+            result = original(config, payload)
+            content = result["output"][0]["content"][0]
+            answer = json.loads(content["text"])
+            answer["explanation"] += " [1]"
+            content["text"] = json.dumps(answer)
+            return result
+
+        monkeypatch.setattr(ai_gateway, "request_model", with_reference)
     url = f"/api/v4/projects/{pid}/knowledge/autopilot"
     response = web.post(url, json={"operation":"enable","analysis_set_id":aid,"expected_version":0},
                         headers=_headers(grant,0,"watch-enable"))
     execute_job(service, response.json()["data"]["recent"][0]["job_id"])
     run = web.get(url, params={"analysis_set_id":aid}, headers=_headers(grant,0,"read-watch")).json()["data"]["recent"][0]
+    if not cited:
+        assert not run["release_id"] and any(x.get("code") == "VKS_INVALID_EVIDENCE" for x in run["steps"])
+        assert saved_binding(web,pid,aid,grant)["validity_status"] == "stale"
+        return
     assert run["release_id"] and any(s["action"]=="refresh_binding" for s in run["steps"]), run
     assert saved_binding(web,pid,aid,grant)["validity_status"]=="valid"
 
@@ -358,3 +376,103 @@ def test_snapshot_lecture_requires_exact_sources_and_keeps_answer_numbering(assi
         data, _, _ = projection(service, s, owner, pid, release["id"], caps)
         assert data["bindings"][0]["saved_explanation"] == answer
     assert not calls
+
+
+@pytest.mark.parametrize("operation", ["check", "enable"])
+def test_one_command_groups_followups_and_keeps_mode(assistant, operation):
+    from time import sleep
+
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance import dispatch_events
+
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    bind = web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                    headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "bind-group"))
+    assert bind.is_success
+    params = {"analysis_set_id": aid, "compact": True, "grouped": True}
+
+    def read(**more):
+        result = web.get(url, params={**params, **more}, headers=_headers(grant, 0, "history"))
+        assert result.is_success, result.text
+        return result.json()["data"]
+
+    started = web.post(url, json={"operation": operation, "analysis_set_id": aid, "expected_version": 0},
+                       headers=_headers(grant, 0, "one-sweep")).json()["data"]["recent"][0]
+    execute_job(service, started["job_id"])
+    sleep(1.1)
+    dispatch_events(service)
+    status = read()
+    assert status["enabled"] == (operation == "enable")
+    task, = status["recent"]
+    assert task["task"]["id"] == started["run_id"] and task["task"]["count"] == 2
+    execute_job(service, task["job_id"])
+    history = read(task_id=started["run_id"])["recent"]
+    assert [x["event_kind"] for x in history] == ["ai_continue", "manual"]
+    assert len(calls) == 1 and read()["recent"][0]["task"]["totals"]["save_explanation"] == 1
+
+
+def test_one_shot_restarts_between_batches_and_saves_once(assistant):
+    from time import sleep
+
+    from vks_api.jobs import run_pending
+    from vks_api.service import Service
+
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    for i in range(3):
+        body = form(aid, package, section)
+        body["target"].update(selector=f"#button{i}", label=f"Control {i}")
+        body["point"]["title"] = f"Control {i}"
+        bind = web.post(root(pid) + "/bindings", json=body, headers=_headers(
+            grant, current(web, pid, aid, grant)["selection_version"], f"bind-restart-{i}"))
+        assert bind.is_success
+    response = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                        headers=_headers(grant, 0, "restart"))
+    assert response.is_success
+    run_pending(service, run_pipeline=False)
+    assert len(calls) == 1
+    worker = Service(service.data_dir, str(service.engine.url))
+    try:
+        for _ in range(3):
+            sleep(1.1)
+            run_pending(worker, run_pipeline=False)
+    finally:
+        worker.engine.dispose()
+    result = web.get(url, params={"analysis_set_id": aid, "compact": True, "grouped": True},
+                     headers=_headers(grant, 0, "read-restart")).json()["data"]
+    assert not result["enabled"] and len(calls) == 3
+    task, = result["recent"]
+    assert task["state"] == "completed" and task["task"]["count"] == 4
+    totals = task["task"]["totals"]
+    assert totals["save_explanation"] == totals["lectures"] == 3 and totals["save_snapshot"] == 1
+
+
+def test_maintenance_throttle_then_stop_one_shot(assistant, monkeypatch):
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+    from vks_api.models import KnowledgeOriginEvent
+    from vks_api.service import DomainError
+
+    (web, service, _, pid, aid, grant, package, section, _), _, _ = assistant
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    bind = web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                    headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "bind-throttle"))
+    assert bind.is_success
+
+    def throttle(*args, **kwargs):
+        raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "busy", 503, details={"upstream_status": 429}, retryable=True)
+
+    monkeypatch.setattr(ai_gateway, "request_model", throttle)
+    started = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                       headers=_headers(grant, 0, "throttle")).json()["data"]
+    first = started["recent"][0]
+    execute_job(service, first["job_id"])
+    with service.db() as s:
+        state = s.get(KnowledgeMaintenanceRun, first["run_id"]).checkpoint_json
+        assert state["retry_attempt"] == 1 and state["prototype_tried"] == []
+        assert s.get(KnowledgeOriginEvent, state["continuation"]).created_at > future(8)
+    stopped = web.post(url + "?grouped=true", json={
+        "operation": "pause", "analysis_set_id": aid, "expected_version": started["version"],
+    }, headers=_headers(grant, 0, "stop-check")).json()["data"]
+    assert not stopped["enabled"] and stopped["recent"][0]["state"] == "cancelled"

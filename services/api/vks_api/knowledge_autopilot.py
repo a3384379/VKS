@@ -34,7 +34,16 @@ def active(s, policy, version):
     )
 
 
-def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False):
+def pending_batch(s, policy, analysis):
+    latest = s.scalar(select(Run).where(Run.rule_id == policy.id, Run.rule_version == policy.row_version)
+                      .order_by(Run.created_at.desc(), Run.id.desc()).limit(1))
+    if latest and (eid := latest.checkpoint_json.get("continuation")):
+        event = s.get(KnowledgeOriginEvent, eid)
+        return bool(event and not event.processed and current_continuation(s, policy, analysis, event))
+    return False
+
+
+def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False, grouped=False, task_id=None):
     with (service.db() if form else ReadingService(service).db()) as s:
         service.require(s, actor, pid, "knowledge:edit")
         analysis = s.get(Analysis, aid, with_for_update=bool(form))
@@ -51,7 +60,9 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
             if policy is None:
                 policy = Policy(id=rid, project_id=pid, owner_id=actor.id, trigger=AUTO, enabled=False)
             enabled = form.operation == "enable" or (form.operation == "check" and policy.enabled)
-            if not policy.definition_json or policy.enabled != enabled:
+            if not policy.definition_json or policy.enabled != enabled or form.operation == "pause":
+                if form.operation == "pause" and policy.definition_json and not policy.enabled:
+                    policy.row_version += 1
                 policy.enabled = enabled
                 policy.definition_json = MaintenanceRuleFields(
                     name="AI 知识维护",
@@ -73,7 +84,8 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
                 s.add(policy)
                 s.flush()
             service.audit(s, actor, pid, "knowledge.autopilot." + form.operation, rid)
-            if form.operation != "pause" and not active(s, policy, analysis.selection_version):
+            if (form.operation != "pause" and not active(s, policy, analysis.selection_version)
+                    and not pending_batch(s, policy, analysis)):
                 event = KnowledgeOriginEvent(
                     id=uid(),
                     project_id=pid,
@@ -95,6 +107,14 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
         statement = select(Run).where(
             Run.rule_id == rid, Run.project_id == pid, Run.owner_id == actor.id, Run.analysis_set_id == aid,
         )
+        if task_id:
+            root = s.scalar(statement.where(Run.id == task_id, Run.parent_run_id.is_(None)))
+            if root is None:
+                raise _missing()
+            run_projection(service, s, actor, root, compact=True)
+            statement = statement.where((Run.parent_run_id == task_id) | (Run.id == task_id))
+        elif grouped:
+            statement = statement.where(Run.parent_run_id.is_(None))
         if before:
             cursor = s.scalar(statement.with_only_columns(Run.created_at).where(Run.id == before))
             if not cursor:
@@ -106,7 +126,29 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
         rows = list(s.scalars(statement.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)))
         for row in rows[:limit]:
             try:
-                recent.append(run_projection(service, s, actor, row, compact=compact))
+                item = run_projection(service, s, actor, row, compact=compact)
+                if grouped and not task_id:
+                    tail = row
+                    if tail_id := row.checkpoint_json.get("latest_batch"):
+                        tail = s.get(Run, tail_id)
+                        if (not tail or tail.parent_run_id != row.id or tail.rule_id != rid
+                                or tail.project_id != pid or tail.owner_id != actor.id or tail.analysis_set_id != aid):
+                            raise _missing()
+                        item = run_projection(service, s, actor, tail, compact=True)
+                    cp = tail.checkpoint_json
+                    pending = s.get(KnowledgeOriginEvent, cp["continuation"]) if cp.get("continuation") else None
+                    if (pending and not pending.processed and policy and current_continuation(s, policy, analysis, pending)
+                            and item["state"] not in ("failed", "cancelled")):
+                        item["state"] = "queued"
+                    elif pending and item["state"] in ("completed", "waiting_input"):
+                        item["state"] = "cancelled"
+                    item["task"] = {
+                        "id": row.id, "started": row.created_at,
+                        "trigger": s.get(KnowledgeOriginEvent, row.event_id).kind,
+                        "count": cp.get("batch", 1), "totals": cp.get("totals", {}),
+                        "attention": bool(cp.get("attention")),
+                    }
+                recent.append(item)
             except DomainError as error:
                 if error.code != "VKS_TARGET_UNAVAILABLE":
                     raise
@@ -200,8 +242,10 @@ def continue_when_idle(s, run, checkpoint):
     from .service import future
 
     policy = s.get(Policy, run.rule_id)
+    source = s.get(KnowledgeOriginEvent, run.event_id)
+    once = source.kind == "manual" or source.inputs_json.get("once", False)
     if (
-        not policy.enabled
+        (not policy.enabled and not once)
         or (
             not checkpoint.get("next_offset")
             and "after_document" not in checkpoint
@@ -213,6 +257,9 @@ def continue_when_idle(s, run, checkpoint):
         return
     if any(step.get("code") == "VKS_MODEL_NOT_CONFIGURED" for step in checkpoint.get("steps", [])):
         return
+    # Citation and evidence batches have no new model attempt. Keep prior
+    # failures across them so they cannot reset the bounded retry pass.
+    tried = checkpoint.get("prototype_tried", source.inputs_json.get("prototype_tried", []))
     event_id = uid()
     checkpoint["continuation"] = event_id
     analysis = s.get(Analysis, run.analysis_set_id)
@@ -224,15 +271,17 @@ def continue_when_idle(s, run, checkpoint):
             project_id=run.project_id,
             kind="ai_continue",
             processed=False,
-            created_at=future(300),
+            created_at=future(15 * checkpoint["retry_attempt"] if checkpoint.get("retry_attempt") else 1),
             input_sha256=sha(canonical([run.id, checkpoint.get("next_offset", 0)])),
             inputs_json={
                 "selection_version": analysis.selection_version,
                 "previous_run": run.id,
+                "once": bool(once and not policy.enabled),
+                "retry_attempt": checkpoint.get("retry_attempt", 0),
                 "refresh_sources": checkpoint.get("refresh_sources", False),
                 "policy_version": policy.row_version,
                 **({"prototype_first": True} if checkpoint.get("prototype_first") else {}),
-                **({"prototype_tried": checkpoint["prototype_tried"]} if checkpoint.get("prototype_tried") else {}),
+                **({"prototype_tried": tried} if tried and (checkpoint.get("prototype_first") or "prototype_tried" in checkpoint) else {}),
                 **({"after_document": checkpoint["after_document"]} if "after_document" in checkpoint else {}),
             },
         )
@@ -240,7 +289,7 @@ def continue_when_idle(s, run, checkpoint):
 
 
 def current_continuation(s, policy, analysis, event):
-    latest = s.scalar(select(Run.id).where(Run.rule_id == policy.id).order_by(Run.created_at.desc()).limit(1))
+    latest = s.scalar(select(Run.id).where(Run.rule_id == policy.id).order_by(Run.created_at.desc(), Run.id.desc()).limit(1))
     return (
         event.inputs_json.get("policy_version") == policy.row_version
         and event.inputs_json.get("previous_run") == latest

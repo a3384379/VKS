@@ -82,3 +82,12 @@
 .watch .watch-row p { font-size: 13px; color: var(--vks-muted, #58657a); }
 .watch-pages { display: flex; align-items: center; justify-content: center; gap: 16px; border-top: 1px solid var(--vks-line); padding: 10px; font-size: 13px; }
 .watch-pages button { color: var(--vks-primary); min-height: 34px; padding: 0 12px; }
+.watch-task + .watch-row, .watch-row + .watch-task, .watch-task + .watch-task { border-top: 1px solid var(--vks-line); }
+.watch-task .watch-row[aria-expanded] p { white-space: normal; }
+.watch-task em { display: inline-block; margin-left: 10px; padding: 1px 8px; border-radius: 10px; color: var(--vks-primary); background: var(--vks-hover); font-weight: 500; line-height: 1.65; font-style: normal; font-size: 12px; }
+.watch-task [aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+.watch-activities { margin: 0 clamp(10px, 3vw, 32px) 12px; border-left: 2px solid var(--vks-line); }
+.watch-activities > p { padding: 12px; }
+.watch .watch-activities .watch-row { padding: 10px 14px; font-size: 13px; }
+.watch-progress { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--vks-muted); }
+.watch-progress progress { width: min(45%, 240px); accent-color: var(--vks-primary); height: 7px; }

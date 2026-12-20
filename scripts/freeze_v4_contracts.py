@@ -70,6 +70,8 @@ def mcp_document():
         analysis_set_id: UUID
         before: UUID | None = None
         compact: bool = False
+        grouped: bool = False
+        task_id: UUID | None = None
 
     class ReadMaintenance(BaseModel):
         operation: Literal["get"]
@@ -165,7 +167,7 @@ def mcp_document():
                            [ApplyChange, RevertChange], ChangeSetPlan | ChangeSetResult, write=True),
             tool("run_knowledge_maintenance", "按准确规则版本和草稿范围启动有界维护。",
                  MaintenanceRunRequest, MaintenanceRun, write=True),
-            operation_tool("configure_knowledge_maintenance", "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。compact=true 每页最多八条摘要，用 next_before 作为 before 翻页。inspect_prototype 表示核对原型界面，supplement_binding 表示保留有效关联并新增依据，refresh_citation 表示复核并更新过期引用，refresh_binding 和 save_explanation 分别表示更新关联与保存讲解。",
+            operation_tool("configure_knowledge_maintenance", "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。grouped=true 按任务返回最新动态和累计结果，task_id 按任务读取动态。compact=true 每页最多八条摘要，用 next_before 作为 before 翻页。inspect_prototype 表示核对原型界面，supplement_binding 表示保留有效关联并新增依据，refresh_citation 表示复核并更新过期引用，refresh_binding 和 save_explanation 分别表示更新关联与保存讲解。",
                            [ReadAutopilot, AutopilotCommand, ReadMaintenance, SaveMaintenance, DisableMaintenance],
                            AutopilotStatus | MaintenanceRule | list[MaintenanceRule], write=True, keyless=(ReadAutopilot, ReadMaintenance)),
         ],
