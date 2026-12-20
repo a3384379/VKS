@@ -153,6 +153,7 @@ def test_literal_action_help_is_bounded_to_page_and_ambiguous_definitions_are_ig
 
 def test_changed_chapter_can_only_refresh_an_unchanged_navigation_pointer():
     from types import SimpleNamespace
+
     from vks_api.prototype_evidence import citation_survives
 
     old = SimpleNamespace(entity_id="one", name="调拨", content="## 调拨\n\n适用范围\n\n旧正文")
@@ -221,3 +222,59 @@ def test_repaired_binding_requires_visible_unchanged_sources_and_real_citations(
     assert preserved_sources(context, rows) == ["a", "b"]
     assert cited_sources("正文[1]。示例 `[2]` 及 [2](url)", ["a", "b"]) == {"a"}
     assert cited_sources("原文[2]，核对[1]。", ["a", "b"]) == {"a", "b"}
+
+
+def test_packed_control_requires_unique_literal_identity_and_keeps_page_evidence():
+    from vks_api.prototype_evidence import chapter, inspect_targets, marker
+
+    def bundle(html):
+        pages = {"home.html": {"html": html}, "other.html": {"html": '<button id="pick">领用记录</button>'}}
+        raw = gzip.compress(json.dumps({"pages": pages}).encode())
+        return b'<script id="prototypePackPayload" type="application/octet-stream">' + base64.b64encode(raw) + b"</script>"
+
+    def item(**changes):
+        target = {"route": "/home.html", "selector": "#pick", "frame_path": ["actualPage"], "label": "领用记录"}
+        return {"package_id": "sample", "target": {**target, **changes}}
+
+    control, page = item(), item(selector="body")
+    html = '<p>仓库管理</p><button id="pick">领用记录</button>'
+    evidence = inspect_targets(bundle(html), [control, page])
+    assert set(evidence) == {marker(control), marker(page)}
+    proof = chapter(control, *evidence[marker(control)])
+    assert "#pick" in proof and "按钮" in proof and "领用记录" in proof and "home.html" in proof
+    assert "仓库管理" not in proof
+    assert inspect_targets(bundle(html.replace('id=', 'data-key=')), [item(selector='[data-key="pick"]')])
+    for bad in (html + html, html.replace("领用记录", "退回"), html.replace("button id", "button hidden id"),
+                html.replace("button id", "button v-if='ready' id"), html.replace("id=", "title=")):
+        assert not inspect_targets(bundle(bad), [control])
+    for invalid in (item(state="dialog"), item(open_steps=["open"]), item(route="/missing.html"),
+                    item(route="/../home.html"), item(frame_path=["unknown"]), item(label="其他")):
+        assert not inspect_targets(bundle(html), [invalid])
+    assert not inspect_targets(bundle(html) + bundle(html), [control])
+    assert not inspect_targets(b'<script id="prototypePackPayload">H4sIAAAAAA==</script>', [control])
+
+
+def test_control_lecture_needs_business_and_inspection_citations_in_prose():
+    from vks_api.interactive_ai import ExplanationInput, control_proof_complete, generation_system
+
+    form = ExplanationInput.model_construct()
+    default_system = generation_system(form)
+    assert control_proof_complete(form, "常规讲解", [])
+    form._control_proof = "observed"
+    form._business_proofs = frozenset({"business", "other"})
+    assert generation_system(form) != default_system
+    assert "_control_proof" not in ExplanationInput.model_json_schema()["properties"]
+    ids = ["observed", "business"]
+    assert not control_proof_complete(form, "操作条件[2]", ids)
+    assert not control_proof_complete(form, "控件[1]，未说明操作条件", ids)
+    assert not control_proof_complete(form, "控件[1] 条件[2] 结果[3]", ids)
+    assert not control_proof_complete(form, "控件[1] 条件[2]", ["observed", "other-control"])
+    for tail in ("[2]", "来源：[2]", "## 参考 [2]", "- [2] 原文", "~~~\n代码[2]\n~~~"):
+        assert not control_proof_complete(form, "控件[1]\n\n" + tail, ids)
+    assert not control_proof_complete(form, "控件[2]\n\n条件[1]", ids)
+    assert not control_proof_complete(form, "控件[1]\n\n条件[2]", ids[::-1])
+    assert not control_proof_complete(form, "控件[1][2]\n\n条件", ids)
+    assert control_proof_complete(form, "控件[1]\n\n条件[2]", ids)
+    form._business_proofs = frozenset()
+    assert control_proof_complete(form, "控件[1]", ids[:1])
+    assert not control_proof_complete(form, "控件[1]\n\n条件[2]", ids)

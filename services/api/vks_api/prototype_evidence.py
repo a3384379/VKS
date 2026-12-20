@@ -57,6 +57,8 @@ def labels(markup):
 
 
 def unpack(raw):
+    from .static_evidence import unique
+
     pages, modules, resources = {}, {}, {}
     if len(raw) > MAX_BYTES:
         return pages, modules, resources
@@ -74,9 +76,9 @@ def unpack(raw):
         remaining -= len(data)
         if remaining < 0:
             raise ValueError("prototype inspection limit")
-        text = data.decode("utf-8", "replace")
+        text = data.decode("utf-8", "strict" if key == b"Payload" else "replace")
         if key == b"Payload":
-            pages = json.loads(text)["pages"]
+            pages = json.loads(text, object_pairs_hook=unique)["pages"]
             continue
         if len(text) <= 50000:
             resources[key.decode().split("-")[1]] = text
@@ -208,7 +210,11 @@ def host_facts(script, route, pages, modules):
 
 def inspect_pages(raw, routes):
     """Use exact module identities and direct importers, never a filename-only join."""
-    pages, modules, resources = unpack(raw)
+    return _inspect_pages(unpack(raw), routes)
+
+
+def _inspect_pages(bundle, routes):
+    pages, modules, resources = bundle
     parents = defaultdict(list)
     for path, module in modules.items():
         if module and module.get("template"):
@@ -267,11 +273,29 @@ def inspect_targets(raw, items):
         files = site_files(raw)
         if files:
             return inspect_site(files, targets, labels)
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, AssertionError):
+        # A packed prototype stores literal page HTML separately from its
+        # component modules. Never infer a control from a page-level caption.
+        from .static_evidence import inspect_sources
+
+        bundle = unpack(raw)
+        pages = bundle[0]
+
+        def source(path, types, limit):
+            if "text/html" not in types:
+                return ""
+            html = pages.get(path, {}).get("html", "")
+            return html if isinstance(html, str) and len(html.encode("utf-8")) <= limit else ""
+
+        controls = {k: t for k, t in targets.items() if t["selector"] != "body"}
+        result = inspect_sources(source, controls, labels)
+        # The element type is an observation, not literal text on the page.
+        result = {k: ([targets[k]["label"]], [], facts) for k, (_, _, facts) in result.items()}
+        routes = {k: t["route"] for k, t in targets.items() if t["selector"] == "body"}
+        evidence = _inspect_pages(bundle, routes.values())
+        result.update({k: evidence[path] for k, path in routes.items() if path in evidence})
+        return result
+    except (ValueError, OSError, EOFError, KeyError, TypeError, AttributeError, RecursionError, zlib.error, AssertionError):
         return {}
-    routes = {k: t["route"] for k, t in targets.items() if t["selector"] == "body"}
-    evidence = inspect_safely(raw, routes.values())
-    return {k: evidence[path] for k, path in routes.items() if path in evidence}
 
 
 def chapter(item, captions, outer, facts):
@@ -367,9 +391,11 @@ def eligible(s, item):
 
 
 def safe_package(s, pid, package):
-    from .reading import artifact_policy
+    from .reading import artifact_policy, permits_project_model
 
     if not package or package.project_id != pid or package.sensitivity != "internal" or package.size_bytes > MAX_BYTES:
+        return False
+    if not permits_project_model(s, pid, package, allow_source=False):
         return False
     policy = artifact_policy(s, package)
     return not any(

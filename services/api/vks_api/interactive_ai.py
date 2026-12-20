@@ -115,6 +115,10 @@ class ReassociationEdit(Input):
 class ExplanationInput(AssistanceInput):
     """Generate a reading explanation without creating or rewriting links."""
 
+    # Only maintenance sets these after rechecking the current package and binding.
+    _control_proof: str | None = PrivateAttr(default=None)
+    _business_proofs: frozenset[str] = PrivateAttr(default_factory=frozenset)
+
     mode: Literal["explain"] = "explain"
 
 
@@ -232,11 +236,12 @@ def answer_schema(form):
     schema = deepcopy(SCHEMA)
     if not isinstance(form, (InteractiveQuestionInput, ExplanationInput)):
         schema["properties"]["explanation"]["maxLength"] = ASSOCIATION_TEXT_LIMIT
-    if isinstance(form, ReassociationInput):
+    if isinstance(form, ReassociationInput) or (isinstance(form, ExplanationInput) and form._control_proof):
         # Structured generators emit fields in schema order. Establish the
         # citation index before writing prose that refers to its positions.
         props = schema["properties"]
-        props["section_revision_ids"]["maxItems"] = 12
+        if isinstance(form, ReassociationInput):
+            props["section_revision_ids"]["maxItems"] = 12
         order = ["title", "section_revision_ids", "explanation", "confidence", "unknowns"]
         schema["properties"] = {key: props[key] for key in order}
         schema["required"] = order
@@ -274,6 +279,14 @@ def generation_system(form):
     if isinstance(form, InteractiveQuestionInput):
         return QUESTION_SYSTEM
     if isinstance(form, ExplanationInput):
+        if form._control_proof:
+            return EXPLANATION_SYSTEM + (
+                "\n仅按原型核对章节辨认控件位置、文案与类型。控件名称不是页面标题，不推断点击效果。"
+                "用独立的业务原文章节解释操作条件和核对方法，区分业务规则与静态界面事实。"
+                "按 citation_plan 的角色先列 section_revision_ids，首项必须是控件依据，其后只列实际使用的业务依据，按首次引用排序。"
+                "首段只核对控件，用 [1]。空一行后再写业务规则，从 [2] 开始编号。没有独立业务依据时不编造业务规则。"
+                "在控件事实和具体业务规则各自的句子后标注对应引用编号，不能只在末尾列来源。若未提供页面标题，只能用路径定位。不要将业务参考写成点击后的已知结果。无法核实时明确缺口，禁止凑引用。"
+            )
         return EXPLANATION_SYSTEM
     if isinstance(form, ReassociationInput):
         if preserve_formulas(form.instruction):
@@ -355,6 +368,33 @@ def cited_sources(text, ordered):
     from .association_text import prose_numbers
 
     return {ordered[int(n) - 1] for n in prose_numbers(text) if len(n) <= 2 and 0 < int(n) <= len(ordered)}
+
+
+def control_proof_complete(form, text, chosen):
+    if not form._control_proof:
+        return True
+    # Count only citations attached to prose. Keep the Markdown parser's
+    # code/link exclusions by masking non-prose lines without removing fences.
+    lines = []
+    for line in text.splitlines():
+        if re.match(r"^\s*(?:#{1,6}\s|(?:[-*+]\s+)?(?:\[\d+\]|(?:引用|参考资料|依据|来源|参考文献)\s*[：:]))", line):
+            lines.append("")
+        else:
+            lines.append(line)
+    from .association_text import prose_numbers
+
+    # Check the model's original slots, without renumbering a reversed attribution.
+    if not chosen or chosen[0] != form._control_proof or has_unmapped_citations(text, len(chosen)):
+        return False
+    if not set(chosen[1:]) <= form._business_proofs or (form._business_proofs and len(chosen) < 2):
+        return False
+    body = "\n".join(lines).strip()
+    first = re.split(r"\n[ \t]*\n", body, maxsplit=1)[0]
+    order = list(dict.fromkeys(prose_numbers(body)))
+    return (
+        order == [str(i) for i in range(1, len(chosen) + 1)]
+        and set(prose_numbers(first)) == {"1"}
+    )
 
 
 def section_recall(index, label, baseline, direct):
@@ -1283,11 +1323,10 @@ class InteractiveAssistant:
                         if has_unmapped_citations(point.summary, len(output["sections"])):
                             failure("VKS_INVALID_EVIDENCE", "编辑稿含有找不到原文的引用编号" if edit
                                     else "旧预览的引用编号没有对应原文，请重新生成本项。")
-                        if edit:
-                            if preserve_formulas(form.instruction):
-                                text = formula_key(edit.summary)
-                                if any(not contains_formula(text, part) for part in formula_anchors(baseline_text)):
-                                    failure("VKS_INVALID_EVIDENCE", "编辑稿遗漏了本次要求保留的旧稿公式")
+                        if edit and preserve_formulas(form.instruction):
+                            text = formula_key(edit.summary)
+                            if any(not contains_formula(text, part) for part in formula_anchors(baseline_text)):
+                                failure("VKS_INVALID_EVIDENCE", "编辑稿遗漏了本次要求保留的旧稿公式")
                         payload = InteractiveBinding(
                             analysis_set_id=form.analysis_set_id,
                             package_id=form.package_id,
@@ -1725,10 +1764,18 @@ class InteractiveAssistant:
             )
 
         def body_for(rows):
+            plan = {}
+            if isinstance(form, ExplanationInput) and form._control_proof:
+                visible = {row["revision_id"] for row in rows}
+                plan["citation_plan"] = {
+                    "control": form._control_proof if form._control_proof in visible else None,
+                    "business": sorted(visible & form._business_proofs),
+                }
             messages[1]["content"] = json.dumps(
                 {
                     "control": form.target.model_dump(),
                     "context": form.context.model_dump(),
+                    **plan,
                     **({"association_focus": focus_for(form)} if association else {}),
                     "chapters": [{k: v for k, v in row.items() if k != "document_revision_id"} for row in rows],
                     **(
@@ -2155,6 +2202,7 @@ class InteractiveAssistant:
                     persist_bound and explaining and not form.refresh and editable and form.analysis_set_id
                     and not form.release_id and current and current["validity_status"] == "valid"
                     and chosen and answer["confidence"] >= 0.7
+                    and control_proof_complete(form, answer["explanation"], chosen)
                 ):
                     from .explanation_batches import binding_reference, store_bound_explanation
 
