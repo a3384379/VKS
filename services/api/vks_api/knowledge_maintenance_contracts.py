@@ -132,6 +132,8 @@ class MaintenanceChange(Form):
 
 
 class MaintenanceRun(Form):
+    prototype_title: str | None = None
+    changed_title: str | None = None
     changes: list[MaintenanceChange] = Field(default_factory=list)
     run_id: UUID
     job_id: UUID
@@ -174,3 +176,4 @@ class AutopilotStatus(Form):
     selection_version: int
     model_ready: bool
     recent: list[MaintenanceRun]
+    next_before: UUID | None = None

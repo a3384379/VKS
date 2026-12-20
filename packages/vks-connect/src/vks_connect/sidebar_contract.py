@@ -77,6 +77,8 @@ def sidebar_page(*, offline=False):
 
     page = files("vks_connect").joinpath("sidebar.html").read_text(encoding="utf-8")
     js, css = markdown_assets()
+    # The host theme must win over article selectors, including those with IDs.
+    css = "@layer reader {" + css + "}"
     if offline:
         page = page.replace("VKS 知识工作台", "VKL 离线成品库").replace('appInfo: {name: "VKS"', 'appInfo: {name: "VKL"')
     return page.replace("__VKS_CONNECTOR_VERSION__", CONNECTOR_VERSION, 1).replace(

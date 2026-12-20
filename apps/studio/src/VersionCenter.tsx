@@ -5,6 +5,7 @@ import {
   type FormEvent,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,7 @@ import { exactLocationUrl, type Route } from "./studioNavigation";
 import { MarkdownReadingContext, RichMarkdown } from "./RichMarkdown";
 import { DocumentArticleOutline, DocumentArticleTitle } from "./DocumentArticle";
 import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
+import { mountReading } from "../../../packages/markdown-runtime/src/readingTools";
 import { articleScrollRoot, scrollToDocumentSection } from "../../../packages/markdown-runtime/src/document-reading";
 import type { HistoricalPackage } from "./HistoricalPrototype";
 import type { GraphScenario } from "./businessGraph";
@@ -1796,6 +1798,18 @@ function VersionReading({
           query
       : "",
   );
+  useLayoutEffect(() => {
+    const article = articleReader.current;
+    if (tab !== "documents" || !article || !active || !document?.value) return;
+    // Keep paper colors and related links inside this historical document.
+    return mountReading(article, article, active.revision_id, () =>
+      (catalog?.value ?? []).map((entry) => ({
+        id: entry.revision_id,
+        title: entry.title,
+        open: () => chooseDocument(entry.stable_id),
+      })),
+    );
+  }, [tab, active?.revision_id, document?.value, catalog?.value, packageId]);
   const documentSections = (document?.value?.sections || []).map((section) => ({
     id: section.entity_id,
     revision_id: section.entity_revision_id,

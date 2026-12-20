@@ -152,7 +152,7 @@ def _run_state(job, checkpoint):
     return checkpoint.get("state", "completed")
 
 
-def run_projection(service, s, actor, run):
+def run_projection(service, s, actor, run, *, compact=False):
     from .knowledge_graph_notes import note_changes
 
     job = s.get(Job, run.job_id)
@@ -160,13 +160,13 @@ def run_projection(service, s, actor, run):
     checkpoint = run.checkpoint_json
     if job is None or event is None or not _event_access(service, s, actor, run.project_id, event):
         raise _missing()
-    ids = [
-        rid
-        for rid in checkpoint.get("new_revision_ids", [])
-        if service._visible_revision(s, actor, run.project_id, s.get(Revision, rid))
+    visible = [
+        row for rid in checkpoint.get("new_revision_ids", [])
+        if (row := s.get(Revision, rid)) and service._visible_revision(s, actor, run.project_id, row)
     ]
+    ids = [row.id for row in visible]
     assessment_ids = []
-    if checkpoint.get("assessment_ids"):
+    if not compact and checkpoint.get("assessment_ids"):
         from .knowledge_assessments import authorize_history_id
 
         for aid in checkpoint["assessment_ids"]:
@@ -181,7 +181,13 @@ def run_projection(service, s, actor, run):
         else step
         for step in checkpoint.get("steps", [])
     ]
+    point = s.get(Revision, checkpoint["prototype_point"]) if checkpoint.get("prototype_point") else None
+    title = point.name if point and point.project_id == run.project_id and service._visible_revision(
+        s, actor, run.project_id, point
+    ) else None
     return {
+        "prototype_title": title,
+        "changed_title": visible[0].name if visible else None,
         "run_id": run.id,
         "job_id": job.id,
         "rule_id": run.rule_id,
@@ -192,7 +198,7 @@ def run_projection(service, s, actor, run):
         "steps": steps,
         "assessment_ids": assessment_ids,
         "new_revision_ids": ids,
-        "changes": note_changes(service, s, actor, run.project_id, checkpoint, ids, assessment_ids),
+        "changes": [] if compact else note_changes(service, s, actor, run.project_id, checkpoint, ids, assessment_ids),
         "change_set_id": checkpoint.get("change_set_id"),
         "release_id": checkpoint.get("release_id"),
         "created_at": run.created_at,

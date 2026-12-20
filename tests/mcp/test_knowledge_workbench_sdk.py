@@ -192,6 +192,12 @@ async def test_full_workbench_apply_replay_and_compensation(materials, transport
                 **auto, "operation": "check", "expected_version": status["version"], "idempotency_key": "sdk-auto",
             })
             assert not started["enabled"] and started["recent"][0]["job_id"]
+            page = await call("configure_knowledge_maintenance", {**auto, "operation": "status", "compact": True})
+            assert page["recent"][0]["run_id"] == started["recent"][0]["run_id"]
+            older = await call("configure_knowledge_maintenance", {
+                **auto, "operation": "status", "compact": True, "before": page["recent"][0]["run_id"],
+            })
+            assert older["recent"] == []
             maintenance = await call("configure_knowledge_maintenance", {
                 "project_id": pid, "operation": "save", "idempotency_key": "sdk-rule", "name": "SDK maintenance",
                 "enabled": True, "scope": {"target_document_ids": [actual[0]["id"]]}, "trigger": "manual",

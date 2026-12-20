@@ -740,3 +740,34 @@ def test_graph_quotes_require_a_business_topic_not_just_a_common_suffix():
     assert on_topic("收费项目管理", "保存契约", "删除或停用收费项目时需检查房间设置。")
     assert not on_topic("预存记录", "物业催缴前端业务说明", "提交由服务端重新查最新欠费和接收人。")
     assert not on_topic("催缴设置", "收费设置", "本次设置操作已完成。")
+
+
+def test_compact_autopilot_history_is_bounded_and_stable(pilot, monkeypatch):
+    owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
+    from vks_api import knowledge_graph_notes
+    from vks_api.knowledge_autopilot import Run
+
+    result = _data(mutate("/autopilot", {"analysis_set_id": aid, "operation": "check", "expected_version": 0}))
+    with service.db() as s:
+        run = s.get(Run, result["recent"][0]["run_id"])
+        for _ in range(22):
+            job = service._new_job(s, owner, pid, "knowledge_maintenance", {"run_id": uid()})
+            s.add(Run(id=uid(), project_id=pid, analysis_set_id=aid, owner_id=run.owner_id,
+                      rule_id=run.rule_id, rule_version=run.rule_version, job_id=job.id, input_sha256=uuid4().hex * 2,
+                      event_id=run.event_id, root_event_id=run.root_event_id, round=1, created_at=run.created_at))
+
+    def forbidden(*args):
+        pytest.fail("detail projection on compact path")
+
+    monkeypatch.setattr(knowledge_graph_notes, "note_changes", forbidden)
+    params = {"analysis_set_id": aid, "compact": True}
+    seen = set()
+    for size in (8, 8, 7):
+        page = _data(web.get(prefix + "/autopilot", params=params, headers=auth))
+        ids = {item["run_id"] for item in page["recent"]}
+        assert len(ids) == size and not seen.intersection(ids)
+        seen |= ids
+        params["before"] = page["next_before"]
+    assert params["before"] is None
+    params["before"] = uid()
+    assert web.get(prefix + "/autopilot", params=params, headers=auth).status_code == 404
