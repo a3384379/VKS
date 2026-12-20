@@ -18,6 +18,10 @@ const causes: Record<string, string> = {
   VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",
   VKS_FORBIDDEN: "当前权限或模型设置不允许处理该项，已保留原关联",
   NO_DOCUMENT_EVIDENCE: "空白章节暂未找到可用于补写的其他文档",
+  LOW_CONFIDENCE: "已找到相关章节，但模型置信度不足，未保存",
+  BINDING_NOT_CONFIRMED: "候选依据未通过关联校验，已保留原关联",
+  EXPLANATION_NOT_SAVED: "讲解未通过保存条件，已保留原内容",
+  VKS_DUPLICATE_MATERIAL: "已有相同核对资料，未重复导入或重新启用",
   NO_DIRECT_ANSWER: "未找到可直接采用的答案，已保留原内容",
   IDENTICAL_DOCUMENTS: "发现正文完全相同的文档，已保留各自的引用与版本",
   VKS_INVALID_EVIDENCE: "引文无法与当前资料逐字对应，已保留原文",
@@ -34,8 +38,12 @@ function outcome(run: Run) {
   const repaired = completed(run, "repair_graph_effect");
   if (repaired && run.state === "completed" && !run.changes?.length && !run.new_revision_ids.length) return "已修复 " + repaired + " 条图谱数据变化";
   if (run.changes?.length) return "已维护 " + run.changes.length + " 处业务依据";
+  const refreshed = completed(run, "refresh_citation");
+  if (refreshed) return "已复核并更新 " + refreshed + " 条过期引用";
   const inspected = completed(run, "inspect_prototype");
   if (inspected) return "已补充 " + inspected + " 处原型界面依据";
+  const supplements = completed(run, "supplement_binding");
+  if (supplements) return "已关联 " + supplements + " 条现有原型依据";
   const updates = [];
   if (run.new_revision_ids.length) updates.push("已更新 " + run.new_revision_ids.length + " 项内容");
   if (completed(run, "refresh_binding")) updates.push("已更新原型关联");
@@ -51,6 +59,8 @@ function completed(run: Run, action: string) {
 }
 function summary(run: Run) {
   const parts = [];
+  const added = completed(run, "supplement_binding");
+  if (added) parts.push("新增 " + added + " 条依据，保留有效关联");
   const repaired = completed(run, "repair_graph_effect");
   if (repaired) parts.push("图谱已清理 " + repaired + " 项");
   const questions = completed(run, "document_question");

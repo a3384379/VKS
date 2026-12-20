@@ -169,6 +169,43 @@ def control_facts(module, captions):
     return list(dict.fromkeys(facts))[:12]
 
 
+def host_facts(script, route, pages, modules):
+    """Trace literal loader declarations and separately mounted examples, never runtime state."""
+    if not route.endswith(".html") or "new URLSearchParams(" not in script:
+        return []
+    defaults = re.findall(r"""\.get\(['"]route['"]\)\s*\|\|\s*['"]([\w./-]{1,100})['"]""", script)
+    prefixes = re.findall(r"""\bprefix\s*=\s*['"]([\w./-]{1,180}/)['"]""", script)
+    if len(defaults) != 1 or len(prefixes) != 1 or ".." in prefixes[0].split("/"):
+        return []
+    if not (re.search(r"""\.get\(['"]component['"]\)""", script) and ".components" in script
+            and ".modules[" in script and "OfflinePrototype.mount(" in script):
+        return []
+    facts = [
+        f"加载脚本读取 route，未提供时声明的默认值为 {defaults[0]}。另读取 component 参数。"
+        "这是动态预览入口，具体展示内容应按当前参数核对，不能把所有组件视为同时出现。",
+        "脚本引用组件清单与模块集合。资源缺失提示属于异常分支，不能据此判断当前已经发生故障。",
+    ]
+    folder = route.lstrip("/")[:-5] + "/"
+    examples = []
+    for path in sorted(pages):
+        if not path.startswith(folder) or not re.fullmatch(r"[\w./-]+", path) or ".." in path.split("/"):
+            continue
+        entries = re.findall(r'"entry"\s*:\s*"([\w./-]{1,300}\.vue)"', pages[path].get("html", "")[:120000])
+        if len(entries) != 1 or not entries[0].startswith(prefixes[0]) or ".." in entries[0].split("/"):
+            continue
+        module = modules.get(entries[0])
+        if not module or not (names := labels(module.get("template", ""))):
+            continue
+        examples.append((entries[0], path, names))
+        if len(examples) == 64:
+            break
+    if examples:
+        facts.append("以下为同目录下独立预览页的入口与模板文字，仅供分别定位，不能证明当前已选中或可办理对应业务。")
+        for entry, path, names in sorted(examples, key=lambda x: -len(x[2]))[:6]:
+            facts.append(f"独立页 {path} 声明入口 {entry}，模板包含“{'、'.join(names[:5])}”。")
+    return facts
+
+
 def inspect_pages(raw, routes):
     """Use exact module identities and direct importers, never a filename-only join."""
     pages, modules, resources = unpack(raw)
@@ -207,6 +244,7 @@ def inspect_pages(raw, routes):
                     parser.add(text.strip(" ·"))
                 if len(parser.values) >= 2:
                     captions = parser.values
+                    facts = host_facts(script, route, pages, modules)
                     break
         if len(captions) >= 2:
             found[route] = captions, outer, facts
@@ -214,7 +252,26 @@ def inspect_pages(raw, routes):
 
 
 def marker(item):
-    return sha(canonical([item["package_id"], item["target"]["route"]]))[:24]
+    target = item["target"]
+    identity = target["route"] if target.get("selector", "body") == "body" else target
+    return sha(canonical([item["package_id"], identity]))[:24]
+
+
+def inspect_targets(raw, items):
+    from .static_evidence import inspect_site, site_files
+
+    if len(raw) > MAX_BYTES:
+        return {}
+    targets = {marker(item): item["target"] for item in items}
+    try:
+        files = site_files(raw)
+        if files:
+            return inspect_site(files, targets, labels)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, AssertionError):
+        return {}
+    routes = {k: t["route"] for k, t in targets.items() if t["selector"] == "body"}
+    evidence = inspect_safely(raw, routes.values())
+    return {k: evidence[path] for k, path in routes.items() if path in evidence}
 
 
 def chapter(item, captions, outer, facts):
@@ -272,9 +329,9 @@ def available(service, s, actor, pid, aid, items):
             package = s.get(Artifact, package_id)
             if not safe_package(s, pid, package):
                 continue
-            routes = [x["target"]["route"] for x in items if x["package_id"] == package_id]
-            expected[package_id] = inspect_safely(service.read_artifact(package), routes)
-        evidence = expected[package_id].get(item["target"]["route"])
+            routes = [x for x in items if x["package_id"] == package_id]
+            expected[package_id] = inspect_targets(service.read_artifact(package, session=s), routes)
+        evidence = expected[package_id].get(key)
         if evidence and row.content.strip() == chapter(item, *evidence).strip():
             found[key] = row
     return found
@@ -302,10 +359,9 @@ def eligible(s, item):
 
     edge = s.get(Relation, item["id"])
     return (
-        item["origin"] == "model"
-        and item["target"]["selector"] == "body"
-        and edge
-        and not edge.manual_lock
+        edge
+        and ((item["origin"] == "model" and not edge.manual_lock)
+             or (item["origin"] == "manual" and item["validity_status"] == "valid" and bool(item["sections"])))
         and not edge.excluded
     )
 
@@ -349,7 +405,8 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         package_id = group[0]["package_id"]
         group = [x for x in group if x["package_id"] == package_id][:16]
         existing = available(service, s, actor, pid, aid, group)
-        if marker(group[0]) in existing:
+        reuse = marker(group[0]) in existing
+        if reuse and group[0]["validity_status"] != "valid":
             return False
         package = s.get(Artifact, package_id)
         if not safe_package(s, pid, package):
@@ -358,9 +415,32 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
             gap_model_config(service, actor, pid, session=s)
         except DomainError:
             return False
-        routes = {x["target"]["route"]: x for x in group if marker(x) not in existing}
-        raw = service.read_artifact(package)
-    evidence = inspect_safely(raw, routes)
+        routes = {marker(x): x for x in group if marker(x) not in existing}
+        raw = service.read_artifact(package, session=s) if not reuse else None
+    if reuse:
+        def reconnect(s, job, run, principal, config, state):
+            analysis = s.get(Analysis, aid)
+            service._version(analysis.selection_version, version)
+            active = executor_links(service, s, principal, pid, aid)
+            if group[0] not in active or not eligible(s, group[0]):
+                return False
+            if not attach_supplements(service, s, principal, pid, analysis, group[:1]):
+                return False
+            analysis.selection_version += 1
+            service.audit(s, principal, pid, "prototype.supplement", run.id)
+            s.flush()
+            release = MaterialService(service).save_workspace_version(
+                principal, pid, SaveMaterialVersion.model_construct(
+                    analysis_set_id=aid, name="自动维护 · 复用原型依据",
+                    expected_selection_version=analysis.selection_version
+                ), "maintenance." + run.id, session=s,
+            )
+            state["release_id"] = release["id"]
+            state["steps"] = [*state.get("steps", []), step("supplement_binding"), step("save_snapshot")]
+            return True
+
+        return executor._change(reconnect)
+    evidence = inspect_targets(raw, routes.values())
     if not evidence:
         return False
     title = "原型界面核对记录"
@@ -398,6 +478,8 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
             None,
             maintenance_origin=run_origin(run),
         )
+        s.flush()
+        added = attach_supplements(service, s, principal, pid, analysis, group)
         release = manager.save_workspace_version(
             principal,
             pid,
@@ -414,14 +496,138 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         state["steps"] = [
             *state.get("steps", []),
             *[step("inspect_prototype") for _ in chapters],
+            *[step("supplement_binding") for _ in range(added)],
             step("save_snapshot"),
         ]
         return True
 
-    return executor._change(write)
+    try:
+        return executor._change(write)
+    except DomainError as error:
+        if error.code != "VKS_DUPLICATE_MATERIAL":
+            raise
+        # A restored draft may intentionally omit a package from a later snapshot.
+        # Never reactivate that package or bypass the user's exclusion.
+        executor._record_step(step("inspect_prototype", "skipped", code=error.code))
+        return False
 
 
 def executor_links(service, session, actor, pid, aid):
     from .interactive_ai import InteractiveAssistant
 
     return InteractiveAssistant(service).links.bindings(actor, pid, aid, session=session)
+
+
+def attach_supplements(service, s, actor, pid, analysis, group):
+    from sqlalchemy import select
+
+    from .models import Artifact, Relation, Revision
+    from .prototype_edit import _evidence, _write_relation
+
+    preserved = [x for x in group if x["validity_status"] == "valid"]
+    verified = available(service, s, actor, pid, analysis.id, preserved)
+    count = 0
+    for item in preserved:
+        section = verified.get(marker(item))
+        if not section:
+            continue
+        point = s.get(Revision, item["point_revision_id"])
+        # A shared point would change the evidence set of unrelated, healthy bindings.
+        if s.scalar(select(Relation.id).where(
+            Relation.analysis_set_id == analysis.id,
+            Relation.to_revision_id == point.id,
+            Relation.relation_type == "has_business_point",
+            Relation.id != item["id"], ~Relation.excluded,
+        ).limit(1)):
+            continue
+        edges = list(s.scalars(select(Relation).where(
+            Relation.analysis_set_id == analysis.id,
+            Relation.from_revision_id == point.id,
+            Relation.relation_type == "supported_by_section",
+        )))
+        if any(e.to_revision_id == section.id for e in edges):
+            continue
+        if {e.to_revision_id for e in edges if not e.excluded} != {x["revision_id"] for x in item["sections"]}:
+            continue
+        ev = _evidence(s, analysis, section, s.get(Artifact, section.artifact_id))
+        edge = _write_relation(s, analysis, point, section, "supported_by_section", ev, origin="prototype_inspection")
+        edge.manual_lock = False
+        count += 1
+    return count
+
+
+def citation_survives(old, current, point):
+    if old.entity_id != current.entity_id or old.name != current.name:
+        return False
+    if old.content == current.content:
+        return True
+    # Only an explicit navigational pointer may survive an edit below its introduction.
+    return bool(
+        point
+        and re.fullmatch(
+            r"(?:「[^「」。！？\n]{1,60}」的)?"
+            r"(?:(?:操作|步骤|范围|说明|流程|条件|原文|详情|用法|适用|指南|章节|资料|文档|[、及与和]){0,24})"
+            r"(?:参见|详见|见)「"
+            + re.escape(current.name) + r"」。\s*\[1\]", point.content.strip()
+        )
+        and len(old.content.split("\n\n")) > 1
+        and old.content.split("\n\n")[:2] == current.content.split("\n\n")[:2]
+    )
+
+
+def refresh_citations(executor, pid, aid, version, rows, step):
+    """Revalidate migrated, locked pointers only when the cited basis survived."""
+    from sqlalchemy import select
+
+    from .materials import MaterialService, SaveMaterialVersion
+    from .models import Analysis, Artifact, Evidence, Relation, Revision
+    from .prototype_edit import _evidence
+
+    service = executor.service
+    expected = {(x["point_revision_id"], ref["revision_id"]) for x in rows
+                if x["origin"] == "manual" and x["validity_status"] == "valid"
+                for ref in x["sections"]}
+    if not expected:
+        return False
+
+    def write(s, job, run, actor, config, state):
+        analysis = s.get(Analysis, aid)
+        service._version(analysis.selection_version, version)
+        repaired = []
+        for edge in s.scalars(select(Relation).where(
+            Relation.project_id == pid, Relation.analysis_set_id == aid, Relation.manual_lock,
+            Relation.relation_type == "supported_by_section", ~Relation.excluded,
+            Relation.validity_status == "stale",
+        )):
+            if (edge.from_revision_id, edge.to_revision_id) not in expected:
+                continue
+            current = s.get(Revision, edge.to_revision_id)
+            proofs = [s.get(Evidence, key) for key in edge.evidence_ids]
+            prior = [p for p in proofs if p and p.project_id == pid and p.stable_key.startswith("prototype.")]
+            if len(prior) != 1 or not any(p and p.stable_key == "document-edit." + current.id for p in proofs):
+                continue
+            old = s.get(Revision, prior[0].stable_key.split(".", 1)[1])
+            if not old or old.entity_id != current.entity_id or not service._visible_revision(s, actor, pid, old):
+                continue
+            if not citation_survives(old, current, s.get(Revision, edge.from_revision_id)):
+                continue
+            ev = _evidence(s, analysis, current, s.get(Artifact, current.artifact_id))
+            edge.evidence_ids = [ev if key == prior[0].id else key for key in edge.evidence_ids]
+            edge.validity_status = "valid"
+            edge.row_version += 1
+            repaired.append(edge.id)
+        if not repaired:
+            return False
+        analysis.selection_version += 1
+        service.audit(s, actor, pid, "prototype.citations.refresh", run.id)
+        s.flush()
+        release = MaterialService(service).save_workspace_version(
+            actor, pid, SaveMaterialVersion.model_construct(
+                analysis_set_id=aid, name="自动维护 · 复核章节引用", expected_selection_version=analysis.selection_version
+            ), "maintenance." + run.id, session=s,
+        )
+        state["release_id"] = release["id"]
+        state["steps"] = [*state.get("steps", []), *[step("refresh_citation") for _ in repaired], step("save_snapshot")]
+        return True
+
+    return executor._change(write)

@@ -4,7 +4,7 @@ from .explanation_batches import binding_reference, readable_capabilities, saved
 from .interactive_ai import ExplanationInput, InteractiveAssistant, ReassociationInput
 from .materials import MaterialService, SaveMaterialVersion
 from .models import Analysis, KnowledgeOriginEvent, Relation
-from .prototype_evidence import available, eligible, investigate, marker
+from .prototype_evidence import available, eligible, investigate, marker, refresh_citations
 from .reassociation_batches import pending_migration
 from .service import DomainError, canonical, sha
 
@@ -12,6 +12,27 @@ from .service import DomainError, canonical, sha
 def deferred_explanations(valid, saved, tried):
     """One final pass for unresolved lectures after all independent work has run."""
     return [item for item in valid if item["id"] not in saved and tried.count(item["id"]) == 1]
+
+
+def verification_instruction(deferred):
+    # Do not reveal the size or shape of a baseline withheld by source policy.
+    structure = (
+        "长篇说明用 Markdown 二级标题（行首 ## 和空格），"
+        "逐节核对功能定位、入口与前提、可见信息、操作条件、异常提示、结果核验和依据限制。"
+        "保留有依据的小节、示例和计算表。每节分别给出对应原文引用和可执行的核对方法。"
+        "若原稿有跨页面示例，区分参考示例与当前页面实际能力，不把示例当成当前业务结论。"
+        "禁止为补全结构虚构行为或重复填充。"
+    )
+    focus = (
+        "重新核对页面本身。若承载的是动态内容，区分容器、可选组件与加载失败的提示。"
+        "可以确认容器的界面职责时，明确区分能验证的显示内容与无法判断的业务结果。"
+        if deferred else ""
+    )
+    return (
+        "核对原型路径、模板文字和现有章节是否属于同一页面或组件。引用直接支持它的章节，"
+        "保留原有且可核实的业务细节。区分上层页面与当前组件。原关联的独立业务参考应逐章保留，不能混为当前页面的规则。"
+        "静态文案不能证明实际运行状态。没有直接证据时不要确认。" + structure + focus
+    )
 
 
 def maintain_prototype(executor, actor, pid, aid, version, step):
@@ -30,6 +51,10 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             return False
         validate(s)
         rows = [b for b in engine.links.bindings(actor, pid, aid, session=s) if not b["excluded"]]
+    if refresh_citations(executor, pid, aid, version, rows, step):
+        return True
+    with executor.reader.db() as s:
+        validate(s)
         stale = [
             b
             for b in rows
@@ -42,6 +67,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         caps = readable_capabilities(service, s, actor, pid)
         event = s.get(KnowledgeOriginEvent, run.event_id)
         tried = event.inputs_json.get("prototype_tried", [])
+        blocked = [b for b in stale if tried.count(b["id"]) == 1]
         stale = [b for b in stale if b["id"] not in tried]
         saved = saved_explanations(service, s, pid, [binding_reference(b) for b in valid], caps)
         missing = [b for b in valid if b["id"] not in saved and b["id"] not in tried]
@@ -49,13 +75,14 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         candidates = (missing + stale) if len(tried) % 2 else (stale + missing)
         deferred = not candidates
         if deferred:
-            if not event.inputs_json.get("prototype_first") or not tried or len(tried) >= config.limits.max_model_calls - 1:
+            if not event.inputs_json.get("prototype_first") or not tried or len(tried) >= 512:
                 return False
             unresolved = [b for b in deferred_explanations(valid, saved, tried) if eligible(s, b)]
+            unresolved.extend(b for b in blocked if eligible(s, b))
             verified = available(service, s, actor, pid, aid, unresolved)
             candidates = [
                 b for b in unresolved if marker(b) in verified
-                and verified[marker(b)].id in binding_reference(b)["section_ids"]
+                and (b["validity_status"] == "stale" or verified[marker(b)].id in binding_reference(b)["section_ids"])
             ]
             if not candidates:
                 return False
@@ -66,13 +93,15 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         evidence_id = direct.id if direct else None
         caption = direct.name.split(" · 原型核对")[0] if direct else ""
         if evidence_id and evidence_id not in ref["section_ids"]:
-            reassociating = True
+            if not reassociating:
+                evidence_id = None
+                caption = ""
     if not evidence_id and investigate(executor, actor, pid, aid, version, candidates, step):
         return True
     key = sha(canonical(ref))
     if executor._claim_model("prototype." + key, key) is not True:
         return False
-    if len(tried) < config.limits.max_model_calls - 1:
+    if len(tried) < 512:
         executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=[*tried, item["id"]]))
     target = item["target"]
     options = {
@@ -88,15 +117,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 **options,
                 mode="documents",
                 additional_section_revision_ids=[evidence_id] if evidence_id else [],
-                instruction=(
-                    "核对原型路径、模板文字和现有章节是否属于同一组件。只引用直接支持当前组件的章节，"
-                    "保留原有且可核实的业务细节。区分上层页面与当前组件，排除其他页面的规则。"
-                    "只保留当前原型能证实的界面职责、可核对内容与操作边界。没有直接证据时不要确认。"
-                ) if evidence_id else "",
+                instruction=verification_instruction(deferred) if evidence_id else "",
                 binding_id=item["id"],
                 binding_version=item["binding_version"],
                 point_revision_id=item["point_revision_id"],
             )
+            form._maintenance = True
             result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=bool(evidence_id))
             if evidence_id:
                 done = result["can_confirm"] and any(
@@ -113,6 +139,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 expected = result["selection_version"]
                 binding_id = result["binding_id"]
         else:
+            if evidence_id:
+                options["context"]["section_title"] = "仅讲解当前页面或控件的核对与操作边界。优先引用原型核对章节，区分演示与真实处理。"
             if deferred:
                 options["context"] = {
                     **options["context"], "page_title": caption,
@@ -128,7 +156,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                         **options["context"], "page_title": caption,
                         "section_title": "按当前组件可见的界面内容说明核对步骤，区分上层操作和未证实的结果",
                     }
-                engine.run(actor, pid, ExplanationInput(**options), validate_scope=validate, persist_bound=True)
+                result = engine.run(
+                    actor, pid, ExplanationInput(**options), validate_scope=validate, persist_bound=True
+                )
                 with executor.reader.db() as s:
                     validate(s)
                     done = bool(saved_explanations(service, s, pid, [ref], readable_capabilities(service, s, actor, pid)))
@@ -144,7 +174,13 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         executor._record_step(step("prototype", "waiting_input", code=error.code))
         return False
     if not done:
-        executor._record_step(step("prototype", "waiting_input", code="NO_DIRECT_ANSWER"))
+        reason = "NO_DIRECT_ANSWER"
+        if result.get("sections"):
+            if result["confidence"] < 0.7:
+                reason = "LOW_CONFIDENCE"
+            else:
+                reason = "BINDING_NOT_CONFIRMED" if reassociating else "EXPLANATION_NOT_SAVED"
+        executor._record_step(step("prototype", "waiting_input", code=reason))
         return False
 
     def save(s, job, run, principal, policy, checkpoint):

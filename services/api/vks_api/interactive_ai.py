@@ -20,7 +20,7 @@ from datetime import date as Date
 from typing import Annotated, Literal
 
 from fastapi import Depends, Request
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 from sqlalchemy import select
 
 from . import ai_gateway
@@ -90,6 +90,7 @@ class AssistanceInput(Input):
 
 
 class ReassociationInput(AssistanceInput):
+    _maintenance: bool = PrivateAttr(default=False)
     instruction: str = Field(default="", max_length=4000)
     additional_section_revision_ids: list[Ref] = Field(default_factory=list, max_length=12)
     binding_id: Ref | None = None
@@ -339,6 +340,49 @@ def formula_evidence(index, anchors):
         if re.search(r"公式|计价|计算", row["name"]):
             found.update((sibling["revision_id"], sibling) for sibling in chapter_siblings(index, row))
     return list(found.values())
+
+
+def preserved_sources(context, chapters):
+    """Require real content from unchanged, currently authorized citations; skip empty headings."""
+    available = {row["revision_id"] for row in chapters if row["content"].strip()}
+    return list(dict.fromkeys(
+        item["revision_id"] for item in context
+        if not item["changed"] and item["revision_id"] in available
+    ))
+
+
+def cited_sources(text, ordered):
+    from .association_text import prose_numbers
+
+    return {ordered[int(n) - 1] for n in prose_numbers(text) if len(n) <= 2 and 0 < int(n) <= len(ordered)}
+
+
+def section_recall(index, label, baseline, direct):
+    """Retrieve independent sources per topic from the already authorized model corpus."""
+    subjects = [label]
+    if baseline:
+        subjects.extend(re.findall(r"(?m)^#{1,6}[ \t]+([^\n]{2,100})$", baseline["summary"])[:12])
+    for row in direct:
+        subjects.extend(re.findall(r"模板包含“([^”]{2,150})”", row["content"])[:6])
+    picked, seen, counts = [], {row["revision_id"] for row in direct}, Counter()
+    for title in dict.fromkeys(subjects):
+        query = tokens(title)
+        if len(query) < 2:
+            continue
+        for row in index.rank(query, label=title)[:12]:
+            rid, doc = row["revision_id"], row["document_revision_id"]
+            if rid in seen or counts[doc] >= 2 or "· 原型核对 " in row["name"]:
+                continue
+            overlap = query.keys() & tokens(row["name"] + " " + row["content"][:5000]).keys()
+            if len(overlap) < max(2, (len(query) + 2) // 3):
+                continue
+            seen.add(rid)
+            counts[doc] += 1
+            picked.append(row)
+            break
+        if len(picked) >= 8:
+            break
+    return picked
 
 
 def guided_candidates(index, form, *, limit=18, per_document=12):
@@ -1455,7 +1499,7 @@ class InteractiveAssistant:
                     }
         association = not (question or explaining)
         retrieval_form = focus_query(form) if association else form
-        if guided and form.instruction.strip():
+        if guided and form.instruction.strip() and not form._maintenance:
             retrieval_form = retrieval_form.model_copy(
                 update={
                     "context": retrieval_form.context.model_copy(
@@ -1572,6 +1616,8 @@ class InteractiveAssistant:
                 # even indirectly through the list of chosen sources.
                 if not current or original_for_model is not None:
                     formula_rows = formula_evidence(index, retained_formulas)
+            if form._maintenance:
+                retrieval_form = form.model_copy(update={"instruction": ""})
             focused = guided_candidates(
                 index,
                 retrieval_form,
@@ -1583,6 +1629,12 @@ class InteractiveAssistant:
                 if current and original_for_model is None and not form.instruction.strip()
                 else []
             )
+            if form._maintenance and additional_ids:
+                extra = section_recall(
+                    index, form.target.label, original_for_model,
+                    [row for row in chapters if row["revision_id"] in additional_ids],
+                )
+                focused = [*extra, *focused]
             required_sections = {
                 row["revision_id"] for row in focused if row.get("required_in_request")
             } | additional_ids | {row["revision_id"] for row in formula_rows}
@@ -1642,6 +1694,23 @@ class InteractiveAssistant:
                 "有底稿时只改需更新之处。若旧依据不再适用，在 unknowns 说明。"
                 "正文编号须按本次输出的 section_revision_ids 重新排列，不能沿用旧编号。"
             )
+        preserved = []
+        required_order = []
+        if guided and form._maintenance:
+            preserved = preserved_sources(revision_context, chapters)
+            required_order = list(dict.fromkeys([*form.additional_section_revision_ids, *preserved]))
+            if len(required_order) > 12:
+                failure("VKS_LIMIT_EXCEEDED", "逐节核对所需引用超过单次关联上限，原关联未修改", 422)
+            messages[0]["content"] += (
+                "\nmaintenance_sources 列出原关联中已逐一核对、正文未变的章节。"
+                "逐一核对这些章节并在正文对应小节标注编号，不可仅在末尾列出。"
+                "它们构成原说明的业务参考部分，不要求这些例子在当前页面运行。"
+                "逐章交代有依据的具体条件、规则和例外，不要用独立预览页清单代替原业务示例。"
+                "如果依据确实不适用，放弃确认，不能强行引用。"
+                "\n按原说明逐节核查。将独立示例与入口机制分层说明，逐项标明章节引文。"
+                "有明确文档支持的跨页示例应作为独立参考小节保留，注明不是当前入口的办理步骤。"
+                "逐节解释核对对象、前提、依据和不能推断的结果，不能以概括替代具体示例。"
+            )
         if revision_context and not original_for_model and not previous_preview and focus_for(form)["level"] == "module":
             messages[0]["content"] += (
                 "\n本次需从当前原文重建模块说明。除非用户要求精简，按独立业务环节分节展开，"
@@ -1665,11 +1734,19 @@ class InteractiveAssistant:
                     **(
                         {
                             "writing_instruction": form.instruction,
+                            **({
+                                "maintenance_sources": preserved,
+                                "citation_plan": [
+                                    {"number": n, "revision_id": rid, "name": authorized[rid]["name"],
+                                     "scope": "入口核对" if rid in additional_ids else "原章节独立参考"}
+                                    for n, rid in enumerate(required_order, 1)
+                                ],
+                            } if preserved else {}),
                             **({"revision_context": [
                                 {"revision_id": item["revision_id"], "changed": item["changed"]}
                                 for item in revision_context
                             ]} if revision_context else {}),
-                            "additional_section_revision_ids": form.additional_section_revision_ids,
+                            "additional_section_revision_ids": required_order or form.additional_section_revision_ids,
                             "existing_binding": {
                                 **{k: original_for_model[k] for k in ("title", "summary")},
                                 "section_revision_ids": [row["revision_id"] for row in original_for_model["sections"]],
@@ -1925,6 +2002,11 @@ class InteractiveAssistant:
                 ):
                     raise DomainError("VKS_INVALID_EVIDENCE", "模型正文含有无对应原文的引用编号，请重新生成",
                                       details={"reason_code": "unmapped_citation"})
+                if guided and form._maintenance:
+                    required = set(preserved_sources(prepared.revision_context or [], chapters))
+                    required.update(form.additional_section_revision_ids)
+                    if required - cited_sources(answer["explanation"], chosen):
+                        failure("VKS_INVALID_EVIDENCE", "原章节或新增依据未逐项引用，已保留原关联")
                 if guided and set(form.additional_section_revision_ids) - set(chosen):
                     failure("VKS_INVALID_EVIDENCE", "生成结果遗漏了新增关联章节，原关联未修改，请重新生成预览")
                 if (
