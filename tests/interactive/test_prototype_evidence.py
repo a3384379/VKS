@@ -112,3 +112,112 @@ def test_duplicate_labels_and_untrusted_package_paths_are_not_evidence():
     raw = pack("test.vue", {"test.vue": {"template": "<p>标题</p><p>内容</p>"}})
     assert not inspect_safely(raw + raw, ["/example.html"])
     assert not inspect_safely(raw, ["/example.html?input=data"])
+
+
+def test_static_site_control_identity_and_relative_navigation():
+    from vks_api.material_site import site_html
+    from vks_api.prototype_evidence import inspect_targets, marker
+
+    body = '<title>仓储工作区</title><a id="pick" href="../pick.html">领用记录</a>'
+    page = {"route": "/area/home.html", "selector": "#pick", "label": "领用记录"}
+    item = {"package_id": "test", "target": page}
+
+    def site(html):
+        return site_html("area/home.html", [("area/home.html", html.encode()), ("pick.html", b"<main/>")])
+
+    raw = site(body)
+    facts = inspect_targets(raw, [item])[marker(item)][2]
+    assert "链接" in facts[0] and "pick.html" in facts[1]
+    assert not inspect_targets(site(body + body), [item])
+    assert not inspect_targets(raw + b"<script></script>", [item])
+    assert not inspect_targets(site(body.replace('id="pick"', 'id="other" id="pick"')), [item])
+    for change in ({"label": "库存"}, {"route": "/../area/home.html"}, {"frame_path": ["other"]},
+                   {"state": "open"}, {"selector": ".pick"}):
+        other = {**item, "target": {**page, **change}}
+        assert marker(item) != marker(other)
+        assert not inspect_targets(raw, [other])
+
+
+def test_literal_action_help_is_bounded_to_page_and_ambiguous_definitions_are_ignored():
+    from vks_api.material_site import site_html
+    from vks_api.prototype_evidence import inspect_targets, marker
+
+    html = '<button data-action="find" id="go">查询库存</button><script src="menu.js"></script>'
+    code = '"find": {title: "查询", help: "先选仓库"}\n'
+    item = {"package_id": "stock", "target": {"route": "/home.html", "selector": "#go", "label": "查询库存"}}
+    for copies in (1, 2):
+        raw = site_html("home.html", [("home.html", html.encode()), ("menu.js", (code * copies).encode())])
+        facts = inspect_targets(raw, [item])[marker(item)][2]
+        assert ("先选仓库" in "".join(facts)) == (copies == 1)
+
+
+def test_changed_chapter_can_only_refresh_an_unchanged_navigation_pointer():
+    from types import SimpleNamespace
+    from vks_api.prototype_evidence import citation_survives
+
+    old = SimpleNamespace(entity_id="one", name="调拨", content="## 调拨\n\n适用范围\n\n旧正文")
+    new = SimpleNamespace(entity_id="one", name="调拨", content="## 调拨\n\n适用范围\n\n新正文")
+    pointer = SimpleNamespace(content="操作、适用条件与原文见「调拨」。[1]")
+    assert citation_survives(old, new, pointer)
+    assert citation_survives(old, new, SimpleNamespace(content="流程及步骤详见「调拨」。[1]"))
+    assert not citation_survives(old, new, SimpleNamespace(content="调拨无需确认，详见「调拨」。[1]"))
+    new.content = new.content.replace("适用范围", "变更范围")
+    assert not citation_survives(old, new, pointer)
+    new.content = old.content
+    new.entity_id = "other"
+    assert not citation_survives(old, new, pointer)
+
+
+def test_automatic_retry_does_not_opt_out_of_detail_loss_protection():
+    from vks_api.association_text import reassociation_detail_loss
+    from vks_api.knowledge_prototype_review import verification_instruction
+
+    baseline = "".join(f"## 第{i}步\n" + "核对所选项目与金额。" * 20 + "\n" for i in range(6))
+    for deferred in (True, False):
+        instruction = verification_instruction(deferred)
+        assert reassociation_detail_loss(baseline, "查看操作。", instruction)
+
+
+def test_dynamic_host_separates_loader_and_scoped_sibling_templates():
+    from vks_api.prototype_evidence import host_facts
+
+    script = """var q=new URLSearchParams(location.search),route=q.get('route')||'dispatch';
+    var prefix='stock/src/', allowed=d.components.filter(x=>bundle.modules[x]);
+    var component=q.get('component'); OfflinePrototype.mount('stock',{entry:component})"""
+    modules = {"stock/src/Pick.vue": {"template": "<h2>库位选择</h2>"}}
+    pages = {
+        "x/list/p.html": {"html": '{"entry":"stock/src/Pick.vue"}'},
+        "x/list/b.html": {"html": '{"entry":"stock/src/Pick.vue","entry":"bad.vue"}'},
+        "other/list/p.html": {"html": '{"entry":"stock/src/Pick.vue"}'},
+    }
+    result = "".join(host_facts(script, "/x/list.html", pages, modules))
+    assert "dispatch" in result and "库位选择" in result and "独立" in result
+    assert "other/list" not in result and "b.html" not in result
+    assert not host_facts(script + script, "/x/list.html", pages, modules)
+
+
+def test_section_recall_only_queries_disclosed_headings_and_avoids_duplicate_proofs():
+    from vks_api.interactive_ai import section_recall
+
+    class Index:
+        def rank(self, query, *, label):
+            return [
+                {"name": name, "document_revision_id": k, "revision_id": k, "content": name}
+                for k, name in enumerate(("仓库入口", "批次核对", "调拨条件", "无关信息"))
+            ]
+
+    direct = [{"revision_id": 0, "content": "模板包含“调拨条件”"}]
+    recalled = section_recall(Index(), "仓库入口", None, direct)
+    assert [r["revision_id"] for r in recalled] == [2]
+    recalled = section_recall(Index(), "仓库入口", {"summary": "## 批次核对\n## 批次核对"}, direct)
+    assert [r["revision_id"] for r in recalled] == [1, 2]
+
+
+def test_repaired_binding_requires_visible_unchanged_sources_and_real_citations():
+    from vks_api.interactive_ai import cited_sources, preserved_sources
+
+    context = [{"revision_id": i, "changed": i == "changed"} for i in ("a", "a", "gone", "empty", "changed", "b")]
+    rows = [{"revision_id": i, "content": " " if i == "empty" else "操作步骤"} for i in ("a", "b", "empty", "changed")]
+    assert preserved_sources(context, rows) == ["a", "b"]
+    assert cited_sources("正文[1]。示例 `[2]` 及 [2](url)", ["a", "b"]) == {"a"}
+    assert cited_sources("原文[2]，核对[1]。", ["a", "b"]) == {"a", "b"}

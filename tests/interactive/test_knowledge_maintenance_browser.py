@@ -517,3 +517,37 @@ def test_watch_surfaces_evidence_without_claiming_writes(materials, tmp_path, mo
         expect(page.locator(".watch details")).to_have_count(1)
         expect(page.locator(".watch details")).to_contain_text("问题 20")
         assert offsets == [0, 20]
+
+
+def test_maintenance_separates_citations_supplements_and_saved_lectures(materials, tmp_path, monkeypatch):
+    web, _, _, _, [(pid, aid), _] = materials
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+
+        def record(*actions):
+            return {
+                "run_id": actions[0], "event_kind": "ai_continue", "created_at": "2026-12-19T15:37:51Z",
+                "state": "completed", "assessment_ids": [], "new_revision_ids": [],
+                "steps": [{"action": action, "state": "completed"} for action in actions],
+            }
+
+        page.route("**/autopilot?*", lambda route: route.fulfill(json={
+            "enabled": True, "model_ready": True, "recent": [
+                record("refresh_citation", "refresh_citation"),
+                record("inspect_prototype", "supplement_binding"),
+                record("save_explanation"),
+            ],
+        }))
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        rows = page.locator(".watch-row")
+        expect(rows.nth(0)).to_contain_text("已复核并更新 2 条过期引用")
+        expect(rows.nth(1)).to_contain_text("新增 1 条依据，保留有效关联")
+        expect(rows.nth(1)).not_to_contain_text("已补充原型讲解")
+        expect(rows.nth(2)).to_contain_text("已补充原型讲解")
+        assert rows.evaluate_all("items => items.every(el => el.scrollWidth <= el.clientWidth)")
