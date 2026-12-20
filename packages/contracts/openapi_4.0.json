@@ -2840,8 +2840,8 @@
             },
             "type": "array",
             "maxItems": 20,
-            "minItems": 1,
-            "title": "Evidence Pack Ids"
+            "title": "Evidence Pack Ids",
+            "description": "省略或留空时按修改目标自动查找当前草稿中的原文与引用依据。"
           },
           "document_ids": {
             "items": {
@@ -2878,7 +2878,6 @@
           "expected_selection_version",
           "generation",
           "instruction",
-          "evidence_pack_ids",
           "document_ids"
         ],
         "title": "ChangeSetAI"
@@ -3202,6 +3201,14 @@
       },
       "ChangeSetDiff": {
         "properties": {
+          "cited_sources": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Cited Sources"
+          },
           "document_id": {
             "type": "string",
             "format": "uuid",

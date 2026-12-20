@@ -600,6 +600,8 @@ class ChangeSetService:
             "next_write_offset": None,
         }
         bytes_left = MAX_PLAN_PAGE_BYTES - encoded_bytes(result)
+        citations = plan.get("generation_receipt", {}).get("citations", {})
+        packs = {}
         for write in plan["writes"][offset:offset + limit]:
             entity_id = write["document_id"]
             before = self._revision(s, actor, record.project_id, write["base_revision_id"], entity_id)
@@ -608,6 +610,13 @@ class ChangeSetService:
                 "document_id": entity_id, "title": before.name, "before_markdown": before.content,
                 "final_body_sha256": body_hash(before) if final is None else digest(final),
             }
+            if citations.get(entity_id):
+                diff["cited_sources"] = []
+                for pack_id, item_id in citations[entity_id]:
+                    if pack_id not in packs:
+                        pack = self._pack(s, actor, record.project_id, pack_id, current=False)
+                        packs[pack_id] = {item["item_id"]: item["source"] for item in pack["items"]}
+                    diff["cited_sources"].append(packs[pack_id][item_id])
             size = (
                 bytes_left + 1 if len(before.content) + len(final or "") > bytes_left
                 else encoded_bytes(diff) + encoded_bytes(write) + 2

@@ -7,9 +7,11 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from tests.documents.test_reference_core import install
-from tests.interactive.test_materials import materials  # noqa: F401
+from tests.interactive import test_materials
 from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
+
+materials = test_materials.materials
 
 
 def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_path, monkeypatch):
@@ -34,105 +36,89 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
         ),
         "figures/rules.png": png.getvalue(),
     })
-    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
-        with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
-            page = browser.new_page(viewport={"width": 1440, "height": 960})
-            errors = []
-            attachment_urls = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on("request", lambda request: attachment_urls.append(request.url)
-                    if "/attachments?" in request.url else None)
-            page.route("https://example.invalid/invoice.png", lambda route: route.fulfill(
-                content_type="image/png", body=png.getvalue(),
-            ))
-            login(page, url, pid, aid)
-            studio_menu_action(page, "知识工作台").click()
-            library = page.get_by_role("region", name="资料库查询")
-            expect(library.get_by_role("heading", name="资料库", exact=True)).to_be_visible()
-            library.get_by_role("textbox", name="搜索资料").fill("开票申请")
-            library.get_by_role("textbox", name="搜索资料").press("Enter")
-            expect(library.get_by_role("button", name="开票申请")).to_be_visible()
-            expect(library.get_by_role("button", name="保存规则")).to_have_count(0)
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 960})
+        errors = []
+        attachment_urls = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: attachment_urls.append(request.url)
+                if "/attachments?" in request.url else None)
+        page.route("https://example.invalid/invoice.png", lambda route: route.fulfill(
+            content_type="image/png", body=png.getvalue(),
+        ))
+        login(page, url, pid, aid)
+        studio_menu_action(page, "知识工作台").click()
+        library = page.get_by_role("region", name="资料库查询")
+        expect(library.get_by_role("heading", name="资料库", exact=True)).to_be_visible()
+        library.get_by_role("textbox", name="搜索资料").fill("开票申请")
+        library.get_by_role("textbox", name="搜索资料").press("Enter")
+        expect(library.get_by_role("button", name="开票申请")).to_be_visible()
+        expect(library.get_by_role("button", name="保存规则")).to_have_count(0)
 
-            library.get_by_role("button", name="保存为新视图").click()
-            dialog = page.get_by_role("dialog", name="保存视图")
-            view_name = "开票资料视图" + "归档规则" * 20
-            dialog.get_by_label("名称").fill(view_name)
-            dialog.get_by_role("button", name="保存视图", exact=True).click()
-            expect(dialog).to_have_count(0)
-            expect(page.get_by_role("navigation", name="保存视图").get_by_role("button", name=view_name)).to_be_visible()
+        library.get_by_role("button", name="保存为新视图").click()
+        dialog = page.get_by_role("dialog", name="保存视图")
+        view_name = "开票资料视图" + "归档规则" * 20
+        dialog.get_by_label("名称").fill(view_name)
+        dialog.get_by_role("button", name="保存视图", exact=True).click()
+        expect(dialog).to_have_count(0)
+        expect(page.get_by_role("navigation", name="保存视图").get_by_role("button", name=view_name)).to_be_visible()
 
-            panel_nav = page.get_by_role("navigation", name="知识工作台功能")
-            panel_nav.get_by_role("button", name="证据检索").click()
-            page.get_by_label("需要查找什么依据").fill("invoiceworkbench")
-            page.get_by_label("引用深度").select_option("3")
-            page.get_by_label("需要查找什么依据").press("Enter")
-            result = page.get_by_label("检索结果")
-            intake = result.get_by_role("article").filter(
-                has=page.get_by_role("heading", name="开票申请", level=2, exact=True),
-            )
-            expect(intake.locator("strong")).to_have_text("提交开票")
-            expect(intake.get_by_role("img", name="开票示意图")).to_have_js_property("naturalWidth", 32)
-            rules = result.get_by_role("article").filter(
-                has=page.get_by_role("heading", name="保存规则", level=2, exact=True),
-            )
-            expect(rules.get_by_role("listitem").filter(has_text="归档原件")).to_be_visible()
-            expect(rules.get_by_role("table").get_by_role("cell", name="七日", exact=True)).to_be_visible()
-            code = rules.locator("pre:has(> code.language-sh)")
-            expect(code).to_contain_text("archive invoice-")
-            rules.locator(".markdown-attachment").scroll_into_view_if_needed()
-            attachment = rules.get_by_role("img", name="规则附件")
-            expect(attachment).to_have_js_property("naturalWidth", 32)
-            assert any(
-                query.get("path") == ["figures/rules.png"]
-                and query.get("analysis_set_id") == [aid] and "selection_version" in query
-                for query in (parse_qs(urlsplit(url).query) for url in attachment_urls)
-            )
-            for label in ("Mermaid 图表", "PlantUML 图表"):
-                diagram = rules.get_by_role("figure", name=label)
-                diagram.scroll_into_view_if_needed()
-                expect(diagram.get_by_role("img", name=label)).to_be_visible(timeout=20000)
-            expect(result.get_by_text("1 跳引用路径")).to_be_visible()
-            result.get_by_text("1 跳引用路径").press("Enter")
-            expect(result.get_by_text("1. 正向 · 显式引用")).to_be_visible()
-            page.get_by_role("button", name="收集证据包").click()
-            expect(page.get_by_role("heading", name="证据包 · 2 条原文")).to_be_visible()
-            pack = page.get_by_label("检索范围和证据包")
-            expect(pack.get_by_role("table").get_by_role("cell", name="七日", exact=True)).to_be_visible()
-            expect(pack.get_by_role("button", name="打开证据原文")).to_have_count(2)
-            pack.locator(".markdown-attachment").scroll_into_view_if_needed()
-            expect(pack.get_by_role("img", name="规则附件")).to_have_js_property("naturalWidth", 32)
-            for width in (1440, 737, 736, 390):
-                page.set_viewport_size({"width": width, "height": 900})
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                query = page.get_by_label("需要查找什么依据")
-                assert query.evaluate("element => element.getBoundingClientRect().width") >= 160
-                assert page.locator(".ke-page").evaluate("(element) => element.scrollWidth <= element.clientWidth")
-            assert rules.get_by_role("table").evaluate("(table) => table.scrollWidth > table.clientWidth")
-            assert code.evaluate("(code) => code.scrollWidth > code.clientWidth")
-            attachment.click()
-            viewer = page.get_by_role("dialog", name="规则附件")
-            expect(viewer).to_be_visible()
-            viewer.get_by_role("button", name="关闭大图").click()
-            source = rules.get_by_role("button", name="打开原文")
-            source.press("Enter")
-            expect(page.locator(".document-reader")).to_contain_text("保存七日。")
-            page.get_by_role("button", name="返回证据检索").click()
-            expect(page.get_by_role("heading", name="证据检索")).to_be_visible()
-            expect(page.get_by_label("需要查找什么依据")).to_have_value("invoiceworkbench")
-            expect(page.get_by_role("heading", name="证据包 · 2 条原文")).to_be_visible()
-            expect(source).to_be_focused()
-
-            page.get_by_label("需要查找什么依据").fill("ruletestneedle")
-            page.get_by_label("引用方向").select_option("incoming")
-            page.get_by_role("button", name="检索", exact=True).click()
-            expect(intake.get_by_text("反向引用", exact=True)).to_be_visible()
-            expect(rules.get_by_text("直接命中", exact=True)).to_be_visible()
-            intake.get_by_text("1 跳引用路径").click()
-            expect(intake.get_by_text("1. 反向 · 显式引用")).to_be_visible()
-            page.get_by_role("button", name="收集证据包").click()
-            expect(pack.get_by_text("反向引用", exact=True)).to_be_visible()
-            assert not errors
+        panel_nav = page.get_by_role("navigation", name="知识工作台功能")
+        expect(panel_nav.get_by_role("button", name="证据检索")).to_have_count(0)
+        page.get_by_role("button", name="搜索知识", exact=True).click()
+        result = page.get_by_role("dialog", name="检索知识")
+        field = result.get_by_role("searchbox", name="检索词")
+        field.fill("invoiceworkbench")
+        field.press("Enter")
+        intake = result.get_by_role("region", name="直接匹配")
+        expect(intake.locator(".markdown strong").first).to_have_text("提交开票")
+        expect(intake.get_by_role("img", name="开票示意图").first).to_have_js_property("naturalWidth", 32)
+        rules = result.get_by_role("region", name="引用依据")
+        expect(rules.locator(".markdown").get_by_role("listitem").filter(has_text="归档原件")).to_be_visible()
+        expect(rules.get_by_role("table").get_by_role("cell", name="七日", exact=True)).to_be_visible()
+        code = rules.locator("pre:has(> code.language-sh)")
+        expect(code).to_contain_text("archive invoice-")
+        rules.locator(".markdown-attachment").scroll_into_view_if_needed()
+        attachment = rules.get_by_role("img", name="规则附件")
+        expect(attachment).to_have_js_property("naturalWidth", 32)
+        assert any(
+            query.get("path") == ["figures/rules.png"]
+            and query.get("analysis_set_id") == [aid] and "selection_version" in query
+            for query in (parse_qs(urlsplit(url).query) for url in attachment_urls)
+        )
+        for label in ("Mermaid 图表", "PlantUML 图表"):
+            diagram = rules.get_by_role("figure", name=label)
+            diagram.scroll_into_view_if_needed()
+            expect(diagram.get_by_role("img", name=label)).to_be_visible(timeout=20000)
+        for width in (1440, 737, 736, 390):
+            page.set_viewport_size({"width": width, "height": 844})
+            assert result.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        assert rules.get_by_role("table").evaluate("(table) => table.scrollWidth > table.clientWidth")
+        assert code.evaluate("(code) => code.scrollWidth > code.clientWidth")
+        selector = result.get_by_label("检索视图")
+        selector.select_option(label=view_name, timeout=5000)
+        expect(rules.get_by_text("视图外引用依据").first).to_be_visible()
+        result.get_by_label("关联引用", exact=True).uncheck()
+        expect(intake).to_be_visible()
+        expect(rules).to_have_count(0)
+        result.get_by_label("关联引用", exact=True).check()
+        selector.select_option(value="")
+        expect(rules).to_be_visible()
+        rules.locator(".markdown-attachment").scroll_into_view_if_needed(timeout=5000)
+        attachment.click()
+        viewer = page.get_by_role("dialog", name="规则附件")
+        expect(viewer).to_be_visible()
+        viewer.get_by_role("button", name="关闭大图").click()
+        field.fill("ruletestneedle")
+        field.press("Enter")
+        expect(rules).to_contain_text("反向引用")
+        rules.get_by_role("button", name="开票申请", exact=False).first.click()
+        expect(result).to_have_count(0)
+        assert not errors
 
 
 def test_saved_history_keeps_context_and_pages_past_fifty_references(materials, tmp_path, monkeypatch):

@@ -926,7 +926,10 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         or _uses_filter(payload) or "dependency_scope" in payload
     )
     control = control or SearchControl()
-    terms = tokens(query)
+    # Keep the literal query for direct matches and embeddings. Question
+    # connectors otherwise produce spurious cross-word CJK bigrams.
+    focused = re.sub(r"请问|请帮我|(?:之后|后)?(?:如何|怎么|怎样)|是否|已经|可以吗|为什么|能否|应该", " ", query)
+    terms = (tokens(focused) if not legacy else None) or tokens(query)
     service = reader.service
     assistant = getattr(service, "_search_assistant", None)
     with reader.db() as s:
@@ -988,6 +991,16 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
                 used = "hybrid"
         else:
             degraded = "embedding_disabled"
+    if not legacy and focused != query:
+        # Only reorder a bounded lexical shortlist. Preserve exact matches,
+        # then prefer titles containing the recurring subject of the question.
+        repeated = {term for term, count in terms.items() if count > 1}
+        if repeated:
+            def title_score(rid):
+                title = tokens(rows[rid].entity["name"])
+                return bool(repeated.intersection(title)), len(terms.keys() & title.keys())
+
+            lexical[:40] = sorted(lexical[:40], key=title_score, reverse=True)
     scores = fusion_scores(lexical, semantic)
     lexical_ids = set(lexical)
     ranked = exact + [

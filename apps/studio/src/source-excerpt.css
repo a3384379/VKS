@@ -1,0 +1,44 @@
+.ke-excerpt { border-inline-start: 3px solid var(--vks-focus); margin: 12px 0; padding-inline-start: 12px; }
+.ke-excerpt .markdown { font-size: .92rem; line-height: 1.7; }
+.ke-excerpt .markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; margin-block: 12px 6px; }
+.ke-excerpt .markdown :is(p, ul, ol, pre, table) { margin-block: 8px; }
+.ke-excerpt .markdown > :first-child { margin-block-start: 0; }
+.ke-excerpt .markdown > :last-child { margin-block-end: 0; }
+.ke-excerpt .markdown pre { max-width: 100%; padding: 10px 12px; }
+.ke-excerpt .markdown table { min-width: 0; }
+.ke-excerpt .diagram-block figcaption { flex-wrap: wrap; gap: 6px; }
+.ke-excerpt .diagram-image { padding: 8px; }
+.source-tools, .source-tools label, .source-results h3, .source-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.source-tools { flex-wrap: wrap; gap: 10px 18px; margin: 12px 0; }
+.source-tools label { cursor: pointer; font-size: .875rem; }
+.source-tools input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--vks-focus); }
+.source-tools select { margin-inline-start: auto; min-width: 0; max-width: min(100%, 16rem); text-overflow: ellipsis; }
+.source-results { min-width: 0; margin-top: 18px; }
+.source-results h3 { font-size: .93rem; margin: 0 0 8px; }
+.source-results h3 small { font-weight: 500; font-variant-numeric: tabular-nums; }
+.source-results .reference-list { margin: 0; }
+.source-results li, .source-hint, .source-citations { min-width: 0; overflow-wrap: anywhere; }
+.source-path { font-size: .83rem; color: var(--vks-focus); }
+.source-path span + span { margin-inline-start: 4px; }
+.source-hint, .source-citations {
+  background: color-mix(in srgb, var(--vks-focus) 5%, transparent);
+  padding: 12px 16px;
+  line-height: 1.65;
+  font-size: .875rem;
+  border-radius: 10px;
+  margin-block: 12px;
+}
+.source-hint { align-items: flex-start; }
+.source-hint svg { flex: none; margin-top: 3px; color: var(--vks-focus); }
+.source-citations summary { color: var(--vks-focus); cursor: pointer; font-weight: 600; }
+.source-citations article { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--vks-line); }
+.source-citations[open] { max-height: min(42vh, 26rem); overflow: auto; }
+.ke-excerpt { min-width: 0; overflow-wrap: anywhere; max-width: 100%; overflow-x: auto; }
+@media (max-width: 550px) {
+  .source-tools select { width: 100%; max-width: none; }
+  .source-citations { padding: 10px; }
+}

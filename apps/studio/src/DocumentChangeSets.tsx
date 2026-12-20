@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckCheck, FileDiff, FilePenLine, FileText, Plus, Search } from "lucide-react";
-import { ApiError, api, mutation } from "../../web/src/api";
+import { ApiError, api, apiResponse, mutation } from "../../web/src/api";
 import { referencePosition, referenceQuery, type DocumentReference } from "./referenceModel";
+import type { KnowledgeScope, Target } from "./knowledgePropertiesModel";
+import type { SearchResults } from "./DocumentSearch";
+import { EvidenceExcerpt } from "./SourceExcerpt";
 import "./document-change-sets.css";
 
 type DocumentChoice = { id: string; revision_id: string; name: string; path?: string };
@@ -38,7 +41,7 @@ type Plan = Result & {
   reference_total: number;
   next_reference_offset: number | null;
   writes: { document_id: string; markdown: string | null }[];
-  diffs: { document_id: string; title: string; before_markdown: string; content_paged?: boolean }[];
+  diffs: { cited_sources?: (Target & {quote: string; source_scope: KnowledgeScope})[]; document_id: string; title: string; before_markdown: string; content_paged?: boolean }[];
   dependency_groups: { group_id: string; document_ids: string[] }[];
   write_offset: number;
   write_total: number;
@@ -66,6 +69,7 @@ type Props = {
   selectionVersion: number;
   documents: DocumentChoice[];
   initialChangeSetId?: string;
+  onOpenSource?: (target: Target, scope: KnowledgeScope) => void;
   onApplied?: () => void | Promise<void>;
 };
 
@@ -121,7 +125,53 @@ function retainedLines(before: string, after: string) {
   return [range(left, leftEnd), range(right, rightEnd)];
 }
 
-function ChangesPanel({ project, analysis, selectionVersion, documents, initialChangeSetId, onApplied, variant }: Props) {
+function SourcePreview({ project, analysis, selectionVersion, instruction }: Pick<Props, "project" | "analysis" | "selectionVersion"> & { instruction: string }) {
+  const [result, setResult] = useState<SearchResults>();
+  const [message, setMessage] = useState("");
+  const active = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => active.current?.abort(), []);
+  async function preview() {
+    const controller = new AbortController();
+    active.current = controller;
+    setMessage("正在查找依据…");
+    const terms = Array.from(instruction.matchAll(/[「“《"]([^」”》"\n]{2,100})[」”》"]/gu), match => match[1]);
+    try {
+      const response = await apiResponse(`/api/v1/projects/${encodeURIComponent(project)}/search`, {
+        ...mutation("POST", {
+          analysis_set_id: analysis, query: terms.slice(0, 4).join(" ") || Array.from(instruction.trim()).slice(0, 1000).join(""),
+          retrieval_mode: "keyword", kinds: ["section", "document"], reference_depth: 2, reference_direction: "both", limit: 6,
+        }),
+        signal: controller.signal,
+      });
+      const page: SearchResults = await response.json();
+      if (controller.signal.aborted) return;
+      if (page.scope?.selection_version != null && page.scope.selection_version !== selectionVersion) {
+        setMessage("草稿已变化，请刷新后重试。");
+      } else {
+        setResult(page);
+        setMessage(page.data.length ? "" : "未找到依据，请用「」标出业务关键词。");
+      }
+    } catch {
+      if (!controller.signal.aborted) setMessage("暂时无法读取依据，请重试。");
+    } finally {
+      if (active.current === controller) active.current = undefined;
+    }
+  }
+  return <>
+    {!result?.data.length && <button type="button" disabled={!instruction.trim() || message === "正在查找依据…"} onClick={preview}>预览候选依据</button>}
+    {message && <p role="status">{message}</p>}
+    {!!result?.data.length && <details className="source-citations" open>
+      <summary>候选依据 · {result.data.length} 条</summary>
+      <p>仅在本地检索。生成计划时会重新核对授权，实际引用以计划为准。</p>
+      {result.data.map((hit, i) => <article key={i}>
+        <strong>{hit.retrieval_origin === "reference" ? "关联引用" : "直接匹配"} · {hit.entity.name}</strong>
+        <EvidenceExcerpt text={hit.excerpt || ""} scope={{analysis_set_id: analysis, selection_version: selectionVersion}}/>
+      </article>)}
+    </details>}
+  </>;
+}
+
+function ChangesPanel({ project, analysis, selectionVersion, documents, initialChangeSetId, onApplied, onOpenSource, variant }: Props) {
   const workspace = variant === "workspace";
   const [edits, setEdits] = useState<Edit[]>([]);
   const [documentId, setDocumentId] = useState("");
@@ -129,7 +179,6 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   const [mode, setMode] = useState<Mode>("dependency_groups");
   const [reason, setReason] = useState("");
   const [model, setModel] = useState(false);
-  const [evidencePacks, setEvidencePacks] = useState("");
   const [acknowledgements, setAcknowledgements] = useState<Acknowledgement[]>([]);
   const [references, setReferences] = useState<{
     documentId: string; items: DocumentReference[]; cursor: string | null;
@@ -326,13 +375,8 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   function prepare() {
     const count = model ? edits.length : changed.length;
     if (!count || !reason.trim()) return;
-    const packs = [...new Set(evidencePacks.trim().split(/[\s,，]+/).filter(Boolean))];
-    if (model && (!packs.length || packs.length > 20 || packs.some((pack) => !uuidPattern.test(pack)))) {
-      setError("请输入有效证据包编号，可在证据检索中复制。");
-      return;
-    }
     prepareKey.current ||= crypto.randomUUID();
-    void perform("正在校验并生成计划", async (signal) => {
+    void perform(model ? "正在查找引用依据并生成修改建议" : "正在校验并生成计划", async (signal) => {
       const prepared = await api<Plan | Accepted>(base, request("POST", {
         analysis_set_id: analysis,
         expected_selection_version: draftVersion,
@@ -340,7 +384,6 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
         ...(model ? {
           generation: "existing_ai_job",
           document_ids: edits.map((row) => row.document.id),
-          evidence_pack_ids: packs,
           instruction: reason.trim(),
         } : {
           generation: count > 20 ? "batch_job" : "provided",
@@ -613,7 +656,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
               prepareKey.current = "";
             }}>
               <option value="manual">手动编辑正文</option>
-              <option value="model">依据证据包生成</option>
+              <option value="model">AI 查找依据并生成</option>
             </select></label>
             {workspace && !edit && <div className="document-change-empty">
               <FilePenLine size={25} aria-hidden="true" /><p>加入一份文档后即可编辑正文。</p>
@@ -659,13 +702,13 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
                 }}>移除确认</button>
               </li>)}
             </ul>}
-            {model && <label>证据包编号<input value={evidencePacks} maxLength={740} disabled={!!busy} onChange={(event) => {
-              setEvidencePacks(event.target.value);
-              prepareKey.current = "";
-            }} /></label>}
+            {model && <aside className="source-hint">
+              <Search size={16} aria-hidden="true"/>
+              <span>AI 会逐份核对所选正文，并在当前草稿中查找相关资料和引用。可用「」标出关键术语。生成后可逐份核对引文与差异，确认提交后才会修改正文。</span>
+            </aside>}
             <div className="document-change-preparation">
             <label>{model ? "修改目标" : "修改说明"}<input value={reason} maxLength={model ? 4000 : 600}
-              placeholder={workspace ? (model ? "说明需要依据证据完成的修改" : "说明这批文档为什么需要修改") : undefined}
+              placeholder={workspace ? (model ? "例如，依据「退款失败」补充异常处理步骤" : "说明这批文档为什么需要修改") : undefined}
               disabled={!!busy} onChange={(event) => {
               setReason(event.target.value);
               prepareKey.current = "";
@@ -678,14 +721,19 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
               <option value="atomic">整批一次提交</option>
             </select></label>
             </div>
+            {model && <SourcePreview key={draftVersion + ":" + reason} project={project}
+              analysis={analysis} selectionVersion={draftVersion} instruction={reason}/>}
             {!model && changed.length > 20 && <p>超过 20 份文档时，后台会按完整依赖组准备多个变更集。</p>}
             <button type="button" className="primary" disabled={!!busy || !(model ? edits.length : changed.length)
               || (model && edits.length > 20) || !reason.trim()}
-              onClick={prepare}>生成变更计划</button>
+              onClick={prepare}>{model ? "查找依据并生成计划" : "生成变更计划"}</button>
           </section>
         </div>
       ) : (
         <div className={workspace ? "document-change-plan" : undefined}>
+          {model && edits.length > plan.write_total && !initialChangeSetId && <p role="status" className="source-hint">
+            选中 {edits.length} 份，计划修改 {plan.write_total} 份。其余文档保持原样。
+          </p>}
           {preparedSets.length > 1 && <label>变更集<select value={plan.change_set_id} disabled={!!busy}
             onChange={(event) => selectPlan(event.target.value)}>
             {preparedSets.map((id, number) => <option key={id} value={id}>第 {number + 1} 个变更集</option>)}
@@ -698,6 +746,14 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
               <button type="button" disabled={!!busy || index + 1 >= plan.write_total} onClick={() => inspect(index + 1)}>下一份</button>
               <button type="button" disabled={!!busy} aria-pressed={fullText} onClick={toggleContents}>完整正文</button>
             </div>
+            {!!diff.cited_sources?.length && <details className="source-citations" key={plan.change_set_id + diff.document_id}>
+              <summary>本次修改引用的原文 · {diff.cited_sources.length}</summary>
+              {diff.cited_sources.map((ref, i) => <article key={i}>
+                <strong>{i + 1}. {titles.get(ref.document_id) || "引用原文"}</strong>
+                <EvidenceExcerpt text={ref.quote} source={ref} scope={ref.source_scope}/>
+                {onOpenSource && <button type="button" onClick={() => onOpenSource(ref, ref.source_scope)}>打开原文</button>}
+              </article>)}
+            </details>}
             {compare ? <div className="document-change-compare">
               <section aria-label="修改前"><h3>修改前</h3><pre tabIndex={0}>{compare[0]}</pre></section>
               <section aria-label="计划正文"><h3>计划正文</h3><pre tabIndex={0}>{compare[1]}</pre></section>

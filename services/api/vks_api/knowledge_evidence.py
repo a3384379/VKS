@@ -431,7 +431,7 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
     return items, reasons, omitted_incoming
 
 
-def collect_evidence(service, actor, pid, request, *, control=None):
+def collect_evidence(service, actor, pid, request, *, control=None, edit_hits=()):
     question = request["question"].strip()
     if not question:
         raise DomainError("VKS_INVALID_INPUT", "请输入需要检索的问题")
@@ -458,6 +458,18 @@ def collect_evidence(service, actor, pid, request, *, control=None):
     if request.get("reference_direction") in ("incoming", "both"):
         output["max_excerpt_chars"] = min(request["max_page_chars"], MAX_EXCERPT)
     hits = service.search(actor, pid, output, metadata=meta, control=control)
+    # Preserve the strongest direct matches while reserving up to a third
+    # of a short pack for linked sources. Unused slots fall back to direct hits.
+    if request.get("reference_direction") == "both" and len(hits) > request["max_items"]:
+        direct = [hit for hit in hits if hit.get("retrieval_origin") != "reference"]
+        linked = [hit for hit in hits if hit.get("retrieval_origin") == "reference"]
+        count = min(len(linked), request["max_items"] // 3)
+        split = request["max_items"] - count
+        hits = direct[:split] + linked[:count] + direct[split:] + linked[count:]
+    # Only the server-side draft job can supply pinned target passages. They
+    # still go through selected_id, visibility and exact source-span validation.
+    if edit_hits:
+        hits = [*edit_hits, *hits]
     scope = meta["scope"]
     guard = None
     if meta.get("view_fingerprint"):

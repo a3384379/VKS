@@ -6,8 +6,8 @@ const demo = {
     value: "星桥演练 · 4.1 补充说明",
     run: name => `已在本页模拟保存「${name}」。保存内容：原型、手册与关联。`,
   },
-  "evidence-search": {
-    title: "模拟证据检索",
+  "search-query": {
+    title: "模拟全局搜索与依据",
     help: "可检索收据更正、付款核对、缺口核实或访客预约。",
     field: "需要查找什么依据",
     value: "收据更正",
@@ -19,7 +19,7 @@ const demo = {
         ["访客预约", "XB-1031 已确认，12 月 10 日 14:00 到访北楼。"],
       ];
       const matches = passages.filter(([title,body]) => (title+body).includes(query));
-      return matches.length ? matches.map(([title,body]) => `《演示业务》· ${title}\n${body}`).join("\n\n") : "当前演示资料里没有匹配原文。";
+      return matches.length ? matches.map(([title,body]) => `直接匹配 · ${title}\n${body}${title === "收据更正" ? "\n\n关联引用 · 付款核对\n核对 PAY-2028 与 RC-0208。流水缺失时登记缺口。" : ""}`).join("\n\n") : "当前演示资料里没有匹配原文。";
     },
   },
   "changes-example": {

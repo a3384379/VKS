@@ -222,6 +222,20 @@ def _revision_input_requirements(s, pid, entries, active):
     return bool(source), bool(trace)
 
 
+def permits_project_model(s, pid, artifact, *, allow_source):
+    """After caller checks project model and read access, enforce material restrictions."""
+    if not artifact or artifact.project_id != pid or artifact.sensitivity == "confidential":
+        return False
+    policy = artifact_policy(s, artifact)
+    # Unset flags inherit the project settings. Never reinterpret explicit denials
+    # (including those inherited from an earlier revision) as missing values.
+    return (
+        not policy.get("requires_trace_read")
+        and (allow_source or not policy.get("requires_source_read"))
+        and all(policy.get(key) is None or policy[key] is True for key in ("allow_external", "allow_platform_llm"))
+    )
+
+
 def artifact_policy(s, artifact, _active=None):
     # One immutable read snapshot may contain thousands of chapters sharing an
     # artifact. Cache only top-level policy evaluation inside that transaction;

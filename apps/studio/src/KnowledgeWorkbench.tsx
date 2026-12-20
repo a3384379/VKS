@@ -1,6 +1,5 @@
-import { BookOpen, FolderSync, ListChecks, PencilLine, Search, Workflow } from "lucide-react";
+import { BookOpen, FolderSync, ListChecks, PencilLine, Workflow } from "lucide-react";
 import { DocumentChangeSets } from "./DocumentChangeSets";
-import { KnowledgeEvidencePanel } from "./KnowledgeEvidencePanel";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
 import { KnowledgeAutopilot } from "./KnowledgeAutopilot";
 import type { ComponentProps } from "react";
@@ -11,7 +10,6 @@ import "./workbench.css";
 
 const tabs = [
   { id: "library", label: "资料库", icon: BookOpen },
-  { id: "evidence", label: "证据检索", icon: Search },
   { id: "maintenance", label: "自动维护", icon: Workflow },
   { id: "changes", label: "批量编辑", icon: PencilLine },
   { id: "directory", label: "资料同步", icon: FolderSync },
@@ -46,7 +44,6 @@ export function KnowledgeWorkbench({ syncTarget, openPackage, projectId, scope, 
     </nav>
     <div className="vks-workbench-content" key={selected}>
       {selected === "library" && <KnowledgeLibrary {...{ projectId, scope, editable, selectionVersion, onOpen, onSaved }} />}
-      {selected === "evidence" && <KnowledgeEvidencePanel {...{ projectId, scope, documents, onOpen }} />}
       {selected === "maintenance" && blockedReason && scope.analysis_set_id &&
         <section className="vks-workbench-readonly" role="status">
           <Workflow aria-hidden="true" /><h1>AI 知识维护</h1><p>{blockedReason}完成后自动恢复维护面板。</p>
@@ -57,7 +54,7 @@ export function KnowledgeWorkbench({ syncTarget, openPackage, projectId, scope, 
         key={projectId + ":" + editableAnalysis} project={projectId} analysis={editableAnalysis} />}
       {selected === "changes" && editableAnalysis && <DocumentChangeSets variant="workspace"
         key={changeSetId || "new"} project={projectId} analysis={editableAnalysis} selectionVersion={selectionVersion}
-        initialChangeSetId={changeSetId} documents={documents} onApplied={onSaved} />}
+        onOpenSource={onOpen} initialChangeSetId={changeSetId} documents={documents} onApplied={onSaved} />}
       {draftAction && !editableAnalysis && <section className="vks-workbench-readonly">
         {selected === "directory" ? <FolderSync aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
         <h1>{selected === "directory" ? "资料同步" : "批量编辑"}</h1>
