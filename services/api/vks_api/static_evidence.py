@@ -24,16 +24,17 @@ class Page(HTMLParser):
         if tag == "script" and a.get("src"):
             self.scripts.append(a["src"])
         self.button = a if tag in {"a", "button"} else None
-        if a.get("id"):
-            self.controls.setdefault(a["id"], []).append((tag, a))
+        for key in ("id", "data-vks-id", "data-testid", "data-key"):
+            if a.get(key):
+                self.controls.setdefault((key, a[key]), []).append((tag, a))
 
     def handle_endtag(self, tag):
         self.in_title = False
         self.button = None
 
     def handle_data(self, data):
-        if self.button is not None and literal(data):
-            self.button.setdefault("_caption", data)
+        if self.button is not None:
+            self.button["_caption"] = self.button.get("_caption", "") + data
         if self.in_title:
             self.title = literal(data)
 
@@ -62,7 +63,7 @@ def site_files(raw):
     entry = tail.rpartition(b"window.__prototypePack.show(")[2].partition(b");")[0]
     path = json.loads(entry)
     if not isinstance(path, str):
-        raise ValueError("invalid site entry")
+        raise TypeError("invalid site entry")
     expected, _, script = site_html(path, []).partition(start)
     if prefix != expected or not end or tail != script.split(b"</script>", 1)[1]:
         raise ValueError("unrecognized site wrapper")
@@ -79,6 +80,11 @@ def inspect_site(files, targets, labels):
             return ""
         return base64.b64decode(item["data"], validate=True).decode("utf-8")
 
+    return inspect_sources(source, targets, labels)
+
+
+def inspect_sources(source, targets, labels):
+    """Read only exact local paths using the same identity checks for both package formats."""
     def resolve(path, relative):
         if not relative or re.search(r"[:?#%\\]", relative) or relative.startswith("/"):
             return ""
@@ -108,12 +114,21 @@ def inspect_site(files, targets, labels):
             if len(captions) >= 2:
                 result[key] = (list(dict.fromkeys(([page.title] if page.title else []) + captions)), [], [])
             continue
-        if not re.fullmatch(r"#[\w-]{1,100}", selector):
-            continue
-        matches = page.controls.get(selector[1:], [])
+        if re.fullmatch(r"#[\w-]{1,100}", selector):
+            identity = ("id", selector[1:])
+        else:
+            match = re.fullmatch(r"""\[(id|data-vks-id|data-testid|data-key)=(["'])([\w-]{1,100})\2\]""", selector)
+            if not match:
+                continue
+            identity = (match[1], match[3])
+        matches = page.controls.get(identity, [])
         if len(matches) != 1:
             continue
         tag, attrs = matches[0]
+        if any(k in attrs for k in ("hidden", "v-if", "v-show", "v-for", "v-bind", "v-html", "v-text")) or any(
+            k.startswith((":", "v-bind:")) for k in attrs
+        ):
+            continue
         name = literal(attrs.get("aria-label") or attrs.get("title") or attrs.get("placeholder") or attrs.get("_caption"))
         if not name or name != target.get("label") or tag not in {"a", "button", "input", "select", "textarea"}:
             continue

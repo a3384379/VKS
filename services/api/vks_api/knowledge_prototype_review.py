@@ -3,10 +3,28 @@
 from .explanation_batches import binding_reference, readable_capabilities, saved_explanations
 from .interactive_ai import ExplanationInput, InteractiveAssistant, ReassociationInput
 from .materials import MaterialService, SaveMaterialVersion
-from .models import Analysis, KnowledgeOriginEvent, Relation
+from .models import Analysis, KnowledgeOriginEvent, Relation, Revision
 from .prototype_evidence import available, eligible, investigate, marker, refresh_citations
 from .reassociation_batches import pending_migration
 from .service import DomainError, canonical, sha
+
+
+def business_proofs(s, aid, ref):
+    """Other inspection notes on a point cannot substitute for independent sources."""
+    from sqlalchemy import select
+
+    return frozenset(
+        rid for rid, meta, name in s.execute(
+            select(Relation.to_revision_id, Relation.metadata_json, Revision.name)
+            .join(Revision, Revision.id == Relation.to_revision_id)
+            .where(
+                Relation.analysis_set_id == aid, Relation.from_revision_id == ref["point_revision_id"],
+                Relation.relation_type == "supported_by_section", ~Relation.excluded,
+                Relation.to_revision_id.in_(ref["section_ids"]),
+            )
+        )
+        if meta.get("origin") != "prototype_inspection" and "· 原型核对 " not in name
+    )
 
 
 def deferred_explanations(valid, saved, tried):
@@ -110,6 +128,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if not reassociating and evidence_id and evidence_id not in ref["section_ids"]:
             evidence_id = None
             caption = ""
+        independent = business_proofs(s, aid, ref) if evidence_id and not reassociating else frozenset()
 
     def progress(s, job, run, principal, config, state):
         totals = dict(state.get("totals", {}))
@@ -177,9 +196,20 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                         **options["context"], "page_title": caption,
                         "section_title": "按当前组件可见的界面内容说明核对步骤，区分上层操作和未证实的结果",
                     }
-                result = engine.run(
-                    actor, pid, ExplanationInput(**options), validate_scope=validate, persist_bound=True
-                )
+                if target["selector"] != "body":
+                    # A control caption cannot establish a page title, even on retry.
+                    options["context"]["page_title"] = ""
+                    if evidence_id:
+                        options["context"]["section_title"] = (
+                            "分别核对控件位置与业务适用条件，引用各自依据。"
+                            if not (attempt or deferred)
+                            else "重新核对业务原文章节中的条件、范围或操作步骤，逐项注明出处，区分页面文案与业务事实。"
+                        )
+                lecture = ExplanationInput(**options)
+                if evidence_id and target["selector"] != "body":
+                    lecture._control_proof = evidence_id
+                    lecture._business_proofs = independent - {evidence_id}
+                result = engine.run(actor, pid, lecture, validate_scope=validate, persist_bound=True)
                 with executor.reader.db() as s:
                     validate(s)
                     done = bool(saved_explanations(service, s, pid, [ref], readable_capabilities(service, s, actor, pid)))

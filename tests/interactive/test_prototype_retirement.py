@@ -378,3 +378,87 @@ def test_offline_successor_finds_chapter_and_creates_one_model_binding(materials
     rows = [x for x in links.bindings(owner, pid, aid) if not x["excluded"]]
     assert len(rows) == 1 and rows[0]["origin"] == "model" and rows[0]["validity_status"] == "valid"
     assert rows[0]["sections"][0]["revision_id"] == next(v["revision"] for v in data.values() if not v["old"])
+
+
+@pytest.mark.parametrize("invalid", ["missing", "reversed"])
+def test_packed_control_retries_invalid_lecture_with_business_proof(materials, monkeypatch, invalid):
+    import json
+
+    from vks_api import ai_gateway
+    from vks_api.explanation_batches import read_explanation
+    from vks_api.interactive_ai import ExplanationInput, InteractiveAssistant
+    from vks_api.knowledge_maintenance import dispatch_events
+    from vks_api.models import Job
+
+    from tests.interactive.test_business_graph_gap_ai import configure
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    args = service, owner, manager, pid, aid
+    proto = stage(*args, "prototype", offline_pages({"desk.html": '<button id="ship">发货</button>'}))
+    doc = stage(*args, "documents", "# 出库条件\n\n核对收件人后才能发货。")
+    activate(*args, [proto, doc])
+    links = InteractiveKnowledgeService(service)
+    cat = selected(service, owner, pid, aid)
+    section = links.document(owner, pid, cat["documents"][0]["revision_id"], aid)["sections"][0]
+    locator = {**target, "label": "发货", "route": "/desk.html", "frame_path": ["actualPage"]}
+    links.save(
+        owner,
+        pid,
+        InteractiveBinding(
+            analysis_set_id=aid,
+            package_id=proto["artifact_id"],
+            target=locator,
+            point={"title": "发货", "summary": "核对收件人后才能发货。"},
+            section_revision_ids=[section["revision_id"]],
+        ),
+        str(cat["selection_version"]),
+        uid(),
+    )
+    configure(service, pid)
+    attempts = []
+
+    def respond(config, body):
+        payload = json.loads(body["input"][1]["content"])
+        assert not payload["context"]["page_title"]
+        chapters = payload["chapters"]
+        inspected = next(c["revision_id"] for c in chapters if "原型核对" in c["name"])
+        assert section["revision_id"] in {c["revision_id"] for c in chapters}
+        assert payload["citation_plan"] == {"control": inspected, "business": [section["revision_id"]]}
+        attempts.append(payload["context"]["section_title"])
+        answer = {
+            "title": "发货说明",
+            "confidence": 0.95,
+            "unknowns": [],
+            "explanation": "页面显示发货按钮。[1]",
+            "section_revision_ids": [inspected],
+        }
+        if len(attempts) == 1 and invalid == "reversed":
+            answer["explanation"] = "页面显示发货按钮。[2]\n\n核对收件人后才能发货。[1]"
+            answer["section_revision_ids"].append(section["revision_id"])
+        if len(attempts) == 2:
+            answer["explanation"] += "\n\n核对收件人后才能发货。[2]"
+            answer["section_revision_ids"].append(section["revision_id"])
+        return {
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(answer)}]}],
+            "usage": {"input_tokens": 100, "output_tokens": 50},
+        }
+
+    monkeypatch.setattr(ai_gateway, "request_model", respond)
+    run = check(service, owner, pid, aid)
+    assert any(step["action"] == "supplement_binding" for step in run["steps"])
+    import time
+
+    time.sleep(1.1)
+    dispatch_events(service)
+    with service.db() as s:
+        jid = s.scalar(select(Job.id).where(Job.project_id == pid, Job.state == "queued"))
+    assert jid
+    service.process_job(jid)
+    assert len(set(attempts)) == 2
+    form = ExplanationInput(analysis_set_id=aid, package_id=proto["artifact_id"], target=locator)
+    with service.db() as s:
+        saved = read_explanation(InteractiveAssistant(service), s, owner, pid, form)
+    assert saved and len(saved["sections"]) == 2 and "收件人" in saved["explanation"]
+    assert saved["explanation"] == "页面显示发货按钮。[1]\n\n核对收件人后才能发货。[2]"
+    assert saved["sections"][1]["revision_id"] == section["revision_id"]
