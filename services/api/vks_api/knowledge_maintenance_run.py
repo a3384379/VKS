@@ -764,7 +764,7 @@ class MaintenanceExecutor:
             self._change(snapshot)
         return self._complete(state="completed")
 
-    def _repair_graphs(self, s, job, run, actor, config, checkpoint):
+    def _repair_graphs(self, s, job, run, actor, config, checkpoint, *, semantic=None):
         from .graph_effect_quality import repair_workspace
         from .materials import MaterialService, SaveMaterialVersion
 
@@ -773,6 +773,9 @@ class MaintenanceExecutor:
         self.service._version(analysis.selection_version, job.input_json["expected_selection_version"])
         if analysis.state == "frozen" or not _event_access(self.service, s, actor, pid, s.get(KnowledgeOriginEvent, run.event_id)):
             raise _missing()
+        from .prototype_retirement import retire
+
+        retire(self.service, s, actor, analysis, run, checkpoint, job, semantic)
         fixed = repair_workspace(self.service, s, actor, pid, aid)
         if fixed:
             release = MaterialService(self.service).save_workspace_version(
@@ -803,14 +806,18 @@ class MaintenanceExecutor:
                 return self._complete(state="skipped", code="EVENT_OUTSIDE_RULE_SCOPE")
             if (not existing and not checkpoint.get("graphs_checked") and event.kind != "ai_continue"
                     and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id):
-                self._change(self._repair_graphs)
+                from functools import partial
+
+                from .prototype_semantics import review
+
+                self._change(partial(self._repair_graphs, semantic=review(self, pid, aid)))
             # Start with prototype gaps so a large graph backlog cannot starve them.
             if (not existing and row.rule_id == identity(pid, aid, actor.id)
                     and (event.kind != "ai_continue" or event.inputs_json.get("prototype_first"))):
                 from .knowledge_prototype_review import maintain_prototype
 
                 with self.reader.db() as s:
-                    self._fence(s)
+                    _job, _, _, _ = self._fence(s)
                     version = s.get(Analysis, aid).selection_version
                     self.service._version(version, _job.input_json["expected_selection_version"])
                 if maintain_prototype(self, actor, pid, aid, version, _step):

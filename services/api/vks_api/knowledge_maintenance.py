@@ -154,6 +154,7 @@ def _run_state(job, checkpoint):
 
 def run_projection(service, s, actor, run, *, compact=False):
     from .knowledge_graph_notes import note_changes
+    from .prototype_retirement import project_cleanup
 
     job = s.get(Job, run.job_id)
     event = s.get(KnowledgeOriginEvent, run.event_id)
@@ -186,6 +187,7 @@ def run_projection(service, s, actor, run, *, compact=False):
         s, actor, run.project_id, point
     ) else None
     return {
+        **project_cleanup(service, s, actor, run, compact),
         "prototype_title": title,
         "changed_title": visible[0].name if visible else None,
         "run_id": run.id,

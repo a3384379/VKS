@@ -377,7 +377,7 @@ class APIBridge:
             if a.get("operation") == "status":
                 a.pop("operation")
                 return await self.request("GET", knowledge + "/autopilot", params=a)
-            if a.get("operation") in ("enable", "pause", "check"):
+            if a.get("operation") in ("enable", "pause", "check", "restore_cleanup"):
                 return await self.request("POST", knowledge + "/autopilot", body=a, key=key)
             operation = a.pop("operation")
             if operation == "get":

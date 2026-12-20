@@ -91,3 +91,10 @@
 .watch .watch-activities .watch-row { padding: 10px 14px; font-size: 13px; }
 .watch-progress { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--vks-muted); }
 .watch-progress progress { width: min(45%, 240px); accent-color: var(--vks-primary); height: 7px; }
+.watch-cleanup h3 { margin: 24px 0 12px; font-size: 15px; }
+.watch-cleanup article > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.watch-cleanup article span { flex: none; border-radius: 6px; padding: 3px 8px; font-size: 12px; color: #116551; background: #e5f6ef; }
+.watch-cleanup article span[data-kept=true] { color: #815209; background: #fff3d9; }
+.watch-restore { padding: 14px 16px; border-radius: 10px; background: var(--vks-hover); }
+.watch dialog .watch-restore p { margin: 0 0 12px; }
+.watch-restore button + button { margin-left: 8px; }

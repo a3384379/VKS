@@ -9879,6 +9879,67 @@
       },
       "outputSchema": {
         "$defs": {
+          "CleanupItem": {
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "route": {
+                "title": "Route",
+                "type": "string"
+              },
+              "selector": {
+                "title": "Selector",
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "removed",
+                  "covered",
+                  "renamed",
+                  "moved",
+                  "merged",
+                  "shared",
+                  "uncertain",
+                  "retained"
+                ],
+                "title": "Reason",
+                "type": "string"
+              },
+              "destination": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Destination"
+              },
+              "citations": {
+                "title": "Citations",
+                "type": "integer"
+              },
+              "supplements": {
+                "title": "Supplements",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "title",
+              "route",
+              "selector",
+              "reason",
+              "citations",
+              "supplements"
+            ],
+            "title": "CleanupItem",
+            "type": "object"
+          },
           "MaintenanceChange": {
             "additionalProperties": false,
             "properties": {
@@ -9932,6 +9993,39 @@
           "MaintenanceRun": {
             "additionalProperties": false,
             "properties": {
+              "cleanup": {
+                "items": {
+                  "$ref": "#/$defs/CleanupItem"
+                },
+                "title": "Cleanup",
+                "type": "array"
+              },
+              "cleanup_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cleanup Release Id"
+              },
+              "restored_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Restored Release Id"
+              },
               "task": {
                 "anyOf": [
                   {
@@ -10268,7 +10362,7 @@
     },
     {
       "name": "configure_knowledge_maintenance",
-      "description": "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。grouped=true 按任务返回最新动态和累计结果，task_id 按任务读取动态。compact=true 每页最多八条摘要，用 next_before 作为 before 翻页。inspect_prototype 表示核对原型界面，supplement_binding 表示保留有效关联并新增依据，refresh_citation 表示复核并更新过期引用，refresh_binding 和 save_explanation 分别表示更新关联与保存讲解。",
+      "description": "status 查看草稿 AI 维护与历史，cleanup 列出失效入口、同名去向与保留原因。restore_cleanup 携带 run_id、expected_selection_version 撤回整批归档，恢复旧关系但不恢复页面。enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。grouped=true 按任务返回最新动态和累计结果，task_id 按任务读取动态。compact=true 每页最多八条摘要，用 next_before 作为 before 翻页。inspect_prototype 表示核对原型界面，supplement_binding 表示保留有效关联并新增依据，refresh_citation 表示复核并更新过期引用，refresh_binding 和 save_explanation 分别表示更新关联与保存讲解。",
       "required_scopes": [
         "knowledge:edit"
       ],
@@ -10330,6 +10424,16 @@
           "expected_version": {
             "minimum": 0,
             "title": "Expected Version",
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "expected_selection_version": {
+            "minimum": 1,
+            "title": "Expected Selection Version",
             "type": "integer"
           },
           "offset": {
@@ -10481,6 +10585,11 @@
                 },
                 {
                   "required": [
+                    "expected_selection_version"
+                  ]
+                },
+                {
+                  "required": [
                     "expected_version"
                   ]
                 },
@@ -10517,6 +10626,11 @@
                 {
                   "required": [
                     "rule_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "run_id"
                   ]
                 },
                 {
@@ -10558,6 +10672,137 @@
               "operation",
               "analysis_set_id",
               "expected_version",
+              "idempotency_key"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "actions"
+                  ]
+                },
+                {
+                  "required": [
+                    "before"
+                  ]
+                },
+                {
+                  "required": [
+                    "compact"
+                  ]
+                },
+                {
+                  "required": [
+                    "conditions"
+                  ]
+                },
+                {
+                  "required": [
+                    "enabled"
+                  ]
+                },
+                {
+                  "required": [
+                    "expected_selection_version"
+                  ]
+                },
+                {
+                  "required": [
+                    "grouped"
+                  ]
+                },
+                {
+                  "required": [
+                    "limit"
+                  ]
+                },
+                {
+                  "required": [
+                    "limits"
+                  ]
+                },
+                {
+                  "required": [
+                    "mode"
+                  ]
+                },
+                {
+                  "required": [
+                    "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
+                  ]
+                },
+                {
+                  "required": [
+                    "row_version"
+                  ]
+                },
+                {
+                  "required": [
+                    "rule_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "run_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                {
+                  "required": [
+                    "task_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "trigger"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "properties": {
+              "operation": {
+                "const": "restore_cleanup",
+                "title": "Operation",
+                "type": "string"
+              },
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "run_id": {
+                "format": "uuid",
+                "title": "Run Id",
+                "type": "string"
+              },
+              "expected_version": {
+                "minimum": 0,
+                "title": "Expected Version",
+                "type": "integer"
+              },
+              "expected_selection_version": {
+                "minimum": 1,
+                "title": "Expected Selection Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "operation",
+              "analysis_set_id",
+              "run_id",
+              "expected_version",
+              "expected_selection_version",
               "idempotency_key"
             ],
             "not": {
@@ -10704,6 +10949,11 @@
                 },
                 {
                   "required": [
+                    "expected_selection_version"
+                  ]
+                },
+                {
+                  "required": [
                     "expected_version"
                   ]
                 },
@@ -10735,6 +10985,11 @@
                 {
                   "required": [
                     "rule_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "run_id"
                   ]
                 },
                 {
@@ -10872,6 +11127,11 @@
                 },
                 {
                   "required": [
+                    "expected_selection_version"
+                  ]
+                },
+                {
+                  "required": [
                     "expected_version"
                   ]
                 },
@@ -10888,6 +11148,11 @@
                 {
                   "required": [
                     "offset"
+                  ]
+                },
+                {
+                  "required": [
+                    "run_id"
                   ]
                 },
                 {
@@ -10956,6 +11221,11 @@
                 },
                 {
                   "required": [
+                    "expected_selection_version"
+                  ]
+                },
+                {
+                  "required": [
                     "expected_version"
                   ]
                 },
@@ -10987,6 +11257,11 @@
                 {
                   "required": [
                     "offset"
+                  ]
+                },
+                {
+                  "required": [
+                    "run_id"
                   ]
                 },
                 {
@@ -11210,6 +11485,67 @@
             "title": "AutopilotStatus",
             "type": "object"
           },
+          "CleanupItem": {
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "route": {
+                "title": "Route",
+                "type": "string"
+              },
+              "selector": {
+                "title": "Selector",
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "removed",
+                  "covered",
+                  "renamed",
+                  "moved",
+                  "merged",
+                  "shared",
+                  "uncertain",
+                  "retained"
+                ],
+                "title": "Reason",
+                "type": "string"
+              },
+              "destination": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Destination"
+              },
+              "citations": {
+                "title": "Citations",
+                "type": "integer"
+              },
+              "supplements": {
+                "title": "Supplements",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "title",
+              "route",
+              "selector",
+              "reason",
+              "citations",
+              "supplements"
+            ],
+            "title": "CleanupItem",
+            "type": "object"
+          },
           "MaintenanceChange": {
             "additionalProperties": false,
             "properties": {
@@ -11412,6 +11748,39 @@
           "MaintenanceRun": {
             "additionalProperties": false,
             "properties": {
+              "cleanup": {
+                "items": {
+                  "$ref": "#/$defs/CleanupItem"
+                },
+                "title": "Cleanup",
+                "type": "array"
+              },
+              "cleanup_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cleanup Release Id"
+              },
+              "restored_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Restored Release Id"
+              },
               "task": {
                 "anyOf": [
                   {

@@ -28,6 +28,7 @@ from .knowledge_maintenance_contracts import (
     MaintenanceRun,
     MaintenanceRunPage,
     MaintenanceRunRequest,
+    RestoreCleanup,
 )
 from .knowledge_maintenance_models import KnowledgeMaintenanceRun
 from .knowledge_workbench_contracts import Assessment
@@ -125,6 +126,6 @@ def install_knowledge_maintenance_routes(app, service, actor, envelope):
                                          task_id=str(task_id) if task_id else None))
 
     @app.post(prefix + "/autopilot", response_model=PrototypeEnvelope[AutopilotStatus])
-    def autopilot_command(pid: UUID, form: AutopilotCommand, request: Request, a: ActorDep, key: Key,
+    def autopilot_command(pid: UUID, form: AutopilotCommand | RestoreCleanup, request: Request, a: ActorDep, key: Key,
                           compact: bool = False, grouped: bool = False):
         return envelope(request, control(service, a, str(pid), str(form.analysis_set_id), form, key, compact=compact, grouped=grouped))
