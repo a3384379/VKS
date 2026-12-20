@@ -32837,7 +32837,7 @@
     },
     {
       "name": "prepare_knowledge_changes",
-      "description": "按准确范围准备提供的正文、模型任务或大批次变更。",
+      "description": "按准确范围准备正文或批量变更。existing_ai_job 提供 document_ids 和 instruction，省略 evidence_pack_ids 自动查找原文与引用。查看计划 diffs[].cited_sources 核对每份修改的引文及修订。",
       "required_scopes": [
         "knowledge:edit"
       ],
@@ -33292,12 +33292,12 @@
             "type": "string"
           },
           "evidence_pack_ids": {
+            "description": "省略或留空时按修改目标自动查找当前草稿中的原文与引用依据。",
             "items": {
               "format": "uuid",
               "type": "string"
             },
             "maxItems": 20,
-            "minItems": 1,
             "title": "Evidence Pack Ids",
             "type": "array"
           },
@@ -34825,12 +34825,12 @@
                 "type": "string"
               },
               "evidence_pack_ids": {
+                "description": "省略或留空时按修改目标自动查找当前草稿中的原文与引用依据。",
                 "items": {
                   "format": "uuid",
                   "type": "string"
                 },
                 "maxItems": 20,
-                "minItems": 1,
                 "title": "Evidence Pack Ids",
                 "type": "array"
               },
@@ -35204,7 +35204,6 @@
               "expected_selection_version",
               "generation",
               "instruction",
-              "evidence_pack_ids",
               "document_ids"
             ],
             "not": {
@@ -38073,6 +38072,262 @@
                   "diffs": {
                     "items": {
                       "properties": {
+                        "cited_sources": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "evidence_id": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 128,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Evidence Id"
+                              },
+                              "document_id": {
+                                "format": "uuid",
+                                "title": "Document Id",
+                                "type": "string"
+                              },
+                              "document_revision_id": {
+                                "format": "uuid",
+                                "title": "Document Revision Id",
+                                "type": "string"
+                              },
+                              "document_key": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 1000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Document Key"
+                              },
+                              "section_revision_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Section Revision Id"
+                              },
+                              "section_key": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 1000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Section Key"
+                              },
+                              "content_sha256": {
+                                "pattern": "^[a-f0-9]{64}$",
+                                "title": "Content Sha256",
+                                "type": "string"
+                              },
+                              "source_span": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "start": {
+                                        "minimum": 0,
+                                        "title": "Start",
+                                        "type": "integer"
+                                      },
+                                      "end": {
+                                        "exclusiveMinimum": 0,
+                                        "title": "End",
+                                        "type": "integer"
+                                      },
+                                      "unit": {
+                                        "const": "unicode_codepoint",
+                                        "title": "Unit",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "start",
+                                      "end",
+                                      "unit"
+                                    ],
+                                    "title": "SourceSpan",
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "quote": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 24000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Quote"
+                              },
+                              "composite_content_fingerprint": {
+                                "anyOf": [
+                                  {
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Composite Content Fingerprint"
+                              },
+                              "source_scope": {
+                                "additionalProperties": false,
+                                "oneOf": [
+                                  {
+                                    "required": [
+                                      "release_id"
+                                    ]
+                                  },
+                                  {
+                                    "required": [
+                                      "analysis_set_id"
+                                    ]
+                                  }
+                                ],
+                                "properties": {
+                                  "release_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Release Id"
+                                  },
+                                  "analysis_set_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Analysis Set Id"
+                                  },
+                                  "project_id": {
+                                    "format": "uuid",
+                                    "title": "Project Id",
+                                    "type": "string"
+                                  },
+                                  "selection_version": {
+                                    "anyOf": [
+                                      {
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Selection Version"
+                                  },
+                                  "manifest_sha256": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Manifest Sha256"
+                                  },
+                                  "scope_fingerprint": {
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "title": "Scope Fingerprint",
+                                    "type": "string"
+                                  },
+                                  "generation": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Generation"
+                                  }
+                                },
+                                "required": [
+                                  "project_id",
+                                  "scope_fingerprint"
+                                ],
+                                "title": "Scope",
+                                "type": "object"
+                              },
+                              "scope_relation": {
+                                "enum": [
+                                  "root",
+                                  "pinned_dependency"
+                                ],
+                                "title": "Scope Relation",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "document_id",
+                              "document_revision_id",
+                              "content_sha256",
+                              "source_scope",
+                              "scope_relation"
+                            ],
+                            "title": "EvidenceRef",
+                            "type": "object"
+                          },
+                          "maxItems": 20,
+                          "title": "Cited Sources",
+                          "type": "array"
+                        },
                         "document_id": {
                           "format": "uuid",
                           "title": "Document Id",
@@ -39894,6 +40149,262 @@
                   "diffs": {
                     "items": {
                       "properties": {
+                        "cited_sources": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "evidence_id": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 128,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Evidence Id"
+                              },
+                              "document_id": {
+                                "format": "uuid",
+                                "title": "Document Id",
+                                "type": "string"
+                              },
+                              "document_revision_id": {
+                                "format": "uuid",
+                                "title": "Document Revision Id",
+                                "type": "string"
+                              },
+                              "document_key": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 1000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Document Key"
+                              },
+                              "section_revision_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Section Revision Id"
+                              },
+                              "section_key": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 1000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Section Key"
+                              },
+                              "content_sha256": {
+                                "pattern": "^[a-f0-9]{64}$",
+                                "title": "Content Sha256",
+                                "type": "string"
+                              },
+                              "source_span": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "start": {
+                                        "minimum": 0,
+                                        "title": "Start",
+                                        "type": "integer"
+                                      },
+                                      "end": {
+                                        "exclusiveMinimum": 0,
+                                        "title": "End",
+                                        "type": "integer"
+                                      },
+                                      "unit": {
+                                        "const": "unicode_codepoint",
+                                        "title": "Unit",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "start",
+                                      "end",
+                                      "unit"
+                                    ],
+                                    "title": "SourceSpan",
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "quote": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 24000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Quote"
+                              },
+                              "composite_content_fingerprint": {
+                                "anyOf": [
+                                  {
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Composite Content Fingerprint"
+                              },
+                              "source_scope": {
+                                "additionalProperties": false,
+                                "oneOf": [
+                                  {
+                                    "required": [
+                                      "release_id"
+                                    ]
+                                  },
+                                  {
+                                    "required": [
+                                      "analysis_set_id"
+                                    ]
+                                  }
+                                ],
+                                "properties": {
+                                  "release_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Release Id"
+                                  },
+                                  "analysis_set_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Analysis Set Id"
+                                  },
+                                  "project_id": {
+                                    "format": "uuid",
+                                    "title": "Project Id",
+                                    "type": "string"
+                                  },
+                                  "selection_version": {
+                                    "anyOf": [
+                                      {
+                                        "minimum": 1,
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Selection Version"
+                                  },
+                                  "manifest_sha256": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Manifest Sha256"
+                                  },
+                                  "scope_fingerprint": {
+                                    "pattern": "^[a-f0-9]{64}$",
+                                    "title": "Scope Fingerprint",
+                                    "type": "string"
+                                  },
+                                  "generation": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^[a-f0-9]{64}$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Generation"
+                                  }
+                                },
+                                "required": [
+                                  "project_id",
+                                  "scope_fingerprint"
+                                ],
+                                "title": "Scope",
+                                "type": "object"
+                              },
+                              "scope_relation": {
+                                "enum": [
+                                  "root",
+                                  "pinned_dependency"
+                                ],
+                                "title": "Scope Relation",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "document_id",
+                              "document_revision_id",
+                              "content_sha256",
+                              "source_scope",
+                              "scope_relation"
+                            ],
+                            "title": "EvidenceRef",
+                            "type": "object"
+                          },
+                          "maxItems": 20,
+                          "title": "Cited Sources",
+                          "type": "array"
+                        },
                         "document_id": {
                           "format": "uuid",
                           "title": "Document Id",

@@ -115,7 +115,9 @@ class ChangeSetBatch(ChangeSetPrepare):
 class ChangeSetAI(ChangeSetBaseline):
     generation: Literal["existing_ai_job"]
     instruction: str = Field(min_length=1, max_length=4000)
-    evidence_pack_ids: list[UUID] = Field(min_length=1, max_length=20)
+    evidence_pack_ids: list[UUID] = Field(
+        default_factory=list, max_length=20, description="省略或留空时按修改目标自动查找当前草稿中的原文与引用依据。",
+    )
     document_ids: list[UUID] = Field(min_length=1, max_length=20)
     automatic_acknowledgement: Literal["disabled", "handled_exact_targets"] = "disabled"
     reference_operations: list[ChangeSetAcknowledgement] = Field(default_factory=list, max_length=100)
@@ -194,6 +196,7 @@ class ChangeSetReceipt(BaseModel):
 
 
 class ChangeSetDiff(BaseModel):
+    cited_sources: list[EvidenceRef] = Field(default_factory=list, max_length=20)
     document_id: UUID
     title: str
     before_markdown: str

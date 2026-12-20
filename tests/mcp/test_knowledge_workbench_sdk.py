@@ -235,6 +235,13 @@ async def test_full_workbench_apply_replay_and_compensation(materials, transport
                     "row_version": head["row_version"], "expected_body_sha256": head["body_sha256"],
                     "markdown": head["markdown"].replace("Old", "New"), "reason": "Exact source verification",
                 })
+            # With no explicit pack the call must reach the model permission check.
+            denied = await sdk.call_tool("prepare_knowledge_changes", {
+                **baseline, "idempotency_key": "auto-evidence", "generation": "existing_ai_job",
+                "expected_selection_version": catalog["selection_version"],
+                "instruction": "依据「Beta」补充说明", "document_ids": [actual[0]["id"]],
+            })
+            assert denied.isError and "VKS_FORBIDDEN" in str(denied), denied
             plan = await call("prepare_knowledge_changes", {
                 **baseline, "idempotency_key": "prepare-group", "mode": "dependency_groups",
                 "expected_selection_version": catalog["selection_version"], "writes": writes,

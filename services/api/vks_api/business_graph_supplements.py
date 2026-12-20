@@ -37,7 +37,7 @@ from .inference_pipeline import READ_SESSION
 from .materials import ActivateMaterials, MaterialService, MaterialTrash
 from .models import Artifact, Entity, Release, Revision, Selection
 from .prototype_contracts import PrototypeEnvelope
-from .reading import artifact_policy, chunks
+from .reading import chunks, permits_project_model
 from .service import Actor, DomainError, canonical, sha
 
 _MARKDOWN = MarkdownIt("commonmark")
@@ -888,14 +888,7 @@ class GraphSupplements:
     @staticmethod
     def _may_send(s, pid, revision, allow_source):
         artifact = s.get(Artifact, revision.artifact_id) if revision and revision.artifact_id else None
-        if not artifact or artifact.project_id != pid or artifact.sensitivity == "confidential":
-            return False
-        policy = artifact_policy(s, artifact)
-        return (
-            (allow_source or not policy.get("requires_source_read"))
-            and policy.get("allow_external") is not False
-            and policy.get("allow_platform_llm") is not False
-        )
+        return permits_project_model(s, pid, artifact, allow_source=allow_source)
 
     @staticmethod
     def _gap_sections(ordered, anchor):

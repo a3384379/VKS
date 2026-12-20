@@ -127,8 +127,8 @@ def test_change_set_page_authorizes_all_members_in_bulk(workspace):
         plan = change.prepare(actor, pid, _scope(workspace, writes[:size]), f"bulk-{size}")
         statements = []
 
-        def record(_connection, _cursor, sql, *_):
-            statements.append(sql)
+        def record(_connection, _cursor, sql, *_, captured=statements):
+            captured.append(sql)
 
         event.listen(service.engine, "before_cursor_execute", record)
         try:
@@ -393,7 +393,31 @@ def test_apply_rechecks_session_between_independent_group_commits(workspace, mon
     assert resumed["receipts"][0] == partial["receipts"][0]
 
 
-def test_model_job_creates_applyable_plan_with_checkpoint_and_provenance(workspace, monkeypatch):
+@pytest.mark.parametrize("restriction", ["allow_external", "allow_platform_llm", "confidential", "trace", "source"])
+def test_project_model_material_limits_remain_binding(workspace, restriction):
+    from vks_api.business_graph_supplements import GraphSupplements
+    from vks_api.document_change_set_jobs import provenance_entry
+    from vks_api.models import Artifact
+
+    service, actor, pid, _, _ = workspace
+    install(workspace, {"rule.md": "# Rule\n\nOriginal policy"})
+    doc = documents(workspace)["Rule"]
+    with service.db() as session:
+        row = session.get(Revision, doc["entity_revision_id"])
+        artifact = session.get(Artifact, row.artifact_id)
+        if restriction == "confidential":
+            artifact.sensitivity = "confidential"
+        else:
+            flag = {"trace": "requires_trace_read", "source": "requires_source_read"}.get(restriction)
+            artifact.metadata_json = {**artifact.metadata_json, (flag or restriction): bool(flag)}
+        assert not GraphSupplements._may_send(session, pid, row, False)
+        with pytest.raises(DomainError) as exc:
+            provenance_entry(service, session, actor, pid, row, {"allow_source": False})
+        assert exc.value.code == "VKS_FORBIDDEN"
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_model_job_creates_applyable_plan_with_checkpoint_and_provenance(workspace, monkeypatch, automatic):
     import json
 
     from vks_api import ai_gateway
@@ -416,11 +440,16 @@ def test_model_job_creates_applyable_plan_with_checkpoint_and_provenance(workspa
         ))
         for doc in docs.values():
             artifact = s.get(Artifact, s.get(Revision, doc["entity_revision_id"]).artifact_id)
-            artifact.metadata_json = dict(artifact.metadata_json, allow_platform_llm=True)
+            meta = dict(artifact.metadata_json)
+            if automatic:
+                meta.pop("allow_platform_llm", None)
+            else:
+                meta["allow_platform_llm"] = True
+            artifact.metadata_json = meta
     request = EvidenceCollect(
         analysis_set_id=aid, question="permit-synthetic", reference_depth=0, page_size=3,
     ).model_dump(mode="json", exclude_none=True)
-    pack = collect_evidence(service, actor, pid, request)
+    pack = None if automatic else collect_evidence(service, actor, pid, request)
     prompts = []
 
     def respond(_config, body):
@@ -440,8 +469,8 @@ def test_model_job_creates_applyable_plan_with_checkpoint_and_provenance(workspa
     monkeypatch.setattr(ai_gateway, "request_model", respond)
     form = ChangeSetAI.model_validate({
         "generation": "existing_ai_job", "analysis_set_id": aid,
-        "expected_selection_version": _version(workspace), "instruction": "依据准确材料生成修订",
-        "evidence_pack_ids": [pack["pack_id"]], "document_ids": [docs["Alpha"]["entity_id"]],
+        "expected_selection_version": _version(workspace), "instruction": "依据「permit-synthetic」生成修订",
+        **({"evidence_pack_ids": [pack["pack_id"]]} if pack else {}), "document_ids": [docs["Alpha"]["entity_id"]],
     })
     accepted = enqueue_change_set_job(service, actor, pid, form, "generate")
     service.process_job(accepted["job_id"])
@@ -458,6 +487,8 @@ def test_model_job_creates_applyable_plan_with_checkpoint_and_provenance(workspa
     job = service.get_job(actor, accepted["job_id"])
     plan = ChangeSetService(service).read(actor, pid, job["result"]["change_set_id"])
     assert plan["origin_run_id"] == accepted["job_id"]
+    cited, = plan["diffs"][0]["cited_sources"]
+    assert "permit-synthetic" in cited["quote"] and cited["document_id"] == docs["Rules"]["entity_id"]
     assert plan["writes"][0]["markdown"] == "# Alpha\n\n模型示例新增内容。"
     applied = ChangeSetService(service).apply(actor, pid, plan["change_set_id"], _apply(plan), "apply-model")
     assert applied["state"] == "applied"

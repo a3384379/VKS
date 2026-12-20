@@ -161,7 +161,7 @@ def mcp_document():
             operation_tool("save_knowledge_view", "保存、更新或归档一个知识视图。", [ViewWrite, SaveViewArchive], SavedView, write=True),
             operation_tool("collect_knowledge_evidence", "按指定方向收集准确原文与引用路径，或分页续读证据包。",
                            [PackCollect, PackRead], EvidencePage),
-            operation_tool("prepare_knowledge_changes", "按准确范围准备提供的正文、模型任务或大批次变更。",
+            operation_tool("prepare_knowledge_changes", "按准确范围准备正文或批量变更。existing_ai_job 提供 document_ids 和 instruction，省略 evidence_pack_ids 自动查找原文与引用。查看计划 diffs[].cited_sources 核对每份修改的引文及修订。",
                            [ChangeSetPrepare, ChangeSetAI, ChangeSetBatch], ChangeSetPlan | ChangeSetAccepted, write=True),
             operation_tool("apply_knowledge_changes", "按计划摘要应用变更或准备可撤销的补偿计划。",
                            [ApplyChange, RevertChange], ChangeSetPlan | ChangeSetResult, write=True),

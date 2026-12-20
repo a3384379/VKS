@@ -72,7 +72,7 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         expect(panel.get_by_role("button", name="生成变更计划")).to_be_disabled()
         expect(panel.get_by_role("button", name="加入批次：业务说明")).to_be_visible()
         nav = page.get_by_role("navigation", name="知识工作台功能")
-        for label in ("资料库", "证据检索", "自动维护", "批量编辑", "资料同步"):
+        for label in ("资料库", "自动维护", "批量编辑", "资料同步"):
             expect(nav.get_by_role("button", name=label)).to_be_in_viewport(ratio=0.99)
         for width in (390, 1024, 1900):
             page.set_viewport_size({"width": width, "height": 844})
@@ -91,6 +91,14 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         panel.get_by_label("筛选文档").fill("业务")
         expect(panel.get_by_role("button", name="加入批次：公共规则")).to_have_count(0)
         panel.get_by_role("button", name="加入批次：业务说明").press("Enter")
+        panel.get_by_label("准备方式").select_option("model")
+        panel.get_by_label("修改目标").fill("依据「公共规则」补充说明")
+        panel.get_by_role("button", name="预览候选依据").click()
+        expect(panel.get_by_text("候选依据 ·", exact=False)).to_be_visible(timeout=15000)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        panel.get_by_label("修改目标").fill("")
+        expect(panel.get_by_text("候选依据 ·", exact=False)).to_have_count(0)
+        panel.get_by_label("准备方式").select_option("manual")
         panel.get_by_label("正文 · 业务说明").fill("# 业务说明\n\n按[规则](b.md#规则)处理。")
         panel.get_by_label("筛选文档").fill("")
         panel.get_by_role("button", name="加入批次：公共规则").click()

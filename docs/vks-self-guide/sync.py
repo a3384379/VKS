@@ -361,6 +361,17 @@ def warm_explanations(call, path, aid, bindings, limit):
     return results
 
 
+def retained_observations(current, prior, desired):
+    retained = {}
+    for name in current.keys() - desired.keys():
+        doc, body = current[name]
+        digest = sha256(body["markdown"].encode()).hexdigest()[:16]
+        if name != f"原型界面核对记录-{digest}.md" or doc["revision_id"] != prior.get(name):
+            raise RuntimeError(f"草稿包含源目录没有的文档，请核对资料范围：{name}")
+        retained[name] = (doc["id"], doc["revision_id"])
+    return retained
+
+
 def sync(studio, args):
     call = studio.call
     projects = call("GET", "/api/v1/projects?limit=100")
@@ -380,10 +391,11 @@ def sync(studio, args):
     prior = {row["path"]: row["revision_id"] for row in baseline["documents"]}
     desired = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "manual").glob("*.md")}
     current = resolved_docs(call, draft)
-    if unexpected := current.keys() - desired.keys():
-        raise RuntimeError(f"草稿包含源目录没有的文档，请核对资料范围：{sorted(unexpected)}")
+    # Machine-generated prototype observations belong to the workspace, not
+    # the manual source tree. Pin their identities through activation and save.
+    retained = retained_observations(current, prior, desired)
     for name, (document, body) in current.items():
-        if body["markdown"].strip() != desired[name].strip() and document["revision_id"] != prior.get(name):
+        if name in desired and body["markdown"].strip() != desired[name].strip() and document["revision_id"] != prior.get(name):
             raise RuntimeError(f"草稿有尚未同步到源目录的编辑：{name}")
     plan = read_json(PROTOTYPE / "sync-plan.json")
     previous_report = read_json(args.report) if args.report.exists() else {}
@@ -446,10 +458,10 @@ def sync(studio, args):
 
     draft = call("GET", inter + "/catalog" + scope)
     current = resolved_docs(call, draft)
-    if current.keys() != desired.keys():
+    if current.keys() != desired.keys() | retained.keys() or retained_observations(current, prior, desired) != retained:
         raise RuntimeError("启用后的项目手册清单和源文件不一致")
     for name, (doc, body) in current.items():
-        if body["markdown"].strip() != desired[name].strip():
+        if name in desired and body["markdown"].strip() != desired[name].strip():
             call(
                 "PUT",
                 f"/api/v1/documents/{doc['id']}/draft",
@@ -462,6 +474,8 @@ def sync(studio, args):
             )
     draft = call("GET", inter + "/catalog" + scope)
     docs = resolved_docs(call, draft)
+    if retained_observations(docs, prior, desired) != retained:
+        raise RuntimeError("同步期间原型核对记录发生变化")
     package = next(row for row in draft["packages"] if row["kind"] == "prototype")
 
     def get_pages(scope):

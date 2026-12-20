@@ -56,9 +56,9 @@
       "section": "资料库与保存视图"
     },
     {
-      "page": "evidence.html",
+      "page": "search.html",
       "document": "知识工作台.md",
-      "section": "证据检索"
+      "section": "全局搜索与依据"
     },
     {
       "page": "changes.html",
@@ -229,7 +229,7 @@
     {
       "key": "evidence-workbench",
       "menu": "library.html",
-      "title": "VKS 知识工作台的证据查询与复查",
+      "title": "VKS 全局搜索与依据复核",
       "steps": [
         [
           "scope",
@@ -241,7 +241,7 @@
         [
           "search",
           "查直接原文和引用路径",
-          "从仅原文开始，对依赖按实际需要展开，检查每跳来源和截断。",
+          "比较直接匹配与关联引用，检查路径方向和版本。",
           "阅读引用与证据复核.md",
           "用工作台把问题缩小到可判断的证据"
         ],

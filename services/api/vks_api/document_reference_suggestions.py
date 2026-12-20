@@ -12,7 +12,7 @@ from .association_inference import usage
 from .business_graph_gap_ai import gap_model_config, structured_model_data
 from .document_references import _load_documents, body_hash
 from .models import Analysis, Artifact
-from .reading import ReadingService, artifact_policy
+from .reading import ReadingService, permits_project_model
 from .service import DomainError
 from .token_budget import request_input_tokens
 
@@ -36,18 +36,8 @@ def _terms(text):
 
 def _may_send(s, service, actor, pid, revision, config):
     artifact = s.get(Artifact, revision.artifact_id) if revision.artifact_id else None
-    if not artifact or artifact.project_id != pid or artifact.sensitivity == "confidential":
-        return False
-    return service._visible_revision(s, actor, pid, revision) and _policy_allows(s, artifact, config)
-
-
-def _policy_allows(s, artifact, config):
-    policy = artifact_policy(s, artifact)
-    return (
-        (config["allow_source"] or not policy.get("requires_source_read"))
-        and not policy.get("requires_trace_read")
-        and policy.get("allow_external") is not False
-        and policy.get("allow_platform_llm") is not False
+    return service._visible_revision(s, actor, pid, revision) and permits_project_model(
+        s, pid, artifact, allow_source=config["allow_source"],
     )
 
 

@@ -1,3 +1,4 @@
+import { EvidenceExcerpt } from "./SourceExcerpt";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { ArrowUpRight, Check, ChevronDown, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
@@ -333,11 +334,13 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
           {a.validity !== "current" && " · 历史判断"}</strong>
         <small>{a.subject.graph_key}</small>
         <p>{a.reason}</p>
-        {a.quotes.map(({quote, item_id}, j) => <blockquote key={item_id + j}>{quote}
+        {a.quotes.map(({quote, item_id}, j) => <div key={item_id + j}>
+          {a.evidence_refs[j] ? <EvidenceExcerpt text={quote} source={a.evidence_refs[j]}
+            scope={a.evidence_refs[j].source_scope}/> : <blockquote>{quote}</blockquote>}
           {a.evidence_refs[j] && onOpenSource && <button onClick={() => {
             dialog.current?.close();
             onOpenSource(a.evidence_refs[j], a.evidence_refs[j].source_scope);
-          }}>查看原文</button>}</blockquote>)}
+          }}>查看原文</button>}</div>)}
       </article> : <p key={i}>本项判断暂时无法读取</p>)}
       {current.assessment_ids.length > 0 && <button onClick={() => { dialog.current?.close(); setTab("知识缺口"); }}>查看问题与依据</button>}
       {current.change_set_id && <button className="watch-primary" onClick={() => { dialog.current?.close(); onOpenChangeSet?.(current.change_set_id!); }}>查看变更与撤回</button>}

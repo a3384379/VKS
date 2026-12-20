@@ -4853,7 +4853,7 @@ export default function Workspace({
                   navigate({
                     view: "documents", doc: target.document_revision_id, section: target.section_revision_id || "",
                     release: exact.release_id || "", analysis: exact.analysis_set_id || "", reader: "standard",
-                  }, false, { vksReferenceOrigin: true, vksKnowledgeReturn: route.knowledge_tab === "evidence" ? "返回证据检索" : "返回知识工作台" });
+                  }, false, { vksReferenceOrigin: true, vksKnowledgeReturn: "返回知识工作台" });
                 }}
                 onSaved={refreshReferenceWorkspace}
               />
@@ -5221,8 +5221,8 @@ export default function Workspace({
               }
               switchDirectoryGraph(destination, { analysis: route.analysis, release: route.release });
             }}
-            onOpen={(location) => {
-              if (inDocuments) return openReferenceLocation(location);
+            onOpen={(location, release) => {
+              if (inDocuments || release) return openEmbedLocation(location, release);
               setReferenceSearch(null);
               jump({ view: "documents", reader: "handbook", book: "", binding: "", page_ref: "",
                 doc: location.document_revision_id, section: location.section_revision_id || "" },
