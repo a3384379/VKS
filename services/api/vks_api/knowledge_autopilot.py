@@ -57,6 +57,17 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
         def change():
             nonlocal policy
             service._version(policy.row_version if policy else 0, form.expected_version)
+            if form.operation == "restore_cleanup":
+                from .prototype_retirement import restore
+
+                run = s.get(Run, str(form.run_id), with_for_update=True)
+                if (not policy or not run or run.rule_id != rid or run.analysis_set_id != aid
+                        or run.owner_id != actor.id or run.project_id != pid):
+                    raise _missing()
+                if active(s, policy, analysis.selection_version) or pending_batch(s, policy, analysis):
+                    raise DomainError("VKS_VERSION_CONFLICT", "请等待当前维护任务结束后撤回", 409)
+                restore(service, s, actor, analysis, run, form.expected_selection_version)
+                return {"id": rid}
             if policy is None:
                 policy = Policy(id=rid, project_id=pid, owner_id=actor.id, trigger=AUTO, enabled=False)
             enabled = form.operation == "enable" or (form.operation == "check" and policy.enabled)

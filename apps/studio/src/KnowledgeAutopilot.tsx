@@ -39,7 +39,20 @@ const causes: Record<string, string> = {
   NO_APPLICABLE_CURRENT_ASSESSMENT: "本批判断未匹配到可直接更新的正文",
   VKS_CHANGESET_STALE: "原文已变化，需要重新核对",
 };
+const cleanupReasons = {
+  renamed: "AI 核对了新旧章节，功能已在原页面改名",
+  moved: "AI 核对了新旧章节，功能已迁移到其他页面",
+  merged: "AI 核对了新旧章节，多个旧功能已合并到同一入口",
+  removed: "新版已移除入口和原章节",
+  covered: "原入口和章节已移除，同名控件另有有效关联",
+  shared: "仍有其他关联使用该业务点或入口",
+  uncertain: "无法确认入口已移除，可能改名或迁移",
+  retained: "仍有可用依据或引用需要核对",
+};
 function outcome(run: Run) {
+  const retired = completed(run, "retire_binding");
+  if (retired) return (run.restored_release_id ? "已撤回归档 · " : "已归档 ") + retired + " 个失效入口";
+  if (run.steps.some(s => s.action === "review_binding")) return "旧入口已保留，待核对";
   const repaired = completed(run, "repair_graph_effect");
   if (repaired && run.state === "completed" && !run.changes?.length && !run.new_revision_ids.length) return "已修复 " + repaired + " 条图谱数据变化";
   if (run.changes?.length) return "已维护 " + run.changes.length + " 处业务依据";
@@ -116,7 +129,7 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
   if (!task || task.count === 1 && !busy(run)) return <Activity run={run} select={select}/>;
   const warning = task.attention || attention(run);
   const counts = [["refresh_citation","更新引用"], ["inspect_prototype","核对界面"], ["supplement_binding","补充依据"],
-    ["refresh_binding","修复关联"], ["save_explanation","生成讲解"], ["repair_graph_effect","修复图谱"],
+    ["refresh_binding","修复关联"], ["save_explanation","生成讲解"], ["repair_graph_effect","修复图谱"], ["retire_binding","归档入口"],
     ["apply_changes","更新文档"], ["save_snapshot","保存版本"]]
     .filter(([key]) => task.totals[key]).map(([key, label]) => label + " " + task.totals[key]);
   const total = task.totals.lectures;
@@ -165,6 +178,8 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
   const [detailTick, retryDetail] = useState(0);
   const [issues, setIssues] = useState<Issue[]>();
   const [error, setError] = useState("");
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
   const [saving, setSaving] = useState(false);
   const [tick, reload] = useState(0);
   const pending = useRef(false);
@@ -182,6 +197,8 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     select(undefined);
   }, [root, analysis]);
   useEffect(() => {
+    setConfirmRestore(false);
+    setRestoreError("");
     setDetail(undefined);
     setDetailError("");
     if (!selected) return;
@@ -222,7 +239,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     return () => c.abort();
   }, [root, analysis, tab, active, tick, issuePage, info?.selection_version]);
   useEffect(() => { if (selected) dialog.current?.showModal(); }, [selected]);
-  async function command(operation: "enable" | "pause" | "check") {
+  async function command(operation: "enable" | "pause" | "check" | "restore_cleanup") {
     if (!info || pending.current) return;
     pending.current = true;
     request.current?.abort();
@@ -230,13 +247,19 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     setError("");
     try {
       const next = await api<Status>(root + "/autopilot?compact=true&grouped=true", mutation("POST", {
+        ...(operation === "restore_cleanup" ? {run_id: selected?.run_id, expected_selection_version: info.selection_version} : {}),
         operation, analysis_set_id: analysis, expected_version: info.version,
       }));
+      if (operation === "restore_cleanup") retryDetail(n => n + 1);
       setInfo(next);
       setPages([]);
       setTab("维护动态");
       reload(n => n + 1);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) {
+      if (operation === "restore_cleanup") setRestoreError((e as Error).message);
+      else setError((e as Error).message);
+      reload(n => n + 1);
+    }
     finally { pending.current = false; setSaving(false); }
   }
   const runs = info?.recent ?? [];
@@ -263,7 +286,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     return () => c.abort();
   }, [root, ids]);
   return <section aria-label="AI 知识维护" className="watch">
-    <header><div><h1>AI 知识维护</h1><p>跟踪资料变化，核对业务依据，补充空白章节和有变动的引用。</p></div>
+    <header><div><h1>AI 知识维护</h1><p>核对业务依据，更新文档与讲解，归档已移除的原型入口。</p></div>
       {active && !info?.enabled ? <button className="watch-primary" disabled={saving}
         onClick={() => command("pause")}>停止本轮检查</button> :
       <button className="watch-primary" disabled={!info || saving || active} onClick={() => command("check")}>
@@ -274,7 +297,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     <div className="watch-summary">
       <div className="watch-spark"><Sparkles size={23}/></div>
       <div role="status"><strong>{!info ? "读取维护状态…" : active ? "正在检查知识库" : info.enabled ? "已开启自动维护" : "自动维护已关闭"}</strong>
-        <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "项目 AI 尚未配置，缺少模型时仅检查可用依据。" :
+        <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "尚未配置后台模型。仍可核对已有依据，归档已确认移除的入口。" :
           info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "立即检查会完成本轮维护。开启后，资料更新时也会自动检查。"}</p></div>
       <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving || (active && !info.enabled)}
         onClick={() => command(info?.enabled ? "pause" : "enable")}><span/></button>
@@ -323,6 +346,24 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
       {findings.length > 0 && <p className="watch-counts">有依据 {supported.length} 项 · 依据不足 {findings.filter(a => a.answerability === "insufficient").length} 项</p>}
       {Array.from(new Set(current.steps.map(step => step.code).filter(Boolean))).map(code =>
         <p key={code}>{causes[code!] ?? "请在项目任务中查看详情（" + code + "）"}</p>)}
+      {!!current.cleanup?.length && <section className="watch-cleanup" aria-label="入口核对">
+        <h3>入口核对</h3>
+        {current.cleanup.map((item, index) => <article key={index}>
+          <div><b>{item.title}</b><span data-kept={!item.citations}>{!item.citations ? "已保留" : current.restored_release_id ? "已撤回" : "已归档"}</span></div>
+          <small>{item.route} · {item.selector}</small>
+          <p>{cleanupReasons[item.reason]}</p>
+          {item.destination && <small>当前入口 · {item.destination}</small>}
+          {!!item.citations && <small>失效引用 {item.citations} 条{item.supplements ? " · 界面核对关联 " + item.supplements + " 条" : ""}</small>}
+        </article>)}
+        {current.cleanup_release_id && (current.restored_release_id ? <p role="status">已恢复归档前的关联状态，旧页面仍保留在历史版本。</p>
+          : <div className="watch-restore">
+            <p>{confirmRestore ? "撤回将恢复本批旧关联和引用，并保存新版本。已移除的页面不会恢复。" : "仅归档草稿中的关系，保留原文和历史讲解。"}</p>
+            {restoreError && <p role="alert">{restoreError}</p>}
+            {confirmRestore && <button disabled={saving} onClick={() => setConfirmRestore(false)}>取消</button>}
+            <button disabled={saving || active || !info} onClick={() => confirmRestore ? command("restore_cleanup") : setConfirmRestore(true)}>
+              {confirmRestore ? "确认撤回" : "撤回本批归档"}</button>
+          </div>)}
+      </section>}
       {current.changes?.map(change => <article className="watch-change" key={change.assessment_id}>
         <strong>{change.title} › {change.section}</strong>
         <small>变更前</small><p>{change.before || "本节尚无这组自动核对的依据"}</p>
@@ -344,7 +385,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
       </article> : <p key={i}>本项判断暂时无法读取</p>)}
       {current.assessment_ids.length > 0 && <button onClick={() => { dialog.current?.close(); setTab("知识缺口"); }}>查看问题与依据</button>}
       {current.change_set_id && <button className="watch-primary" onClick={() => { dialog.current?.close(); onOpenChangeSet?.(current.change_set_id!); }}>查看变更与撤回</button>}
-      {attention(current) && <p>可补充项目资料后再次检查。任务详情可在顶部「项目任务」中查看。</p>}
+      {attention(current) && !current.cleanup?.length && <p>可补充项目资料后再次检查。任务详情可在顶部「项目任务」中查看。</p>}
     </>}</dialog>
   </section>;
 }

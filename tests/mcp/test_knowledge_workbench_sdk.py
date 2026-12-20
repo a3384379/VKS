@@ -270,3 +270,50 @@ async def test_full_workbench_apply_replay_and_compensation(materials, transport
                     **baseline, "document_id": row["document_id"], "revision_id": row["revision_id"],
                 })
                 assert "Old" in verified["markdown"] and "New" not in verified["markdown"]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_replay_and_stale_restore_through_sdk(materials):
+    import httpx
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from vks_api.mcp_gateway import FULL, APIBridge, create_http_app
+
+    from tests.interactive.test_prototype_retirement import migrate
+
+    web, service, owner, _, _ = materials
+    pid, aid = migrate(materials, False)
+    token = service.create_token(owner, pid, {
+        "name": "Cleanup SDK", "scopes": ["knowledge:read", "knowledge:edit", "trace:read", "source:read"],
+    })["token"]
+    with live_api(web.app) as url, live_api(create_http_app(APIBridge(url), FULL)) as gateway:
+        async with (
+            httpx.AsyncClient(headers={"Authorization": "Bearer " + token}, trust_env=False) as client,
+            streamable_http_client(gateway + "/mcp", http_client=client) as (receive, send, _),
+            ClientSession(receive, send) as sdk,
+        ):
+            await sdk.initialize()
+
+            async def command(operation, **values):
+                result = await sdk.call_tool("configure_knowledge_maintenance", {
+                    "project_id": pid, "analysis_set_id": aid, "operation": operation, **values,
+                })
+                assert not result.isError, result.structuredContent
+                return result.structuredContent["data"]
+
+            started = await command("enable", expected_version=0, idempotency_key="start")
+            service.process_job(started["recent"][0]["job_id"])
+            status = await command("status")
+            item = status["recent"][0]
+            assert item["cleanup"][0]["reason"] == "removed"
+            form = {"run_id": item["run_id"], "expected_version": status["version"],
+                    "expected_selection_version": status["selection_version"]}
+            stale = await sdk.call_tool("configure_knowledge_maintenance", {
+                "project_id": pid, "analysis_set_id": aid, "operation": "restore_cleanup", **form,
+                "expected_selection_version": status["selection_version"] - 1, "idempotency_key": "stale",
+            })
+            assert stale.isError
+            restored = await command("restore_cleanup", **form, idempotency_key="restore")
+            replay = await command("restore_cleanup", **form, idempotency_key="restore")
+            assert restored["recent"][0]["restored_release_id"]
+            assert restored["selection_version"] == replay["selection_version"]

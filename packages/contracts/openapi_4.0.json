@@ -2112,7 +2112,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AutopilotCommand"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AutopilotCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RestoreCleanup"
+                  }
+                ],
+                "title": "Form"
               }
             }
           }
@@ -3914,6 +3922,66 @@
         ],
         "title": "ChangeSetWrite"
       },
+      "CleanupItem": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "selector": {
+            "type": "string",
+            "title": "Selector"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "removed",
+              "covered",
+              "renamed",
+              "moved",
+              "merged",
+              "shared",
+              "uncertain",
+              "retained"
+            ],
+            "title": "Reason"
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination"
+          },
+          "citations": {
+            "type": "integer",
+            "title": "Citations"
+          },
+          "supplements": {
+            "type": "integer",
+            "title": "Supplements"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "route",
+          "selector",
+          "reason",
+          "citations",
+          "supplements"
+        ],
+        "title": "CleanupItem"
+      },
       "DynamicScope": {
         "properties": {
           "mode": {
@@ -5188,6 +5256,37 @@
       },
       "MaintenanceRun": {
         "properties": {
+          "cleanup": {
+            "items": {
+              "$ref": "#/components/schemas/CleanupItem"
+            },
+            "type": "array",
+            "title": "Cleanup"
+          },
+          "cleanup_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Release Id"
+          },
+          "restored_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored Release Id"
+          },
           "task": {
             "anyOf": [
               {
@@ -8023,6 +8122,45 @@
           "content_status"
         ],
         "title": "ReferenceTraversalStep"
+      },
+      "RestoreCleanup": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "const": "restore_cleanup",
+            "title": "Operation"
+          },
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation",
+          "analysis_set_id",
+          "run_id",
+          "expected_version",
+          "expected_selection_version"
+        ],
+        "title": "RestoreCleanup"
       },
       "RuleDisable": {
         "properties": {

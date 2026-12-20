@@ -39,6 +39,10 @@ export type Assessment = {
 };
 export type Issue = { graph_release_id: string; graph_key: string; gap_key: string; question: string; missing_evidence: string; assessment?: Assessment };
 export type Run = {
+  cleanup?: {title: string; route: string; selector: string; reason: "removed" | "covered" | "renamed" | "moved" | "merged" | "shared" | "uncertain" | "retained";
+    destination?: string | null; citations: number; supplements: number}[];
+  cleanup_release_id?: string | null;
+  restored_release_id?: string | null;
   prototype_title?: string | null;
   changed_title?: string | null;
   changes?: { document_id: string; assessment_id: string; title: string; section: string;

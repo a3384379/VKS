@@ -140,7 +140,28 @@ class MaintenanceTask(Form):
     attention: bool
 
 
+class CleanupItem(Form):
+    title: str
+    route: str
+    selector: str
+    reason: Literal["removed", "covered", "renamed", "moved", "merged", "shared", "uncertain", "retained"]
+    destination: str | None = None
+    citations: int
+    supplements: int
+
+
+class RestoreCleanup(Form):
+    operation: Literal["restore_cleanup"]
+    analysis_set_id: UUID
+    run_id: UUID
+    expected_version: int = Field(ge=0, strict=True)
+    expected_selection_version: int = Field(ge=1, strict=True)
+
+
 class MaintenanceRun(Form):
+    cleanup: list[CleanupItem] = Field(default_factory=list)
+    cleanup_release_id: UUID | None = None
+    restored_release_id: UUID | None = None
     task: MaintenanceTask | None = None
     prototype_title: str | None = None
     changed_title: str | None = None
