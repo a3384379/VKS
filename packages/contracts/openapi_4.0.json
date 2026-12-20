@@ -1982,6 +1982,33 @@
               "format": "uuid",
               "title": "Analysis Set Id"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "compact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Compact"
+            }
           }
         ],
         "responses": {
@@ -2019,6 +2046,16 @@
               "type": "string",
               "format": "uuid",
               "title": "Pid"
+            }
+          },
+          {
+            "name": "compact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Compact"
             }
           },
           {
@@ -2680,6 +2717,18 @@
             },
             "type": "array",
             "title": "Recent"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
           }
         },
         "additionalProperties": false,
@@ -5095,6 +5144,28 @@
       },
       "MaintenanceRun": {
         "properties": {
+          "prototype_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prototype Title"
+          },
+          "changed_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed Title"
+          },
           "changes": {
             "items": {
               "$ref": "#/components/schemas/MaintenanceChange"

@@ -40253,6 +40253,30 @@
           "data": {
             "additionalProperties": false,
             "properties": {
+              "prototype_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Prototype Title"
+              },
+              "changed_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Changed Title"
+              },
               "changes": {
                 "items": {
                   "additionalProperties": false,
@@ -40547,7 +40571,7 @@
     },
     {
       "name": "configure_knowledge_maintenance",
-      "description": "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。",
+      "description": "优先用 status 查看草稿 AI 维护与历史，enable 开启并检查，check 单次检查并可能自动写入保存，pause 暂停。使用 status 返回的 version 作为 expected_version。recent 中 changes 列出实际补写或纠正的文档、章节、前后摘要及判断 ID。判断数量不代表修改数。compact=true 每页最多八条摘要，用 next_before 作为 before 翻页。inspect_prototype 表示核对原型界面，refresh_binding 和 save_explanation 分别表示更新关联与保存讲解。",
       "required_scopes": [
         "knowledge:edit"
       ],
@@ -40571,6 +40595,24 @@
             "format": "uuid",
             "title": "Analysis Set Id",
             "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
           },
           "expected_version": {
             "minimum": 0,
@@ -40803,6 +40845,24 @@
                 "format": "uuid",
                 "title": "Analysis Set Id",
                 "type": "string"
+              },
+              "before": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Before"
+              },
+              "compact": {
+                "default": false,
+                "title": "Compact",
+                "type": "boolean"
               }
             },
             "required": [
@@ -40916,6 +40976,16 @@
                 },
                 {
                   "required": [
+                    "before"
+                  ]
+                },
+                {
+                  "required": [
+                    "compact"
+                  ]
+                },
+                {
+                  "required": [
                     "conditions"
                   ]
                 },
@@ -41007,6 +41077,16 @@
                 {
                   "required": [
                     "analysis_set_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "before"
+                  ]
+                },
+                {
+                  "required": [
+                    "compact"
                   ]
                 },
                 {
@@ -41307,6 +41387,16 @@
                 },
                 {
                   "required": [
+                    "before"
+                  ]
+                },
+                {
+                  "required": [
+                    "compact"
+                  ]
+                },
+                {
+                  "required": [
                     "expected_version"
                   ]
                 },
@@ -41357,6 +41447,16 @@
                 {
                   "required": [
                     "analysis_set_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "before"
+                  ]
+                },
+                {
+                  "required": [
+                    "compact"
                   ]
                 },
                 {
@@ -41441,6 +41541,30 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "prototype_title": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Prototype Title"
+                        },
+                        "changed_title": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Changed Title"
+                        },
                         "changes": {
                           "items": {
                             "additionalProperties": false,
@@ -41716,6 +41840,19 @@
                     },
                     "title": "Recent",
                     "type": "array"
+                  },
+                  "next_before": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Next Before"
                   }
                 },
                 "required": [

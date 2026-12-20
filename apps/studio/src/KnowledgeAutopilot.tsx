@@ -8,7 +8,8 @@ import type { Assessment, Issue, Run } from "./KnowledgeMaintenance";
 import "./knowledge-autopilot.css";
 
 type Props = ComponentProps<typeof KnowledgeMaintenance>;
-type Status = { enabled: boolean; version: number; selection_version: number; model_ready: boolean; recent: Run[] };
+type Status = { enabled: boolean; version: number; selection_version: number; model_ready: boolean; recent: Run[]; next_before?: string | null };
+const issuePageSize = 20;
 const labels: Record<string, string> = {
   queued: "等待检查", running: "正在核对依据", prepared: "已准备更新", completed: "检查完成",
   waiting_input: "本轮未写入", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
@@ -33,6 +34,8 @@ function outcome(run: Run) {
   const repaired = completed(run, "repair_graph_effect");
   if (repaired && run.state === "completed" && !run.changes?.length && !run.new_revision_ids.length) return "已修复 " + repaired + " 条图谱数据变化";
   if (run.changes?.length) return "已维护 " + run.changes.length + " 处业务依据";
+  const inspected = completed(run, "inspect_prototype");
+  if (inspected) return "已补充 " + inspected + " 处原型界面依据";
   const updates = [];
   if (run.new_revision_ids.length) updates.push("已更新 " + run.new_revision_ids.length + " 项内容");
   if (completed(run, "refresh_binding")) updates.push("已更新原型关联");
@@ -60,9 +63,6 @@ function summary(run: Run) {
   if (run.release_id) parts.push("已保存版本");
   return parts.length ? " · " + parts.join(" · ") : "";
 }
-function reason(run: Run) {
-  return run.steps.map(step => step.code && causes[step.code]).find(Boolean);
-}
 const busy = (run: Run) => ["queued", "running"].includes(run.state);
 const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VKS_INVALID_EVIDENCE"].includes(s.code ?? "")).length;
 const attention = (run: Run) => run.steps.some(s => s.code === "IDENTICAL_DOCUMENTS" || s.state === "conflict" || s.state === "waiting_input") || ["conflict", "failed", "waiting_input"].includes(run.state);
@@ -79,6 +79,9 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
   const root = knowledgePath(projectId);
   const [info, setInfo] = useState<Status>();
   const [tab, setTab] = useState("维护动态");
+  const [issuePage, setIssuePage] = useState(0);
+  const [detailError, setDetailError] = useState("");
+  const [detailTick, retryDetail] = useState(0);
   const [issues, setIssues] = useState<Issue[]>();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -89,6 +92,24 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
   const dialog = useRef<HTMLDialogElement>(null);
   const [loaded, setLoaded] = useState<{ ids: string; items: (Assessment | null)[] }>();
   const [search, setSearch] = useState("");
+  const [pages, setPages] = useState<string[]>([]);
+  const cursor = pages.at(-1);
+  const [detail, setDetail] = useState<Run>();
+  useEffect(() => {
+    setPages([]);
+    setInfo(undefined);
+    select(undefined);
+  }, [root, analysis]);
+  useEffect(() => {
+    setDetail(undefined);
+    setDetailError("");
+    if (!selected) return;
+    const c = new AbortController();
+    api<Run>(root + "/maintenance-runs/" + selected.run_id, { signal: c.signal })
+      .then(row => { if (!c.signal.aborted) setDetail(row); })
+      .catch(e => { if (!c.signal.aborted) setDetailError(e.message); });
+    return () => c.abort();
+  }, [root, selected, detailTick]);
   const active = info?.recent.some(busy);
   useEffect(() => {
     const c = new AbortController();
@@ -96,35 +117,29 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     let timer = 0;
     async function refresh() {
       try {
-        const next = await api<Status>(root + "/autopilot?analysis_set_id=" + analysis, { signal: c.signal });
+        const next = await api<Status>(root + "/autopilot?analysis_set_id=" + analysis + "&compact=true" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""), { signal: c.signal });
         if (c.signal.aborted) return;
         setInfo(next);
         setError("");
-        if (next.enabled || next.recent.some(busy))
+        if (!cursor && (next.enabled || next.recent.some(busy)))
           timer = window.setTimeout(refresh, next.recent.some(busy) ? 4000 : 45000);
       } catch (e) { if (!c.signal.aborted) setError((e as Error).message); }
     }
     void refresh();
     return () => { c.abort(); clearTimeout(timer); };
-  }, [root, analysis, selectionVersion, tick]);
+  }, [root, analysis, selectionVersion, tick, cursor]);
   useEffect(() => {
     if (tab !== "知识缺口") return;
     const c = new AbortController();
     setIssues(undefined);
     async function load() {
-      const all: Issue[] = [];
-      for (;;) {
-        const rows = await api<Issue[]>(root + "/maintenance-issues?analysis_set_id=" + analysis +
-          "&limit=100&offset=" + all.length, { signal: c.signal });
-        if (c.signal.aborted) return;
-        all.push(...rows);
-        if (rows.length < 100) break;
-      }
-      setIssues(all);
+      const rows = await api<Issue[]>(root + "/maintenance-issues?analysis_set_id=" + analysis +
+        "&limit=" + (issuePageSize + 1) + "&offset=" + issuePage * issuePageSize, { signal: c.signal });
+      if (!c.signal.aborted) setIssues(rows);
     }
     void load().catch((e: Error) => { if (!c.signal.aborted) setError(e.message); });
     return () => c.abort();
-  }, [root, analysis, tab, active, tick, info?.selection_version]);
+  }, [root, analysis, tab, active, tick, issuePage, info?.selection_version]);
   useEffect(() => { if (selected) dialog.current?.showModal(); }, [selected]);
   async function command(operation: "enable" | "pause" | "check") {
     if (!info || pending.current) return;
@@ -133,10 +148,11 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     setSaving(true);
     setError("");
     try {
-      const next = await api<Status>(root + "/autopilot", mutation("POST", {
+      const next = await api<Status>(root + "/autopilot?compact=true", mutation("POST", {
         operation, analysis_set_id: analysis, expected_version: info.version,
       }));
       setInfo(next);
+      setPages([]);
       setTab("维护动态");
       reload(n => n + 1);
     } catch (e) { setError((e as Error).message); }
@@ -144,20 +160,17 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
   }
   const runs = info?.recent ?? [];
   const groups = new Map<string, Issue[]>();
-  for (const item of issues ?? []) {
+  for (const item of issues?.slice(0, issuePageSize) ?? []) {
     if (![item.question, item.graph_key, item.missing_evidence].join(" ").toLowerCase().includes(search.trim().toLowerCase())) continue;
     const group = groups.get(item.question) ?? [];
     group.push(item);
     groups.set(item.question, group);
   }
   const shown = runs.filter(r => tab !== "需要关注" || attention(r));
-  const current = runs.find(r => r.run_id === selected?.run_id) ?? selected;
-  const latest = shown[0];
-  const preview = latest && !busy(latest) && tab !== "知识缺口" ? latest : undefined;
-  const ids = (current ?? preview)?.assessment_ids.join(",");
+  const current = detail?.run_id === selected?.run_id ? detail : selected;
+  const ids = detail?.assessment_ids.join(",");
   const results = loaded && loaded.ids === ids ? loaded.items : undefined;
-  const findings = results?.filter((a): a is Assessment => !!a && a.validity === "current"
-    && !!preview?.assessment_ids.includes(a.assessment_id)) ?? [];
+  const findings = results?.filter((a): a is Assessment => !!a && a.validity === "current") ?? [];
   const supported = findings.filter(a => a.answerability === "answerable");
   useEffect(() => {
     setLoaded(undefined);
@@ -182,44 +195,54 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
           info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "开启后自动维护文档、AI 原型关联与讲解，随资料更新继续检查。"}</p></div>
       <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving}
         onClick={() => command(info?.enabled ? "pause" : "enable")}><span/></button>
-      <footer><span><Clock3 size={14}/>{runs.length ? "最近任务 · " + date(runs[0].created_at) : "尚无维护记录"}</span>
+      <footer><span><Clock3 size={14}/>{runs.length ? (cursor ? "本页首条 · " : "最近任务 · ") + date(runs[0].created_at) : "尚无维护记录"}</span>
         <span>检查可自动写入草稿并保存版本 · 可在变更中撤回</span></footer>
     </div>
     <div className="watch-tabs">{["维护动态", "需要关注", "知识缺口"].map(name =>
       <button key={name} aria-pressed={name === tab} onClick={() => setTab(name)}>{name}</button>)}
     </div>
     {tab === "知识缺口" ? <>
-      <input type="search" value={search} aria-label="搜索知识缺口" placeholder="搜索所有问题、图谱或证据" onChange={e => setSearch(e.target.value)}/>
-      <p>{issues ? groups.size + " 组问题 · 各业务独立核对依据" : "正在读取图谱问题…"}</p>
+      <input type="search" value={search} aria-label="搜索知识缺口" placeholder="搜索本页问题、图谱或证据" onChange={e => setSearch(e.target.value)}/>
+      <p>{issues ? "本页 " + groups.size + " 组问题 · 各业务独立核对依据" : "正在读取图谱问题…"}</p>
       {Array.from(groups).map(([name, items]) => <details key={name}><summary>{name} <small>{items.length} 项</small></summary>
         {items.map(item => <article key={item.graph_key + item.gap_key}>
           <strong>{item.graph_key}</strong><p>{item.missing_evidence}</p>
           {item.assessment && <><p>{item.assessment.validity === "current" ? "当前判断" : "历史判断"} · {item.assessment.reason}</p>
             {item.assessment.evidence_refs.map((ref, i) => <button key={i} onClick={() => onOpenSource?.(ref, ref.source_scope)}>查看依据 {i + 1}</button>)}</>}
         </article>)}</details>)}
+      {(issuePage > 0 || (issues?.length ?? 0) > issuePageSize) && <nav className="watch-pages" aria-label="知识缺口分页">
+        <button disabled={!issuePage} onClick={() => setIssuePage(issuePage - 1)}>上一页</button>
+        <span aria-live="polite">第 {issuePage + 1} 页</span>
+        <button disabled={(issues?.length ?? 0) <= issuePageSize} onClick={() => setIssuePage(issuePage + 1)}>下一页</button>
+      </nav>}
     </> : <div className="watch-feed">
+      {!info && !error && <p role="status">正在读取维护记录…</p>}
       {info && !shown.length && <div className="watch-empty"><ScanSearch size={28}/>
-        <strong>{tab === "需要关注" ? "最近的任务没有待处理事项" : "从第一次检查开始"}</strong>
+        <strong>{tab === "需要关注" ? "本页没有待处理事项" : "从第一次检查开始"}</strong>
         <p>{tab === "需要关注" ? "依据不足、冲突和失败的任务会显示在这里。" : "可以先单次检查，也可以开启持续维护。两种方式都会在这里留下记录。"}</p></div>}
       {shown.map(run => <button className="watch-row" key={run.run_id} onClick={() => select(run)}>
         {attention(run) ? <CircleAlert size={19} color="#b36923"/> : busy(run) ? <Clock3 size={18}/> : <Check size={18} color="#167563"/>}
         <span><strong>{outcome(run)}</strong>
           <p>{run.event_kind === "manual" ? "主动检查" : run.event_kind === "ai_continue" ? "继续检查" : "资料变化"}{summary(run)}</p>
-          {run.changes?.slice(0, 3).map(change => <p key={change.assessment_id} className="watch-finding">
-            {change.kind === "refresh" ? "更新" : "补充"} · {change.title} › {change.section}
-          </p>)}
-          {reason(run) && <p>{reason(run)}</p>}
-          {run === preview && findings.length > 0 && <>
-            <p className="watch-counts">有依据 {supported.length} 项 · 依据不足 {findings.filter(a => a.answerability === "insufficient").length} 项
-              {findings.some(a => a.answerability === "conflicting") && " · 存在冲突"}</p>
-            {supported.slice(0, 2).map(a => <p key={a.assessment_id} className="watch-finding">{a.reason}</p>)}
-          </>}</span>
+          {(run.prototype_title || run.changed_title) && <p>{run.prototype_title || run.changed_title}</p>}</span>
         <small>{date(run.created_at)}</small><ArrowUpRight size={16}/>
       </button>)}
+      {(cursor || info?.next_before) && <nav className="watch-pages" aria-label="维护记录分页">
+        <button disabled={!cursor} onClick={() => { setInfo(undefined); setPages(p => p.slice(0, -1)); }}>上一页</button>
+        <span aria-live="polite">第 {pages.length + 1} 页</span>
+        <button disabled={!info?.next_before} onClick={() => {
+          if (info?.next_before) { setInfo(undefined); setPages([...pages, info.next_before]); }
+        }}>下一页</button>
+      </nav>}
     </div>}
     <dialog ref={dialog} onClose={() => select(undefined)} aria-label="维护详情">{current && <>
       <header><strong>{outcome(current)}</strong><button onClick={() => dialog.current?.close()}>关闭</button></header>
       <p>{date(current.created_at)}{summary(current)}</p>
+      {detailError ? <p role="alert">{detailError} <button onClick={() => retryDetail(n => n + 1)}>重试</button></p>
+        : !detail && <p role="status">正在读取维护详情…</p>}
+      {(current.prototype_title || current.changed_title) && <p>{current.prototype_title || current.changed_title}</p>}
+
+      {findings.length > 0 && <p className="watch-counts">有依据 {supported.length} 项 · 依据不足 {findings.filter(a => a.answerability === "insufficient").length} 项</p>}
       {Array.from(new Set(current.steps.map(step => step.code).filter(Boolean))).map(code =>
         <p key={code}>{causes[code!] ?? "请在项目任务中查看详情（" + code + "）"}</p>)}
       {current.changes?.map(change => <article className="watch-change" key={change.assessment_id}>

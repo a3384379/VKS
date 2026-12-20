@@ -455,9 +455,21 @@ def test_watch_surfaces_evidence_without_claiming_writes(materials, tmp_path, mo
             "state": "waiting_input", "assessment_ids": ["one", "two"], "new_revision_ids": [],
             "steps": [{"action": "assessment", "state": "completed", "assessment_id": key} for key in ("one", "two")],
         }
-        page.route("**/autopilot?*", lambda route: route.fulfill(json={"enabled": False, "recent": [run]}))
+        def history(route):
+            assert "compact=true" in route.request.url
+            older = "before=first" in route.request.url
+            route.fulfill(json={
+                "enabled": False, "next_before": None if older else "first",
+                "recent": [{**run, "run_id": "earlier", "prototype_title": "长标题" * 200}] if older else [run],
+            })
+
+        page.route("**/autopilot?*", history)
+
+        requests = []
+        page.route("**/maintenance-runs/first", lambda route: route.fulfill(json=run))
 
         def assessment(route):
+            requests.append(route.request.url)
             key = route.request.url.split("/")[-1]
             route.fulfill(json={
                 "assessment_id": key, "validity": "current", "subject": {"graph_key": key},
@@ -471,8 +483,37 @@ def test_watch_surfaces_evidence_without_claiming_writes(materials, tmp_path, mo
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         row = page.locator(".watch-row")
-        for phrase in ("本轮未写入", "沿用 2 项已有判断", "有依据 1 项 · 依据不足 1 项", "押金处理已有核对依据"):
+        for phrase in ("本轮未写入", "沿用 2 项已有判断"):
             expect(row).to_contain_text(phrase)
         assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.get_by_role("button", name="下一页", exact=True).click()
+        expect(row).to_contain_text("长标题")
+        assert row.evaluate("el => el.scrollWidth <= el.clientWidth && el.offsetHeight < 160")
+        page.get_by_role("button", name="上一页", exact=True).click()
+        expect(row).not_to_contain_text("长标题")
+        assert not requests
         row.click()
-        expect(page.get_by_role("dialog")).to_contain_text("字段映射缺失")
+        for phrase in ("字段映射缺失", "有依据 1 项 · 依据不足 1 项", "押金处理已有核对依据"):
+            expect(page.get_by_role("dialog")).to_contain_text(phrase)
+        page.get_by_role("dialog").get_by_role("button", name="关闭").click()
+        offsets = []
+
+        def gaps(route):
+            from urllib.parse import parse_qs, urlsplit
+            params = parse_qs(urlsplit(route.request.url).query)
+            assert params["limit"] == ["21"]
+            offset = int(params["offset"][0])
+            offsets.append(offset)
+            route.fulfill(json=[
+                {"graph_key": str(i), "gap_key": str(i), "question": f"问题 {i}", "missing_evidence": ""}
+                for i in range(offset, 21)
+            ])
+
+        page.route("**/maintenance-issues?*", gaps)
+        page.get_by_role("button", name="知识缺口", exact=True).click()
+        expect(page.locator(".watch details")).to_have_count(20)
+        assert offsets == [0]
+        page.get_by_role("button", name="下一页", exact=True).click()
+        expect(page.locator(".watch details")).to_have_count(1)
+        expect(page.locator(".watch details")).to_contain_text("问题 20")
+        assert offsets == [0, 20]

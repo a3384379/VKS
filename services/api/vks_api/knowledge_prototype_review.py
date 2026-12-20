@@ -4,8 +4,14 @@ from .explanation_batches import binding_reference, readable_capabilities, saved
 from .interactive_ai import ExplanationInput, InteractiveAssistant, ReassociationInput
 from .materials import MaterialService, SaveMaterialVersion
 from .models import Analysis, KnowledgeOriginEvent, Relation
+from .prototype_evidence import available, eligible, investigate, marker
 from .reassociation_batches import pending_migration
 from .service import DomainError, canonical, sha
+
+
+def deferred_explanations(valid, saved, tried):
+    """One final pass for unresolved lectures after all independent work has run."""
+    return [item for item in valid if item["id"] not in saved and tried.count(item["id"]) == 1]
 
 
 def maintain_prototype(executor, actor, pid, aid, version, step):
@@ -41,40 +47,93 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         missing = [b for b in valid if b["id"] not in saved and b["id"] not in tried]
         # A restricted reassociation must not starve accessible explanations.
         candidates = (missing + stale) if len(tried) % 2 else (stale + missing)
-        if not candidates:
-            return False
+        deferred = not candidates
+        if deferred:
+            if not event.inputs_json.get("prototype_first") or not tried or len(tried) >= config.limits.max_model_calls - 1:
+                return False
+            unresolved = [b for b in deferred_explanations(valid, saved, tried) if eligible(s, b)]
+            verified = available(service, s, actor, pid, aid, unresolved)
+            candidates = [
+                b for b in unresolved if marker(b) in verified
+                and verified[marker(b)].id in binding_reference(b)["section_ids"]
+            ]
+            if not candidates:
+                return False
         item = candidates[0]
         reassociating = item["validity_status"] == "stale"
         ref = binding_reference(item)
+        direct = available(service, s, actor, pid, aid, [item]).get(marker(item)) if eligible(s, item) else None
+        evidence_id = direct.id if direct else None
+        caption = direct.name.split(" · 原型核对")[0] if direct else ""
+        if evidence_id and evidence_id not in ref["section_ids"]:
+            reassociating = True
+    if not evidence_id and investigate(executor, actor, pid, aid, version, candidates, step):
+        return True
     key = sha(canonical(ref))
     if executor._claim_model("prototype." + key, key) is not True:
         return False
-    if len(candidates) > 1 and len(tried) < config.limits.max_model_calls - 1:
+    if len(tried) < config.limits.max_model_calls - 1:
         executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=[*tried, item["id"]]))
     target = item["target"]
     options = {
         "analysis_set_id": aid,
         "package_id": item["package_id"],
         "target": target,
-        "context": {"scope": "module" if target["selector"] == "body" else "control", "page_title": target["label"]},
+        "context": {"scope": "module" if target["selector"] == "body" else "control", "page_title": target["label"][:200],
+                    "section_title": caption, "nearby_labels": caption.split("、")[:8] if caption else []},
     }
     try:
         if reassociating:
             form = ReassociationInput(
                 **options,
                 mode="documents",
+                additional_section_revision_ids=[evidence_id] if evidence_id else [],
+                instruction=(
+                    "核对原型路径、模板文字和现有章节是否属于同一组件。只引用直接支持当前组件的章节，"
+                    "保留原有且可核实的业务细节。区分上层页面与当前组件，排除其他页面的规则。"
+                    "只保留当前原型能证实的界面职责、可核对内容与操作边界。没有直接证据时不要确认。"
+                ) if evidence_id else "",
                 binding_id=item["id"],
                 binding_version=item["binding_version"],
                 point_revision_id=item["point_revision_id"],
             )
-            result = engine.reassociate(actor, pid, form, validate_scope=validate)
-            done = result["saved"]
-            expected = result["selection_version"]
+            result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=bool(evidence_id))
+            if evidence_id:
+                done = result["can_confirm"] and any(
+                    section["revision_id"] == evidence_id for section in result["sections"]
+                )
+                if done:
+                    confirmed = engine.confirm_reassociations(
+                        actor, pid, [result["preview_id"]], validate_scope=validate,
+                    )
+                    expected = confirmed["selection_version"]
+                    binding_id = confirmed["binding_ids"][0]
+            else:
+                done = result["saved"]
+                expected = result["selection_version"]
+                binding_id = result["binding_id"]
         else:
-            engine.run(actor, pid, ExplanationInput(**options), validate_scope=validate, persist_bound=True)
-            with executor.reader.db() as s:
-                validate(s)
-                done = bool(saved_explanations(service, s, pid, [ref], readable_capabilities(service, s, actor, pid)))
+            if deferred:
+                options["context"] = {
+                    **options["context"], "page_title": caption,
+                    "section_title": "当前原型的可见内容核对指南。只说明静态资料可证明的内容与限制，不推断操作结果。",
+                }
+            for attempt in range(1 if deferred else 2):
+                if attempt:
+                    retry_key = "prototype.focus." + key
+                    if not evidence_id or executor._claim_model(retry_key, key) is not True:
+                        break
+                    # Narrow the context to the directly observed controls. Never send old model prose.
+                    options["context"] = {
+                        **options["context"], "page_title": caption,
+                        "section_title": "按当前组件可见的界面内容说明核对步骤，区分上层操作和未证实的结果",
+                    }
+                engine.run(actor, pid, ExplanationInput(**options), validate_scope=validate, persist_bound=True)
+                with executor.reader.db() as s:
+                    validate(s)
+                    done = bool(saved_explanations(service, s, pid, [ref], readable_capabilities(service, s, actor, pid)))
+                if done:
+                    break
             expected = version
     except DomainError as error:
         if error.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_UNAUTHENTICATED"}:
@@ -100,6 +159,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         )
         checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
         checkpoint["release_id"] = release["id"]
+        # Successful items leave the missing set naturally. Only blocked items
+        # consume the finite skip list. A refreshed link still needs a lecture.
+        checkpoint["prototype_tried"] = list(tried)
+        checkpoint["prototype_point"] = (
+            s.get(Relation, binding_id).to_revision_id if reassociating else item["point_revision_id"]
+        )
         checkpoint["steps"] = [
             *checkpoint.get("steps", []),
             step("refresh_binding" if reassociating else "save_explanation"),

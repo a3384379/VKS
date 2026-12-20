@@ -88,9 +88,12 @@ def test_same_revision_keeps_article_styles_and_reading_controls(materials, tmp_
                     expect(directory).to_have_attribute("aria-expanded", "false")
                 titles = [article.locator(".document-title > h1") for article in (online_article, offline_article)]
                 expect(titles[0]).to_have_text("对照手册")
+                for page in (studio, offline):
+                    expect(page.get_by_role("button", name="阅读设置", exact=True)).to_be_visible()
                 expect(titles[1]).to_have_css("font-size", titles[0].evaluate("el => getComputedStyle(el).fontSize"))
                 expect(titles[1]).to_have_css("font-family", titles[0].evaluate("el => getComputedStyle(el).fontFamily"))
-                body_size = "16px" if mode == "handbook" else "14px" if width == 390 else "15px"
+                # The shared reading preference applies to both modes and viewport sizes.
+                body_size = "17px"
                 for page, article, pane in (
                     (studio, online_article, studio_scroll), (offline, offline_article, offline.locator(".doc-scroll")),
                 ):

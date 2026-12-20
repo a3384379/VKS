@@ -75,3 +75,10 @@
 }
 .watch dialog .watch-change p { padding: 10px 14px; white-space: pre-line; background: var(--vks-hover); border-radius: 8px; }
 .watch dialog .watch-change p:last-child { background: #edf8f3; color: #14573f; }
+
+.watch .watch-row { padding-block: 13px; align-items: center; }
+.watch-row > span { min-width: 0; }
+.watch-row > span > :is(strong, p) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.watch .watch-row p { font-size: 13px; color: var(--vks-muted, #58657a); }
+.watch-pages { display: flex; align-items: center; justify-content: center; gap: 16px; border-top: 1px solid var(--vks-line); padding: 10px; font-size: 13px; }
+.watch-pages button { color: var(--vks-primary); min-height: 34px; padding: 0 12px; }

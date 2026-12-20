@@ -2,7 +2,7 @@
 
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from .business_graph_gap_ai import gap_model_config
 from .knowledge_maintenance import _enqueue, _missing, run_projection
@@ -10,6 +10,7 @@ from .knowledge_maintenance_contracts import MaintenanceRuleFields
 from .knowledge_maintenance_models import KnowledgeMaintenanceRule as Policy
 from .knowledge_maintenance_models import KnowledgeMaintenanceRun as Run
 from .models import Analysis, Job, KnowledgeOriginEvent, now, uid
+from .reading import ReadingService
 from .service import DomainError, canonical, sha
 
 AUTO = "ai_watch"
@@ -33,8 +34,8 @@ def active(s, policy, version):
     )
 
 
-def control(service, actor, pid, aid, form=None, key=None):
-    with service.db() as s:
+def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False):
+    with (service.db() if form else ReadingService(service).db()) as s:
         service.require(s, actor, pid, "knowledge:edit")
         analysis = s.get(Analysis, aid, with_for_update=bool(form))
         if not analysis or analysis.project_id != pid or analysis.state == "frozen":
@@ -91,19 +92,21 @@ def control(service, actor, pid, aid, form=None, key=None):
         if form:
             service.idem(s, actor, pid, "knowledge.autopilot", key, form.model_dump(mode="json"), change)
         recent = []
-        for row in s.scalars(
-            select(Run)
-            .where(
-                Run.rule_id == rid,
-                Run.project_id == pid,
-                Run.owner_id == actor.id,
-                Run.analysis_set_id == aid,
+        statement = select(Run).where(
+            Run.rule_id == rid, Run.project_id == pid, Run.owner_id == actor.id, Run.analysis_set_id == aid,
+        )
+        if before:
+            cursor = s.scalar(statement.with_only_columns(Run.created_at).where(Run.id == before))
+            if not cursor:
+                raise _missing()
+            statement = statement.where(
+                tuple_(Run.created_at, Run.id) < (cursor, before)
             )
-            .order_by(Run.created_at.desc(), Run.id.desc())
-            .limit(30)
-        ):
+        limit = 8 if compact else 30
+        rows = list(s.scalars(statement.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)))
+        for row in rows[:limit]:
             try:
-                recent.append(run_projection(service, s, actor, row))
+                recent.append(run_projection(service, s, actor, row, compact=compact))
             except DomainError as error:
                 if error.code != "VKS_TARGET_UNAVAILABLE":
                     raise
@@ -120,6 +123,7 @@ def control(service, actor, pid, aid, form=None, key=None):
             "selection_version": analysis.selection_version,
             "model_ready": ready,
             "recent": recent,
+            "next_before": rows[limit - 1].id if len(rows) > limit else None,
         }
 
 
@@ -201,6 +205,7 @@ def continue_when_idle(s, run, checkpoint):
         or (
             not checkpoint.get("next_offset")
             and "after_document" not in checkpoint
+            and not checkpoint.get("prototype_first")
             and "prototype_tried" not in checkpoint
         )
         or checkpoint.get("continuation")
@@ -226,6 +231,7 @@ def continue_when_idle(s, run, checkpoint):
                 "previous_run": run.id,
                 "refresh_sources": checkpoint.get("refresh_sources", False),
                 "policy_version": policy.row_version,
+                **({"prototype_first": True} if checkpoint.get("prototype_first") else {}),
                 **({"prototype_tried": checkpoint["prototype_tried"]} if checkpoint.get("prototype_tried") else {}),
                 **({"after_document": checkpoint["after_document"]} if "after_document" in checkpoint else {}),
             },

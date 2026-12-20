@@ -177,7 +177,8 @@ class MaintenanceExecutor:
             if (
                 auto
                 and event.kind == "ai_continue"
-                and ("after_document" in event.inputs_json or "prototype_tried" in event.inputs_json)
+                and ("after_document" in event.inputs_json or ("prototype_tried" in event.inputs_json
+                     and not event.inputs_json.get("prototype_first")))
             ):
                 issues = []
             if auto and event.kind != "ai_continue" and offset and not issues:
@@ -786,6 +787,24 @@ class MaintenanceExecutor:
             if (not existing and not checkpoint.get("graphs_checked") and event.kind != "ai_continue"
                     and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id):
                 self._change(self._repair_graphs)
+            # Start with prototype gaps so a large graph backlog cannot starve them.
+            if (not existing and config.enabled and row.rule_id == identity(pid, aid, actor.id)
+                    and (event.kind == "manual" or event.inputs_json.get("prototype_first"))):
+                from .knowledge_prototype_review import maintain_prototype
+
+                with self.reader.db() as s:
+                    self._fence(s)
+                    version = s.get(Analysis, aid).selection_version
+                    self.service._version(version, event.inputs_json["selection_version"])
+                if maintain_prototype(self, actor, pid, aid, version, _step):
+                    self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
+                    return self._complete(state="completed")
+                with self.reader.db() as s:
+                    _, current_run, _, _ = self._fence(s)
+                    continuing = "prototype_tried" in current_run.checkpoint_json
+                if continuing:
+                    self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
+                    return self._complete(state="waiting_input")
             if existing:
                 plan = ChangeSetService(self.service).read(actor, pid, existing)
                 return self._apply(

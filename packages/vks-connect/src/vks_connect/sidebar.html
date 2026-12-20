@@ -112,6 +112,11 @@
     article .rich-markdown, #navigation { margin: .75rem 0; }
     article .rich-markdown > :first-child { margin-top: 0; }
     /* Apply the host palette to the shared Markdown reader and its overlays. */
+    .rich-markdown {
+      --reading-heading: var(--ink);
+      --reading-emphasis: var(--accent);
+      --reading-rule: var(--line);
+    }
     .rich-markdown, .rich-markdown strong, .rich-markdown b, .rich-markdown pre code { color: var(--ink); }
     .rich-markdown a { color: var(--accent); }
     .rich-markdown pre, .rich-markdown :not(pre) > code, .rich-markdown blockquote, .rich-markdown th,

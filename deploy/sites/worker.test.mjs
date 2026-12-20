@@ -94,6 +94,8 @@ test("proxies only the registered v4 routes with Site identity and same-origin w
     [project + "/map-context?release_id=current", "GET"],
     [project + "/map-entities?q=chapter", "GET"],
     [project + "/knowledge/autopilot?analysis_set_id=abc", "GET"],
+    [project + "/knowledge/autopilot?analysis_set_id=abc&compact=true&before=cursor", "GET"],
+    [project + "/knowledge/autopilot?compact=true", "POST"],
     [project + "/knowledge/autopilot", "POST"],
     [project + "/knowledge/maintenance-rules?offset=30&limit=31", "GET"],
     [project + "/knowledge/change-sets", "POST"],

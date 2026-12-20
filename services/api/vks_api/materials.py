@@ -1856,7 +1856,7 @@ class MaterialService:
         return totals
 
     def _activate(self, s, actor, pid, analysis, form, expected, checkpoint, *, staged=frozenset(),
-                  unchanged_pages=frozenset()):
+                  unchanged_pages=frozenset(), maintenance_origin=None):
         version(analysis.selection_version, expected)
         old = {r.entity_id: r for r in roots(s, pid, analysis.id)}
         incoming = [root(s, pid, rid) for rid in form.revision_ids]
@@ -2007,7 +2007,7 @@ class MaterialService:
             if (item := s.get(Entity, eid)) is not None and item.type == "document"
         ]
         record_document_change(self.service, s, actor, analysis, revision_ids=changed_documents, kind="source_imported",
-                               defer_graph_update=form.defer_graph_update)
+                               origin=maintenance_origin, defer_graph_update=form.defer_graph_update)
         state = s.get(StudioWorkspace, pid)
         if state:
             state.analysis_set_id = analysis.id

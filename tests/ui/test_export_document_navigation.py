@@ -195,7 +195,7 @@ def test_export_pagination_uses_imported_tree_order_and_stops_at_package_edges(n
 def test_export_pagination_keeps_reference_search_source_text_and_mermaid(navigation_page):
     page, _payload = navigation_page
     pagination(page).get_by_role("button", name="下一篇：M 原始次篇", exact=True).click()
-    expect(page.locator(".document strong")).to_have_text("正文不可改写。")
+    expect(page.locator(".document .rich-markdown strong")).to_have_text("正文不可改写。")
     expect(page.locator(".document thead th")).to_have_text(["字段", "原文"])
     expect(page.locator(".document tbody td")).to_have_text(["金额", "100.00"])
     diagram = page.locator(".document figure.md-diagram img[alt='Mermaid 图表']")
@@ -221,7 +221,7 @@ def test_export_pagination_keeps_reference_search_source_text_and_mermaid(naviga
     expect(pagination(page).get_by_role("button", name="下一篇", exact=False)).to_have_count(0)
     pagination(page).get_by_role("button", name="上一篇：B 第二分类首篇", exact=True).click()
     pagination(page).get_by_role("button", name="上一篇：M 原始次篇", exact=True).click()
-    expect(page.locator(".document strong")).to_have_text("正文不可改写。")
+    expect(page.locator(".document .rich-markdown strong")).to_have_text("正文不可改写。")
     expect(page.locator(".document thead th")).to_have_text(["字段", "原文"])
     expect(page.locator(".document tbody td")).to_have_text(["金额", "100.00"])
     diagram = page.locator(".document figure.md-diagram img[alt='Mermaid 图表']")

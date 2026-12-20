@@ -196,13 +196,25 @@ def test_directory_recovers_on_login_without_opening_sync_panel(materials, tmp_p
                 str(tmp_path / "chrome"), executable_path=chromium_path(playwright), headless=True,
             )
 
+        def wait_for_paint(page):
+            # Restored tabs can expose the new controls before the first paint.
+            page.evaluate("""async () => {
+              await document.fonts.ready;
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            }""")
+
         def open_panel(page):
             # The project switcher appears before the document catalog finishes
             # mounting. Wait for this fixture's document before opening the menu.
             if "view=documents" in page.url:
                 expect(page.get_by_role("button", name="阅读 Test", exact=True).first).to_be_visible(timeout=15000)
+            page.bring_to_front()
+            wait_for_paint(page)
             studio_menu_action(page, "知识工作台").click()
-            page.get_by_role("button", name="资料同步").click()
+            sync_tab = page.get_by_role("button", name="资料同步", exact=True)
+            expect(sync_tab).to_be_visible()
+            wait_for_paint(page)
+            sync_tab.click()
             return page.get_by_role("region", name="资料同步", exact=True)
 
         def write(page, text):
