@@ -42,7 +42,7 @@ def source_handbook():
         '<script id="fh-pack-meta" type="application/json">'
         + json.dumps(metadata)
         + '</script><script id="fh-pack-data" type="application/octet-stream">'
-        + base64.b64encode(gzip.compress(inner)).decode()
+        + base64.b64encode(gzip.compress(inner, mtime=0)).decode()
         + "</script>"
     ).encode()
 
