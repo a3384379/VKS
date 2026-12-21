@@ -20,15 +20,13 @@ VIEWS = {
     "receipt-manual": ("图谱 · 人工核对", "保留原单与依据缺口。", ("receipt-graph", "documents")),
     "library": ("知识工作台 · 资料库", "模拟知识文档可按标题、业务模块和资料类型筛选。", ("documents", "search")),
     "search": ("全局搜索与依据", "查看收据更正查询的原文和来源范围。", ("documents",)),
-    "changes": ("知识工作台 · 批量编辑", "用模拟正文生成一份可比较的修改计划。", ("documents",)),
     "maintenance": ("知识工作台 · 自动维护", "模拟 AI 自动检查，在依据不足时保留原文并留下记录。", ("receipt-manual",)),
     "directory": ("知识工作台 · 资料同步", "在「设备与记录」查看模拟来源的检查时间和应用记录，演练立即检查与暂停。", ("materials",)),
     "ai": ("AI 设置", "分别查看 API Key、Codex 授权以及知识检索的设置位置。", ("search",)),
 }
 NAVIGATION = ("index", "prototype", "documents", "library", "materials", "links", "graphs", "ai")
-WORKBENCH_NAV = ("library", "maintenance", "changes", "directory")
+WORKBENCH_NAV = ("library", "maintenance", "directory")
 SUPPLEMENTAL_ACTIONS = {
-    "changes": [("changes-example", "生成模拟修改计划")],
     "ai": [("assistant-setup", "演练模型未就绪")],
 }
 WIDTH, HEIGHT = 1360, 880

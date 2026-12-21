@@ -391,7 +391,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
           }}>查看原文</button>}</div>)}
       </article> : <p key={i}>本项判断暂时无法读取</p>)}
       {current.assessment_ids.length > 0 && <button onClick={() => { dialog.current?.close(); setTab("知识缺口"); }}>查看问题与依据</button>}
-      {current.change_set_id && <button className="watch-primary" onClick={() => { dialog.current?.close(); onOpenChangeSet?.(current.change_set_id!); }}>查看变更与撤回</button>}
+      {current.change_set_id && onOpenChangeSet && <button className="watch-primary" onClick={() => { dialog.current?.close(); onOpenChangeSet?.(current.change_set_id!); }}>查看变更与撤回</button>}
       {attention(current) && !current.cleanup?.length && <p>可补充项目资料后再次检查。任务详情可在顶部「项目任务」中查看。</p>}
     </>}</dialog>
   </section>;

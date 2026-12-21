@@ -75,7 +75,7 @@ def test_studio_embed_split_graph_shortcut_and_pinned_edit(materials, tmp_path, 
                 expect(batch).to_have_count(0)
                 more.press("Enter")
                 expect(edit).to_be_visible()
-                expect(batch).to_be_visible()
+                expect(batch).to_have_count(0)
                 assert toolbar.get_by_role("group", name="文档高级操作").evaluate(
                     "e => e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().right <= innerWidth"
                 )

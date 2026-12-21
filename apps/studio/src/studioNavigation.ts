@@ -52,7 +52,7 @@ const fields = [
   "integration_tool",
 ] as const;
 const views = ["dashboard", "prototype", "prototypes", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage", "integrations"];
-export const knowledgeTabs = ["library", "changes", "maintenance", "directory"] as const;
+export const knowledgeTabs = ["library", "maintenance", "directory"] as const;
 export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
 const versionTabs = ["history", "changes", "compare"];
@@ -93,6 +93,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
   const encoded = hash.replace(/^#/, "");
   const params = new URLSearchParams(encoded.length <= 4096 ? encoded : "");
   const route = Object.fromEntries(fields.map((key) => [key, params.get(key) || ""])) as Route;
+  if (route.view === "knowledge-workbench" && route.knowledge_tab === "changes") route.knowledge_tab = "maintenance";
   const legacyStorage = route.view === "versions" && route.version_tab === "storage";
   const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review || route.reference_document || route.reference_problem);
   const graphView = route.view === "business-graph";

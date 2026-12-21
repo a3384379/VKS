@@ -106,7 +106,7 @@ def test_template_persistence_indexed_search_document_only_ai_and_update(materia
             page.evaluate("window.print = () => { window.printRequested = true }")
             book.locator(".document-advanced-tools summary").click()
             actions = book.get_by_role("group", name="文档高级操作")
-            expect(actions.get_by_role("button", name="批量编辑")).to_be_visible()
+            expect(actions.get_by_role("button", name="批量编辑", exact=True)).to_have_count(0)
             for width in (1600, 390, 320):
                 page.set_viewport_size({"width": width, "height": 1000})
                 positions = actions.evaluate("""panel => [...panel.querySelectorAll(':scope > button')].map(row => [

@@ -15,7 +15,7 @@
 .vks-workbench-readonly button { min-height: 40px; background: var(--vks-strong); color: white; border: 0; border-radius: 6px; padding: .5rem .95rem; cursor: pointer; }
 @media (max-width: 736px) {
   .vks-workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  .vks-workbench > nav { border-right: 0; border-bottom: 1px solid var(--vks-line); grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding: 6px; }
+  .vks-workbench > nav { border-right: 0; border-bottom: 1px solid var(--vks-line); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; padding: 6px; }
   .vks-workbench > nav > button { flex-direction: column; justify-content: center; min-height: 48px; gap: 3px; padding: 4px 1px; font-size: .75rem; line-height: 1.3; }
   .vks-workbench > nav > button[aria-current="page"] { box-shadow: inset 0 -2px var(--vks-primary); }
 }
