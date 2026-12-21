@@ -596,6 +596,19 @@ def refresh_citations(executor, pid, aid, version, rows, step):
     if not expected:
         return False
 
+    from .navigation_repair import migrate_pointer, verified_pointers
+
+    with executor.reader.db() as s:
+        _, _, principal, _ = executor._fence(s)
+        stale = set(s.scalars(select(Relation.from_revision_id).where(
+            Relation.project_id == pid, Relation.analysis_set_id == aid, Relation.manual_lock,
+            Relation.relation_type == "supported_by_section", ~Relation.excluded,
+            Relation.validity_status == "stale",
+        )))
+        if not stale:
+            return False
+        verified = verified_pointers(service, s, principal, pid, aid, rows, stale)
+
     def write(s, job, run, actor, config, state):
         analysis = s.get(Analysis, aid)
         service._version(analysis.selection_version, version)
@@ -616,7 +629,12 @@ def refresh_citations(executor, pid, aid, version, rows, step):
             if not old or old.entity_id != current.entity_id or not service._visible_revision(s, actor, pid, old):
                 continue
             if not citation_survives(old, current, s.get(Revision, edge.from_revision_id)):
-                continue
+                row = verified.get((edge.from_revision_id, current.id))
+                if not row or not safe_package(s, pid, s.get(Artifact, row["package_id"])):
+                    continue
+                if not migrate_pointer(service, s, actor, analysis, row, edge, current):
+                    continue
+                state.setdefault("steps", []).append(step("refresh_pointer"))
             ev = _evidence(s, analysis, current, s.get(Artifact, current.artifact_id))
             edge.evidence_ids = [ev if key == prior[0].id else key for key in edge.evidence_ids]
             edge.validity_status = "valid"

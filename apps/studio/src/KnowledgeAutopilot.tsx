@@ -126,12 +126,18 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
       .catch(e => { if (!c.signal.aborted) fail(e.message); });
     return () => c.abort();
   }, [open, task?.id, endpoint, cursor, revision, tick]);
-  if (!task || task.count === 1 && !busy(run)) return <Activity run={run} select={select}/>;
+  if (!task || task.count === 1 && !busy(run) && !task.totals.checked_bindings) return <Activity run={run} select={select}/>;
   const warning = task.attention || attention(run);
-  const counts = [["refresh_citation","更新引用"], ["inspect_prototype","核对界面"], ["supplement_binding","补充依据"],
+  const counts = [["refresh_citation","更新引用"], ["refresh_pointer","更新章节指引"], ["inspect_prototype","核对界面"], ["supplement_binding","补充依据"],
     ["refresh_binding","修复关联"], ["save_explanation","生成讲解"], ["repair_graph_effect","修复图谱"], ["retire_binding","归档入口"],
     ["apply_changes","更新文档"], ["save_snapshot","保存版本"]]
     .filter(([key]) => task.totals[key]).map(([key, label]) => label + " " + task.totals[key]);
+  const { checked_bindings, remaining_bindings, remaining_citations, remaining_lectures } = task.totals;
+  const pending = [
+    remaining_bindings && `关联 ${remaining_bindings} 条`,
+    remaining_citations && `章节依据 ${remaining_citations} 条`,
+    remaining_lectures && `讲解 ${remaining_lectures} 条`,
+  ].filter(Boolean).join("、");
   const total = task.totals.lectures;
   const done = task.totals.save_explanation || 0;
   const title = busy(run) ? "正在维护" : run.state === "completed" ? (warning ? "检查结束，有待关注项" : "维护完成")
@@ -141,6 +147,7 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
       {busy(run) ? <LoaderCircle className="spinning" size={18}/> : warning ? <CircleAlert size={18} color="#b36923"/> : <Check size={18} color="#167563"/>}
       <span><strong>{title}<em>{task.count} 条动态</em></strong>
         <p>{triggerName(task.trigger)} · {counts.join(" · ") || outcome(run)}</p>
+        {!busy(run) && checked_bindings > 0 && <small>已复核 {checked_bindings} 条关联 · {pending ? "待处理 " + pending : "关联、章节依据和讲解均有效"}</small>}
         {busy(run) && total > 0 && <span className="watch-progress">
           <progress aria-label="讲解生成进度" value={done} max={total}/>讲解 {done} / {total}
         </span>}
@@ -297,7 +304,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     <div className="watch-summary">
       <div className="watch-spark"><Sparkles size={23}/></div>
       <div role="status"><strong>{!info ? "读取维护状态…" : active ? "正在检查知识库" : info.enabled ? "已开启自动维护" : "自动维护已关闭"}</strong>
-        <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "尚未配置后台模型。仍可核对已有依据，归档已确认移除的入口。" :
+        <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "后台模型未就绪，请检查项目授权和凭据。仍可核对章节依据和已移除的入口。" :
           info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "立即检查会完成本轮维护。开启后，资料更新时也会自动检查。"}</p></div>
       <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving || (active && !info.enabled)}
         onClick={() => command(info?.enabled ? "pause" : "enable")}><span/></button>

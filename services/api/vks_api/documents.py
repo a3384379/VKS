@@ -924,6 +924,7 @@ class DocumentService:
                 (Relation.from_revision_id.in_(ids)) | (Relation.to_revision_id.in_(ids)),
             ))
         }
+        preserved = False
         for relation in relations.values():
             old_from, old_to = relation.from_revision_id, relation.to_revision_id
             relation.from_revision_id = old_to_new.get(old_from, old_from)
@@ -931,11 +932,19 @@ class DocumentService:
             relation.row_version += 1
             if metadata_only:
                 continue
+            if (old_from == relation.from_revision_id and old_from not in removed and old_to not in removed
+                    and relation.to_revision_id in evidence and relation.relation_type == "supported_by_section"):
+                from .navigation_repair import unchanged_reference
+
+                if unchanged_reference(s, analysis, relation, old_to, relation.to_revision_id):
+                    preserved = True
+                    continue
             relation.validity_status = "broken" if old_from in removed or old_to in removed else "stale"
             if relation.causal_basis == "correlated_runtime":
                 relation.causal_basis = "not_established"
             extra = [evidence[rid] for rid in (relation.from_revision_id, relation.to_revision_id) if rid in evidence]
             relation.evidence_ids = list(dict.fromkeys([*relation.evidence_ids, *extra]))
+        return preserved
 
     def save_draft(self, actor, eid, payload, version, *, session=None, validate=None, generation=None):
         from .document_references import refresh_index
@@ -969,7 +978,7 @@ class DocumentService:
                 ):
                     return self._dto(s, document, old, analysis.id, sections=edit.old_chapters)
             installed = self.install_draft(s, actor, analysis, edit, metadata)
-            self.update_draft_relations(s, analysis, [installed], metadata_only=edit.metadata_only)
+            preserved = self.update_draft_relations(s, analysis, [installed], metadata_only=edit.metadata_only)
             analysis.selection_version += 1
             empty_edit = None
             if not (metadata.get("reference_sidecar") or {}).get("declarations"):
@@ -979,6 +988,10 @@ class DocumentService:
                 )
             refresh_index(self.service, s, analysis, empty_edit=empty_edit)
             final = s.get(Revision, s.get(Selection, (analysis.id, document.id)).entity_revision_id)
+            if preserved:
+                from .knowledge_prototype_review import carry_explanations
+
+                carry_explanations(self.service, s, actor, analysis.project_id, analysis.id, [(old, final)])
             record_document_change(self.service, s, actor, analysis, revision_ids=[final.id])
             from .integration_sync import record
 

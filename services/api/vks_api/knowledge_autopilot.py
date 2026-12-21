@@ -157,15 +157,18 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
                         "id": row.id, "started": row.created_at,
                         "trigger": s.get(KnowledgeOriginEvent, row.event_id).kind,
                         "count": cp.get("batch", 1), "totals": cp.get("totals", {}),
-                        "attention": bool(cp.get("attention")),
+                        "attention": bool(cp.get("attention") or cp.get("prototype_attention")),
                     }
                 recent.append(item)
             except DomainError as error:
                 if error.code != "VKS_TARGET_UNAVAILABLE":
                     raise
         try:
-            gap_model_config(service, actor, pid, session=s)
-            ready = True
+            from .model_credentials import key_for_ref
+
+            config = gap_model_config(service, actor, pid, session=s, background=True)
+            ref = config.get("secret_ref")
+            ready = not ref or bool(key_for_ref(ref, config["endpoint"]))
         except DomainError as error:
             if error.code != "VKS_MODEL_NOT_CONFIGURED":
                 raise

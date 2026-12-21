@@ -579,7 +579,7 @@ def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatc
             else:
                 assert "grouped=true" in route.request.url
                 row["task"] = {"id": "first", "started": row["created_at"], "trigger": "manual",
-                               "count": 37, "totals": {"refresh_citation": 17, "save_explanation": 33}}
+                               "count": 37, "totals": {"refresh_citation": 17, "save_explanation": 33, "checked_bindings": 61, "remaining_lectures": 1}}
                 route.fulfill(json={"recent": [row]})
 
         page.route("**/autopilot?*", history)
@@ -588,6 +588,7 @@ def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatc
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         task = page.locator(".watch-task > button")
         expect(task).to_contain_text("37 条动态")
+        expect(task).to_contain_text("已复核 61 条关联 · 待处理 讲解 1 条")
         expect(task).to_contain_text("更新引用 17 · 生成讲解 33")
         assert not requests and task.evaluate("el => el.scrollWidth <= el.clientWidth")
         task.click()

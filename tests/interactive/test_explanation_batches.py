@@ -445,6 +445,8 @@ def test_one_shot_restarts_between_batches_and_saves_once(assistant):
     task, = result["recent"]
     assert task["state"] == "completed" and task["task"]["count"] == 4
     totals = task["task"]["totals"]
+    assert totals["checked_bindings"] >= 3
+    assert totals["remaining_lectures"] == 0
     assert totals["save_explanation"] == totals["lectures"] == 3 and totals["save_snapshot"] == 1
 
 
@@ -476,3 +478,31 @@ def test_maintenance_throttle_then_stop_one_shot(assistant, monkeypatch):
         "operation": "pause", "analysis_set_id": aid, "expected_version": started["version"],
     }, headers=_headers(grant, 0, "stop-check")).json()["data"]
     assert not stopped["enabled"] and stopped["recent"][0]["state"] == "cancelled"
+
+
+def test_pointer_reorder_keeps_lecture_and_its_own_citation_numbers(assistant):
+    from vks_api.explanation_batches import binding_reference, readable_capabilities, saved_explanations
+    from vks_api.models import Revision
+    from vks_api.navigation_repair import carry_pointer_answer
+
+    (web, service, owner, pid, aid, grant, package, section, _), _, calls = assistant
+    request = form(aid, package, section)
+    request["section_revision_ids"] = [
+        row["entity_revision_id"] for row in service.workspace(owner, pid, aid)["entities"] if row["type"] == "section"
+    ][:2]
+    reply = web.post(root(pid) + "/bindings", json=request,
+                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+    assert reply.is_success
+    ref = binding_reference(saved_binding(web, pid, aid, grant))
+    previous = {**ref, "section_ids": ref["section_ids"][::-1]}
+    assert len(previous["section_ids"]) == 2
+    answer = {"section_ids": previous["section_ids"], "explanation": "先核对位置。[1] 再确认范围。[2]"}
+    with service.db() as s:
+        point = s.get(Revision, ref["point_revision_id"])
+        caps = readable_capabilities(service, s, owner, pid)
+        with pytest.raises(ValueError):
+            carry_pointer_answer(service, s, owner, pid, {**previous, "section_ids": [uid()]}, point, answer)
+        assert carry_pointer_answer(service, s, owner, pid, previous, point, answer)
+        s.flush()
+        assert saved_explanations(service, s, pid, [ref], caps)[ref["id"]][1] == answer
+    assert not calls

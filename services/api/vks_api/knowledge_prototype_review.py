@@ -19,7 +19,7 @@ def business_proofs(s, aid, ref):
             .join(Revision, Revision.id == Relation.to_revision_id)
             .where(
                 Relation.analysis_set_id == aid, Relation.from_revision_id == ref["point_revision_id"],
-                Relation.relation_type == "supported_by_section", ~Relation.excluded,
+                Relation.relation_type == "supported_by_section", ~Relation.excluded, Relation.validity_status == "valid",
                 Relation.to_revision_id.in_(ref["section_ids"]),
             )
         )
@@ -67,6 +67,31 @@ def save_prototypes(service, s, actor, run, checkpoint, expected, step):
     checkpoint["steps"] = [*checkpoint.get("steps", []), step("save_snapshot")]
 
 
+def verify_prototypes(service, s, actor, run):
+    """Re-read visible active bindings once after the final batch, including previous failures."""
+    from sqlalchemy import select
+
+    from .reading import chunks
+
+    pid, aid = run.project_id, run.analysis_set_id
+    rows = [b for b in InteractiveAssistant(service).links.bindings(actor, pid, aid, session=s) if not b["excluded"]]
+    valid = [b for b in rows if b["validity_status"] == "valid" and b["sections"]]
+    saved = saved_explanations(service, s, pid, [binding_reference(b) for b in valid],
+                               readable_capabilities(service, s, actor, pid))
+    visible = {(b["point_revision_id"], r["revision_id"]) for b in rows for r in b["sections"]}
+    stale = sum(
+        (edge.from_revision_id, edge.to_revision_id) in visible and service._visible_relation(s, actor, pid, edge)
+        for ids in chunks({point for point, _ in visible})
+        for edge in s.scalars(select(Relation).where(
+            Relation.project_id == pid, Relation.analysis_set_id == aid, ~Relation.excluded,
+            Relation.relation_type == "supported_by_section", Relation.validity_status != "valid",
+            Relation.from_revision_id.in_(ids),
+        ))
+    )
+    return dict(checked_bindings=len(rows), remaining_bindings=len(rows) - len(valid),
+                remaining_citations=stale, remaining_lectures=sum(b["id"] not in saved for b in valid))
+
+
 def maintain_prototype(executor, actor, pid, aid, version, step):
     service = executor.service
     engine = InteractiveAssistant(service)
@@ -79,12 +104,15 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
     with executor.reader.db() as s:
         _, run, _, config = executor._fence(s)
-        if run.checkpoint_json.get("model_calls", 0) >= config.limits.max_model_calls or pending_migration(s, pid, aid):
+        model_budget = run.checkpoint_json.get("model_calls", 0) < config.limits.max_model_calls
+        if pending_migration(s, pid, aid):
             return False
         validate(s)
         rows = [b for b in engine.links.bindings(actor, pid, aid, session=s) if not b["excluded"]]
     if refresh_citations(executor, pid, aid, version, rows, step):
         return True
+    if not model_budget:
+        return False
     with executor.reader.db() as s:
         validate(s)
         stale = [
@@ -199,11 +227,11 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 if target["selector"] != "body":
                     # A control caption cannot establish a page title, even on retry.
                     options["context"]["page_title"] = ""
-                    if evidence_id:
+                    if evidence_id and independent:
                         options["context"]["section_title"] = (
-                            "分别核对控件位置与业务适用条件，引用各自依据。"
+                            "首段只写控件位置、标识与可见操作 [1]。空一行后根据独立业务章节说明适用条件和核对步骤 [2]。链接声明不证明跳转成功。"
                             if not (attempt or deferred)
-                            else "重新核对业务原文章节中的条件、范围或操作步骤，逐项注明出处，区分页面文案与业务事实。"
+                            else "核对引用顺序。首段只引原型记录 [1]，另起一段引用独立业务原文 [2]，说明条件、范围或操作步骤。静态文案不能证明执行结果。"
                         )
                 lecture = ExplanationInput(**options)
                 if evidence_id and target["selector"] != "body":
