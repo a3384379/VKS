@@ -46,7 +46,7 @@
     {"id": "nav-graphs", "label": "关联图谱", "dest": "graphs", "x": 912.594, "y": 0, "width": 94, "height": 65},
     {"id": "nav-ai", "label": "AI 设置", "dest": "ai", "x": 1012.594, "y": 0, "width": 83.672, "height": 65},
     {"id": "document-references", "label": "文档引用", "dest": "", "x": 1139.75, "y": 74, "width": 67, "height": 31},
-    {"id": "document-edit", "label": "编辑草稿文档", "dest": "changes", "x": 1211.75, "y": 74, "width": 67, "height": 31}
+    {"id": "document-edit", "label": "编辑草稿文档", "dest": "", "x": 1211.75, "y": 74, "width": 67, "height": 31}
   ],
   "materials": [
     {"id": "nav-project", "label": "项目中心", "dest": "index", "x": 216.594, "y": 15.5, "width": 34, "height": 34},
@@ -134,7 +134,6 @@
     {"id": "tab-library", "label": "资料库", "dest": "library", "x": 12, "y": 130, "width": 149, "height": 40},
     {"id": "open-search", "label": "搜索知识", "dest": "search", "x": 12, "y": 176, "width": 149, "height": 40},
     {"id": "tab-maintenance", "label": "自动维护", "dest": "maintenance", "x": 12, "y": 222, "width": 149, "height": 40},
-    {"id": "tab-changes", "label": "批量编辑", "dest": "changes", "x": 12, "y": 268, "width": 149, "height": 40},
     {"id": "tab-directory", "label": "资料同步", "dest": "directory", "x": 12, "y": 314, "width": 149, "height": 40},
     {"id": "library-filter", "label": "应用筛选", "dest": "", "x": 672.5, "y": 206.281, "width": 82, "height": 38},
     {"id": "library-open-doc", "label": "文档阅读与引用", "dest": "documents", "x": 455, "y": 537.203, "width": 253.75, "height": 54}
@@ -151,21 +150,6 @@
     {"id": "search-query", "label": "检索", "dest": "", "x": 1237, "y": 230, "width": 74, "height": 36},
     {"id": "search-view", "label": "打开原文", "dest": "documents", "x": 223, "y": 487, "width": 101, "height": 36}
   ],
-  "changes": [
-    {"id": "nav-project", "label": "项目中心", "dest": "index", "x": 216.594, "y": 15.5, "width": 34, "height": 34},
-    {"id": "nav-prototype", "label": "原型", "dest": "prototype", "x": 451.594, "y": 0, "width": 68, "height": 65},
-    {"id": "nav-documents", "label": "文档", "dest": "documents", "x": 525.594, "y": 0, "width": 68, "height": 65},
-    {"id": "nav-workbench", "label": "知识工作台", "dest": "library", "x": 599.594, "y": 0, "width": 107, "height": 65},
-    {"id": "nav-materials", "label": "资料管理", "dest": "materials", "x": 712.594, "y": 0, "width": 94, "height": 65},
-    {"id": "nav-links", "label": "关联管理", "dest": "links", "x": 812.594, "y": 0, "width": 94, "height": 65},
-    {"id": "nav-graphs", "label": "关联图谱", "dest": "graphs", "x": 912.594, "y": 0, "width": 94, "height": 65},
-    {"id": "nav-ai", "label": "AI 设置", "dest": "ai", "x": 1012.594, "y": 0, "width": 83.672, "height": 65},
-    {"id": "tab-library", "label": "资料库", "dest": "library", "x": 12, "y": 130, "width": 149, "height": 40},
-    {"id": "open-search", "label": "搜索知识", "dest": "search", "x": 12, "y": 176, "width": 149, "height": 40},
-    {"id": "tab-maintenance", "label": "自动维护", "dest": "maintenance", "x": 12, "y": 222, "width": 149, "height": 40},
-    {"id": "tab-changes", "label": "批量编辑", "dest": "changes", "x": 12, "y": 268, "width": 149, "height": 40},
-    {"id": "tab-directory", "label": "资料同步", "dest": "directory", "x": 12, "y": 314, "width": 149, "height": 40}
-  ],
   "maintenance": [
     {"id": "nav-project", "label": "项目中心", "dest": "index", "x": 176, "y": 16, "width": 34, "height": 34},
     {"id": "nav-prototype", "label": "原型", "dest": "prototype", "x": 413, "y": 0, "width": 79, "height": 66},
@@ -177,7 +161,6 @@
     {"id": "tab-library", "label": "资料库", "dest": "library", "x": 12, "y": 130, "width": 149, "height": 40},
     {"id": "open-search", "label": "搜索知识", "dest": "search", "x": 12, "y": 176, "width": 149, "height": 40},
     {"id": "tab-maintenance", "label": "自动维护", "dest": "maintenance", "x": 12, "y": 222, "width": 149, "height": 40},
-    {"id": "tab-changes", "label": "批量编辑", "dest": "changes", "x": 12, "y": 268, "width": 149, "height": 40},
     {"id": "tab-directory", "label": "资料同步", "dest": "directory", "x": 12, "y": 314, "width": 149, "height": 40},
     {"id": "maintenance-rule", "label": "立即检查", "dest": "", "x": 1200, "y": 175, "width": 114, "height": 42},
     {"id": "watch", "label": "开启自动维护", "dest": "", "x": 1240, "y": 298, "width": 46, "height": 26},
@@ -193,7 +176,6 @@
     {"id": "tab-library", "label": "资料库", "dest": "library", "x": 12, "y": 131, "width": 149, "height": 40},
     {"id": "open-search", "label": "搜索知识", "dest": "search", "x": 12, "y": 177, "width": 149, "height": 40},
     {"id": "tab-maintenance", "label": "自动维护", "dest": "maintenance", "x": 12, "y": 223, "width": 149, "height": 40},
-    {"id": "tab-changes", "label": "批量编辑", "dest": "changes", "x": 12, "y": 269, "width": 149, "height": 40},
     {"id": "tab-directory", "label": "资料同步", "dest": "directory", "x": 12, "y": 315, "width": 149, "height": 40},
     {"id": "directory-scan", "label": "立即检查", "dest": "", "x": 253.266, "y": 491.297, "width": 78.094, "height": 38},
     {"id": "directory-pause", "label": "暂停", "dest": "", "x": 341.359, "y": 491.297, "width": 52.047, "height": 38}

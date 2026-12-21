@@ -22,12 +22,12 @@ const demo = {
       return matches.length ? matches.map(([title,body]) => `直接匹配 · ${title}\n${body}${title === "收据更正" ? "\n\n关联引用 · 付款核对\n核对 PAY-2028 与 RC-0208。流水缺失时登记缺口。" : ""}`).join("\n\n") : "当前演示资料里没有匹配原文。";
     },
   },
-  "changes-example": {
-    title: "模拟批量编辑计划",
-    help: "查看星桥规则从「待核对」改为自定义状态的差异。",
-    field: "拟修改的工单状态",
-    value: "待人工复核",
-    run: value => `模拟计划 · 演示业务.md · 收据更正\n修改前：待核对\n计划正文：${value}\n实际提交时应复核来源修订与引用。`,
+  "document-edit": {
+    title: "编辑草稿文档",
+    help: "演练修改当前工单说明，正式项目内容不会改变。",
+    field: "工单说明",
+    value: "核对付款流水后补发收据。",
+    run: value => `模拟草稿已更新 · 收据更正\n${value}`,
   },
   "directory-scan": {
     title: "模拟设备检查",

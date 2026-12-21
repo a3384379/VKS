@@ -32,7 +32,6 @@
   {"page": "library.html", "control_id": "tab-library", "label": "资料库", "document": "知识工作台.md", "section": "资料库与保存视图"},
   {"page": "library.html", "control_id": "open-search", "label": "搜索知识", "document": "知识工作台.md", "section": "全局搜索与依据"},
   {"page": "library.html", "control_id": "tab-maintenance", "label": "自动维护", "document": "知识工作台.md", "section": "自动维护"},
-  {"page": "library.html", "control_id": "tab-changes", "label": "批量编辑", "document": "知识工作台.md", "section": "批量编辑"},
   {"page": "library.html", "control_id": "tab-directory", "label": "资料同步", "document": "知识工作台.md", "section": "资料同步"},
   {"page": "library.html", "control_id": "library-filter", "label": "应用筛选", "document": "知识工作台.md", "section": "资料库与保存视图"},
   {"page": "library.html", "control_id": "library-open-doc", "label": "文档阅读与引用", "document": "文档阅读与引用.md", "section": "查找文档和准确章节"},

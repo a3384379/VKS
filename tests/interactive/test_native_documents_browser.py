@@ -542,7 +542,8 @@ def test_document_advanced_menu_aligns_actions_and_native_package_picker(materia
             page.set_viewport_size({"width": width, "height": 900})
             more.press("Enter")
             expect(picker).to_be_visible()
-            for action in ("批量编辑", "关联知识", "外部资源访问"):
+            expect(group.get_by_role("button", name="批量编辑", exact=True)).to_have_count(0)
+            for action in ("关联知识", "外部资源访问"):
                 expect(group.get_by_role("button", name=action, exact=True)).to_be_visible()
             geometry = group.evaluate("""panel => {
                 const actions = [...panel.querySelectorAll(':scope > button, :scope > .native-settings > button')];
@@ -558,7 +559,7 @@ def test_document_advanced_menu_aligns_actions_and_native_package_picker(materia
                     left: panel.getBoundingClientRect().left,
                 };
             }""")
-            assert len(geometry["heights"]) >= 3
+            assert len(geometry["heights"]) == 2
             for axis in ("icons", "labels", "heights"):
                 assert max(geometry[axis]) - min(geometry[axis]) < 1, geometry
             assert 0 <= geometry["left"] < geometry["right"] <= width, geometry

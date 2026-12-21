@@ -25,7 +25,6 @@ import {
   BookOpen,
   ChevronRight,
   FolderOpen,
-  FileDiff,
   FileText,
   Link2,
   MousePointer2,
@@ -377,7 +376,6 @@ const KnowledgeWorkbench = lazy(() => import("./KnowledgeWorkbench").then(
 ));
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
-const DocumentChangeSets = lazy(() => import("./DocumentChangeSets").then(({ DocumentChangeSets }) => ({ default: DocumentChangeSets })));
 const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
 const DocumentSearch = lazy(() => import("./DocumentSearch").then(({ DocumentSearch }) => ({ default: DocumentSearch })));
 const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ ReferenceManagement }) => ({ default: ReferenceManagement })));
@@ -3960,8 +3958,6 @@ export default function Workspace({
     (section) => section.revision_id === prototypeChapter,
   )?.name;
 
-  const batchEditCatalog = referenceContext && catalog?.editable && route.analysis && !route.release && !associationBlocked
-    ? catalog : undefined;
   const toolbarDocument = referenceContext && catalog?.editable && viewDoc?.row_version != null && !associationBlocked
     ? { workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext } : undefined;
 
@@ -4141,7 +4137,7 @@ export default function Workspace({
     }, false, inBusinessGraph || inGraphLanding ? { vksReturnKey: undefined } : {});
   }
 
-  const documentTools = currentView === "documents" && (handbookReader || nativePackage || handbookPackages.length > 1 || batchEditCatalog ||
+  const documentTools = currentView === "documents" && (handbookReader || nativePackage || handbookPackages.length > 1 ||
             toolbarDocument || (route.release && canCopyDocument)) && (
             <DocumentAdvancedTools key={workspaceReferenceKey} label={handbookReader ? "更多" : "高级"}>
               {(dismiss) => <>
@@ -4172,14 +4168,6 @@ export default function Workspace({
                   dismiss();
                   setDocumentEditor(toolbarDocument);
                 }}><FileText size={16} aria-hidden="true" /><span>编辑文档</span></button>}
-                {batchEditCatalog && (
-                  <Suspense fallback={<button type="button" disabled>
-                    <FileDiff size={16} aria-hidden="true" /><span>批量编辑</span>
-                  </button>}>
-                    <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
-                      selectionVersion={batchEditCatalog.selection_version} onApplied={refreshReferenceWorkspace} />
-                  </Suspense>
-                )}
                 {handbookReader && <button type="button" onClick={() => { dismiss(); window.print(); }}>
                   <Printer size={15} aria-hidden="true" /><span>打印 / PDF</span>
                 </button>}
@@ -4828,7 +4816,6 @@ export default function Workspace({
                     tab: "current", category: pkg.kind, status: "active", search: pkg.name, pages: 1, scroll: 0,
                   },
                 })}
-                changeSetId={history.state?.vksWorkbenchChangeSet}
                 projectId={workbench.project}
                 scope={workbench.scope}
                 tab={workbench.tab}
@@ -4838,7 +4825,6 @@ export default function Workspace({
                 blockedReason={associationBlocked || undefined}
                 onOpenDraft={() => openWorkingDraft("knowledge-workbench")}
                 onTab={(tab) => navigate({ knowledge_tab: tab })}
-                onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
                 onOpen={(target, exact, versioned) => {
                   if (!visibleWorkbench) return;
                   if (versioned && exact.release_id) {
