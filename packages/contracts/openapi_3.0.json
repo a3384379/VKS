@@ -23312,7 +23312,7 @@
           },
           "size": {
             "type": "integer",
-            "maximum": 83886080.0,
+            "maximum": 134217728.0,
             "exclusiveMinimum": 0.0,
             "title": "Size"
           },

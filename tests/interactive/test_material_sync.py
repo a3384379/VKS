@@ -514,3 +514,43 @@ def test_handbook_delta_preserves_reader_rejects_stale_or_bad_members(materials)
             sync.apply(row, delta)
         sync.command(SyncCommand(**scope, action="original"))
         assert not sync.preview(row, SyncManifest(**scope, files=[outer]))["compare_members"]
+
+
+def test_handbook_capacity_keeps_legacy_grant_and_schedule(materials):
+    from tests.interactive.test_native_documents import source_handbook
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    raw = source_handbook()
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", raw, filename="book.html")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    with service.db() as db:
+        sync = MaterialSync(service, db, owner, pid, aid)
+        target = {"analysis_set_id": aid, "package_id": package["package_id"]}
+        settings = {"name": "Book", "schedule": "daily", "daily": "11:30", "automatic": True}
+        sid = sync.save(SyncUpdate(**target, settings=settings))["id"]
+        scope = {"analysis_set_id": aid, "source_id": sid}
+        code = sync.command(SyncCommand(**scope, action="pair"))["code"]
+        device = "h" * 32
+        sync.command(SyncCommand(**scope, action="connect", code=code, device=device,
+                                 label="book.html", handbook=True, source_wins=True))
+        row = sync.source(sid)
+        grant = row.device
+        initial = SyncManifest(**scope, device=device, files=[file("book.html", raw)])
+        version = sync.preview(row, initial)["version"]
+        sync.apply(row, SyncDelta(**initial.model_dump(), automatic=True, version=version, uploads={}))
+        previous = (row.baseline.copy(), row.history.copy())
+        manifest = SyncManifest(**scope, device=device,
+                                files=[{**file("book.html", raw+b" "), "size": 81 * 1048576}])
+        for limit in (None, 80, 48):
+            row.settings = {**settings, **({"html_mb": limit} if limit else {})}
+            if limit == 48:
+                with pytest.raises(DomainError, match="48 MiB"):
+                    sync.preview(row, manifest)
+                sync.save(SyncUpdate(**target, source_id=sid, settings=settings))
+            reply = sync.command(SyncCommand(**scope, action="heartbeat", device=device))
+            assert reply["timing"]["daily"] == "11:30" and reply["html_mb"] == 80
+            assert sync.preview(row, manifest)["compare_members"]
+            assert row.device == grant and (row.baseline, row.history) == previous
+        sync.save(SyncUpdate(**target, source_id=sid, settings={**settings, "recursive": False}))
+        assert not row.device

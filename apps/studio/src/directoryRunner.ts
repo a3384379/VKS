@@ -15,6 +15,7 @@ export type Progress = {
 type Heartbeat = {
   state: { paused?: boolean; confirmed?: boolean; scan?: boolean; source_wins?: boolean; pending?: number; checked?: string; scheduled_at?: string };
   timing: SyncTiming;
+  html_mb?: number;
 };
 
 function delay(ms: number, signal: AbortSignal, wake?: EventTarget) {
@@ -56,9 +57,9 @@ export async function runDirectory(
     );
   }
   let rejected: { version: string; message: string } | undefined;
-  async function scan(initial: boolean, signal: AbortSignal) {
+  async function scan(initial: boolean, signal: AbortSignal, settings: Grant["settings"]) {
     const read = () =>
-      "getFile" in folder ? htmlBatch(folder, grant.settings) : collect(folder, grant.settings, signal);
+      "getFile" in folder ? htmlBatch(folder, settings) : collect(folder, grant.settings, signal);
     update({ phase: "checking", info: "正在检查来源，等待文件写入完成…" });
     const first = await read();
     if (!first.items.length) throw new Error("来源为空，本次未更新草稿。");
@@ -164,7 +165,9 @@ export async function runDirectory(
         const reply = await heartbeat(next, signal);
         signal.throwIfAborted();
         if (!reply.state.source_wins) return expired();
-        settings = { ...grant.settings, ...reply.timing };
+        const html_mb = reply.html_mb ?? grant.settings.html_mb;
+        if (settings.html_mb !== html_mb) rejected = undefined;
+        settings = { ...grant.settings, ...reply.timing, html_mb };
         if (reply.state.paused) {
           next = 0;
           catchUp = true;
@@ -189,7 +192,7 @@ export async function runDirectory(
             const cancel = () => batch.abort();
             wake.addEventListener("interrupt", cancel);
             try {
-              await scan(!reply.state.confirmed, AbortSignal.any([batch.signal, signal]));
+              await scan(!reply.state.confirmed, AbortSignal.any([batch.signal, signal]), settings);
               failures = 0;
             } catch (e) {
               if (batch.signal.aborted) {

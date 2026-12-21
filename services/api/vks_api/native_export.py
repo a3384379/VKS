@@ -139,7 +139,7 @@ def _static_pages(raw, fmt, default_path):
 def _handbook_page(raw):
     packed = _scripts(raw, {HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"})
     if HANDBOOK in packed:
-        raw = _inflate(packed[HANDBOOK])
+        raw = _inflate(packed[HANDBOOK], handbook=True)
         metadata = json.loads(packed.get("fh-pack-meta", "{}"))
         if metadata.get("bytes") != len(raw) or metadata.get("sha256") != sha(raw):
             raise ValueError("Invalid source handbook envelope")

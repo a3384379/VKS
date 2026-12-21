@@ -28,7 +28,7 @@ def handbook_navigation(raw, *, prefix="handbook/"):
     """Read a supported handbook's declared TOC as data; execute nothing."""
     envelope = _scripts(raw, {HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"})
     if HANDBOOK in envelope:
-        raw = _inflate(envelope[HANDBOOK])
+        raw = _inflate(envelope[HANDBOOK], handbook=True)
         meta = json.loads(envelope.get("fh-pack-meta", "{}"))
         if (
             meta.get("format") != "fh-gzip-html-1"

@@ -11,7 +11,7 @@ from pydantic import Field
 from sqlalchemy import JSON, String, select
 from sqlalchemy.orm import Mapped, mapped_column
 
-from packages.analyzers.vks_ingest import BundleError, safe_path
+from packages.analyzers.vks_ingest import MAX_BUNDLE_BYTES, MAX_TRANSPORT_BYTES, BundleError, safe_path
 
 from .graph_material import graph_package_ids
 from .material_parser import LIMIT, parse
@@ -90,7 +90,7 @@ class SyncCommand(Input):
 class SyncFile(Input):
     path: str = Field(min_length=1, max_length=512)
     target: str = Field(default="", max_length=512)
-    size: int = Field(gt=0, le=LIMIT)
+    size: int = Field(gt=0, le=MAX_TRANSPORT_BYTES)
     digest: str = Field(pattern="^[a-f0-9]{64}$")
 
 
@@ -246,8 +246,21 @@ class MaterialSync:
         if form.source_id:
             row = self.source(form.source_id)
             require(row.package_id == form.package_id, "更换目标请新建来源。")
-            row.device = row.pairing = ""
-            row.state = {k: v for k, v in row.state.items() if k in ("applied", "applied_revision", "checked")}
+            # A size change cannot grant access to another file. Retain only the
+            # existing single-handbook grant and its incremental baseline.
+            old = SyncSettings.model_validate(row.settings)
+            new = form.settings
+            scope = {"recursive", "text", "images", "exclude", "file_mb", "batch_mb"}
+            same_file = (
+                row.device and row.state.get("handbook") and row.state.get("source_wins")
+                and self.packages[row.package_id].metadata_json[ROOT]["format"] != "html-document"
+                and old.model_dump(include=scope) == new.model_dump(include=scope)
+            )
+            if not same_file:
+                row.device = row.pairing = ""
+                row.state = {k: v for k, v in row.state.items() if k in ("applied", "applied_revision", "checked")}
+            elif any(getattr(old, key) != getattr(new, key) for key in SyncTiming.model_fields):
+                row.state = {**row.state, "next_check": "", "scheduled_at": now()}
         else:
             row = SyncSource(id=uid(), owner_id=self.actor.id, project_id=self.pid,
                              analysis_id=self.analysis.id, package_id=form.package_id)
@@ -297,6 +310,7 @@ class MaterialSync:
         if form.action == "heartbeat":
             check_device(row, form.device)
             state.update(seen=now(), next_check=form.next_check)
+            result["html_mb"] = row.settings.get("html_mb", MAX_HTML_MB)
             result["timing"] = {key: row.settings.get(key, field.default) for key, field in SyncTiming.model_fields.items()}
         if form.action == "disconnect":
             if form.device:
@@ -425,6 +439,10 @@ class MaterialSync:
         require(len(form.files) == 1 and row.state.get("source_wins"), "请选择单份 HTML 文件。")
         item = form.files[0]
         limit = row.settings.get("html_mb", MAX_HTML_MB)
+        # Older paired browsers persist 80 as the default, including across upgrades.
+        if (limit == MAX_HTML_MB and row.state.get("handbook")
+                and package.metadata_json[ROOT]["format"] != "html-document"):
+            limit = MAX_TRANSPORT_BYTES // 1048576
         if item.size > limit * 1048576:
             raise DomainError("VKS_ARTIFACT_TOO_LARGE", f"HTML 文件超过此来源的 {limit} MiB 上限。", 413)
         try:
@@ -465,8 +483,8 @@ class MaterialSync:
         previous = row.baseline.get(form.files[0].path, {}).get("members", source_hashes)
         existing = {path.casefold(): path for path in files}
         submitted, changes = {}, []
-        if sum(member.size for member in form.members) > LIMIT:
-            raise DomainError("VKS_LIMIT_EXCEEDED", "手册正文超过 80 MiB", 413)
+        if sum(member.size for member in form.members) > MAX_BUNDLE_BYTES:
+            raise DomainError("VKS_LIMIT_EXCEEDED", "手册正文超过 100 MiB", 413)
         for member in form.members:
             try:
                 path = safe_path(member.path)
@@ -672,18 +690,19 @@ class MaterialSync:
         parsed["files"].extend(retained)
         inputs.extend((path, files[path]) for path in missing)
         inputs.extend(retained)
-        require(sum(len(b) for _, b in inputs) <= LIMIT, "合并手册和保留资料后超过 80 MiB。")
+        require(sum(len(b) for _, b in inputs) <= MAX_TRANSPORT_BYTES, "合并手册和保留资料后超过上传容量限制。")
         return self.activate(package, parsed, inputs, changed)
 
     def merge(self, package, files, changed):
         meta = package.metadata_json[ROOT]
         inputs = sorted(files.items())
-        parsed = parse("documents", inputs)
-        if meta["format"] in {"charge-handbook", "standalone-handbook"}:
+        handbook = meta["format"] in {"charge-handbook", "standalone-handbook"}
+        parsed = parse("documents", inputs, handbook_merge=handbook)
+        if handbook:
             # Keep the original reader and source navigation as immutable evidence.
             original = self.s.get(Artifact, package.artifact_id)
             require(original and original.project_id == self.pid, "无法核对手册原件。")
-            parsed.update(format=meta["format"], original=self.service.read_artifact(original, session=self.s, limit=LIMIT))
+            parsed.update(format=meta["format"], original=self.service.read_artifact(original, session=self.s, limit=MAX_TRANSPORT_BYTES))
             if meta.get("document_template"):
                 parsed["template"] = meta["document_template"]
         if previous := meta.get("document_navigation"):

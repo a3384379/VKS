@@ -15,7 +15,7 @@ from markdownify import MarkdownConverter
 
 from packages.analyzers.document_references import html_attribute_value, html_href_span
 from packages.analyzers.offline_prototype import PROTOTYPE, _inflate, _scripts, offline_bundle
-from packages.analyzers.vks_ingest import BundleError, safe_path
+from packages.analyzers.vks_ingest import MAX_BUNDLE_BYTES, MAX_TRANSPORT_BYTES, BundleError, safe_path
 
 from .service import DomainError
 
@@ -281,10 +281,13 @@ def zip_files(raw, budget=None):
         fail("压缩包无法读取或路径不合法")
 
 
-def parse(kind, files, entry="", *, include_prototype_files=False):
+def parse(kind, files, entry="", *, include_prototype_files=False, handbook_merge=False):
     """Return renderable bytes, normalized documents and a non-executed locator inventory."""
-    if sum(len(raw) for _, raw in files) > LIMIT:
-        fail("资料总大小超过 80 MiB")
+    single_html = kind == "documents" and len(files) == 1 and files[0][0].lower().endswith((".html", ".htm"))
+    budget_bytes = MAX_TRANSPORT_BYTES if single_html else MAX_BUNDLE_BYTES if handbook_merge else LIMIT
+    size = sum(len(raw) for _, raw in files)
+    if size > budget_bytes:
+        fail(f"资料总大小超过 {budget_bytes // 1048576} MiB")
     expanded = []
     budget = {"bytes": 0, "entries": 0}
     for name, raw in files:
@@ -297,7 +300,7 @@ def parse(kind, files, entry="", *, include_prototype_files=False):
         else:
             budget["bytes"] += len(raw)
             budget["entries"] += 1
-            if budget["bytes"] > LIMIT or budget["entries"] > MAX_FILES:
+            if budget["bytes"] > budget_bytes or budget["entries"] > MAX_FILES:
                 fail("资料展开总大小或文件数量超过限制")
             expanded.append((name, raw))
     names = [name.casefold() for name, _ in expanded]
@@ -420,6 +423,8 @@ def parse(kind, files, entry="", *, include_prototype_files=False):
                         fail("一个文档包只能有一份独立 HTML 阅读入口；请拆为多个包")
                     original, fmt = raw, "charge-handbook"
                 else:
+                    if len(raw) > LIMIT:
+                        fail("普通 HTML 文档超过 80 MiB")
                     native = {}
                     documents.append((name, html_markdown(raw, name, native)))
                     reference_native_metadata[name] = native

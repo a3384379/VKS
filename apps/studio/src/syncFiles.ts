@@ -1,3 +1,4 @@
+import { htmlTransportBytes } from "./handbookLimits";
 import { sha256 } from "../../web/src/api";
 
 export type Settings = {
@@ -161,16 +162,14 @@ export async function htmlBatch(handle: HtmlHandle, settings: Settings): Promise
   const file = await handle.getFile();
   if (!/\.html?$/i.test(file.name) || /^[.~]/.test(file.name) || !file.size)
     throw new Error("请选择一份非空的 HTML 文件。");
-  // Grants stored before HTML had its own budget only have directory limits.
+  // Old grants cache the original default. The server also checks the destination kind.
   const limit = settings.html_mb ?? defaults.html_mb;
-  if (file.size > limit * mb)
+  const custom = limit < defaults.html_mb;
+  const maximum = custom ? limit * mb : htmlTransportBytes;
+  if (file.size > maximum)
     throw new Error(
-      "HTML 文件超过 " +
-        limit +
-        " MiB，当前来源最多支持 " +
-        defaults.html_mb +
-        " MiB。" +
-        (limit < defaults.html_mb ? "请在「编辑来源」调整 HTML 上限。" : ""),
+      `HTML 文件为 ${(file.size / mb).toFixed(1)} MiB，超过${custom ? "来源" : "上传"}上限 ${maximum / mb} MiB。` +
+      (custom ? "请在「编辑来源」调整 HTML 上限。" : ""),
     );
   return { items: [{ path: file.name.normalize(), file }], size: file.size, ignored: {} };
 }

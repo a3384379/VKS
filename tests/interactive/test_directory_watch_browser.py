@@ -407,7 +407,11 @@ def test_bad_text_preflight_switch_handbook_and_cancel_upload(materials, tmp_pat
 
 def test_separate_html_sources_and_large_handbook(materials, tmp_path, monkeypatch):
     import base64
+    import gzip
+    import json
+    from hashlib import sha256
 
+    from packages.analyzers.offline_prototype import HANDBOOK, _scripts
     from tests.interactive.test_native_documents import source_handbook
 
     web, service, owner, manager, projects = materials
@@ -428,6 +432,14 @@ def test_separate_html_sources_and_large_handbook(materials, tmp_path, monkeypat
         kinds = panel.get_by_role("navigation", name="同步资料类型")
         uploads = []
         page.on("request", lambda req: uploads.append(req.post_data_json) if req.url.endswith("/upload-sessions") else None)
+        # Exercise both limits independently of the real document count or member sizes.
+        packed = _scripts(source_handbook(), {HANDBOOK: "application/octet-stream"})
+        inner = gzip.decompress(base64.b64decode(packed[HANDBOOK])) + b" " * (81 * 1048576)
+        meta = {"format": "fh-gzip-html-1", "bytes": len(inner), "sha256": sha256(inner).hexdigest()}
+        large = (b'<script id="fh-pack-meta" type="application/json">' + json.dumps(meta).encode()
+                 + b'</script><script id="fh-pack-data" type="application/octet-stream">'
+                 + base64.b64encode(gzip.compress(inner)) + b"</script>")
+        del inner
         page.evaluate("""async (raw) => {
           const dir = await navigator.storage.getDirectory();
           const save = async (name, data) => {
@@ -438,19 +450,30 @@ def test_separate_html_sources_and_large_handbook(materials, tmp_path, monkeypat
             return file;
           };
           const book = await save('book.html', new Blob([Uint8Array.from(atob(raw), c => c.charCodeAt(0)),
-            '<!--', new Uint8Array(33 * 1048576).fill(32), '-->']));
+            '<!--', new Uint8Array(81 * 1048576).fill(32), '-->']));
           const demo = await save('demo.html','<button>After</button>');
           window.showOpenFilePicker = async options => [options.types[0].description === 'HTML 原型' ? demo : book];
-        }""", base64.b64encode(source_handbook()).decode())
+        }""", base64.b64encode(large).decode())
         panel.get_by_text("添加来源").click()
         panel.get_by_label("来源名称").fill("文档电脑")
-        expect(panel.get_by_label("HTML 单文件上限")).to_have_value("80")
-        panel.get_by_label("HTML 单文件上限").fill("48")
+        expect(panel.get_by_label("HTML 单文件上限")).to_have_count(0)
         panel.get_by_label("单批上限").fill("1")
         panel.get_by_text("保存来源").click()
         panel.get_by_text("选择 HTML 手册").click()
         expect(panel).to_contain_text("本次上传", timeout=45000)
-        assert len(uploads) == 1 and uploads[0]["size_bytes"] > 32 * 1048576
+        assert len(uploads) == 1 and uploads[0]["size_bytes"] > 80 * 1048576
+        # Reopen the saved file handle with the legacy default and without a picker.
+        with page.expect_response("**/materials/sync/preview", timeout=30000):
+            page.reload()
+        expect(panel).to_contain_text("来源没有新变化", timeout=20000)
+        assert len(uploads) == 1
+        # Reload removed the test picker. Allow only the separate prototype connection.
+        page.evaluate("""() => {
+          window.showOpenFilePicker = async options => {
+            if (options.types[0].description !== "HTML 原型") throw Error("Unexpected handbook pairing");
+            return [await (await navigator.storage.getDirectory()).getFileHandle("demo.html")];
+          };
+        }""")
         kinds.get_by_text("交互原型").click()
         panel.get_by_text("添加来源").click()
         expect(panel.get_by_label("目标原型包").locator("option")).to_have_count(2)
@@ -467,7 +490,7 @@ def test_separate_html_sources_and_large_handbook(materials, tmp_path, monkeypat
         panel.get_by_role("button", name="暂停", exact=True).click()
         expect(panel.get_by_text("恢复", exact=True)).to_be_enabled()
         kinds.get_by_text("知识文档").click()
-        expect(panel).to_contain_text("HTML 上限 48 MiB")
+        expect(panel).not_to_contain_text("HTML 上限")
         expect(panel.get_by_role("button", name="暂停", exact=True)).to_be_enabled()
         panel.get_by_role("button", name="立即同步").click()
         expect(panel).to_contain_text("来源没有新变化", timeout=20000)
