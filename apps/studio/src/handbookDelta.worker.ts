@@ -1,7 +1,8 @@
 import { Parser } from "htmlparser2";
+import { htmlTransportBytes } from "./handbookLimits";
 
 // Read inert data blocks in a worker. Never load the HTML into a browser document.
-const limit = 80 * 1024 * 1024;
+const expansionBudget = 2 * htmlTransportBytes;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 function blocks(html: string, types: Record<string, string>) {
@@ -53,7 +54,7 @@ async function digest(raw: Uint8Array<ArrayBuffer>) {
 }
 
 async function extract(file: File) {
-  if (!file.size || file.size > limit) throw new Error("手册大小超出限制。");
+  if (!file.size || file.size > htmlTransportBytes) throw new Error("手册大小超出限制。");
   const html = utf8.decode(await file.arrayBuffer());
   const outer = blocks(html, {
     "fh-pack-meta": "application/json",
@@ -67,16 +68,21 @@ async function extract(file: File) {
   if (!metadata && !encoded && outer.has("vks-template-data")) return null;
   if (!metadata || !encoded) throw new Error("未找到云收费手册的内嵌文档。请核对所选文件，未上传原件。");
   const meta = JSON.parse(metadata);
-  if (meta.format !== "fh-gzip-html-1" || !Number.isSafeInteger(meta.bytes) || meta.bytes < 1 || meta.bytes > limit)
-    throw new Error("手册格式无效或解压后超过 80 MiB。");
-  const stream = new Blob([decode(encoded, limit)]).stream().pipeThrough(new DecompressionStream("gzip"));
+  if (meta?.format !== "fh-gzip-html-1") throw new Error("手册压缩格式不受支持，请检查导出版本。");
+  if (!Number.isSafeInteger(meta.bytes) || meta.bytes < 1) throw new Error("手册未声明有效的解压大小。");
+  if (meta.bytes > expansionBudget)
+    throw new Error(`手册声明解压后为 ${(meta.bytes / 1048576).toFixed(1)} MiB，超过安全解压容量 ${expansionBudget / 1048576} MiB。`);
+  const stream = new Blob([decode(encoded, htmlTransportBytes)]).stream().pipeThrough(new DecompressionStream("gzip"));
   const reader = stream.getReader();
   const raw = new Uint8Array(meta.bytes);
   let offset = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (offset + value.length > raw.length) throw new Error("手册展开长度与声明不符。");
+    if (offset + value.length > raw.length) {
+      await reader.cancel();
+      throw new Error("手册展开长度与声明不符。");
+    }
     raw.set(value, offset);
     offset += value.length;
   }
@@ -88,6 +94,7 @@ async function extract(file: File) {
   if (Array.isArray(index) || !rows.length || rows.length > 4999) throw new Error("手册文档数量无效。");
   const seen = new Set<string>();
   const members = [];
+  let total = 0;
   for (const row of rows) {
     const path = row.path;
     if (typeof path !== "string" || !/\.(md|markdown)$/i.test(path) || path !== path.normalize() ||
@@ -95,6 +102,8 @@ async function extract(file: File) {
         seen.has(path.toLowerCase())) throw new Error("手册路径重复或不合法。");
     seen.add(path.toLowerCase());
     const bytes = decode(row.base64, 32 * 1024 * 1024);
+    total += bytes.length;
+    if (total > 100 * 1024 * 1024) throw new Error("手册正文超过 100 MiB。");
     if (await digest(bytes) !== row.sha256 || utf8.decode(bytes).includes("\0")) throw new Error("手册正文校验失败。");
     members.push({path: "handbook/" + path, size: bytes.length, digest: row.sha256, body: new Blob([bytes])});
   }

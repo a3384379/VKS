@@ -431,7 +431,7 @@ def _sources(raw, fmt, default_path):
     if fmt in {"charge-handbook", "standalone-handbook"}:
         envelope = _scripts(raw, {HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"})
         if HANDBOOK in envelope:
-            raw = _inflate(envelope[HANDBOOK])
+            raw = _inflate(envelope[HANDBOOK], handbook=True)
             metadata = json.loads(envelope.get("fh-pack-meta", "{}"))
             if metadata.get("bytes") != len(raw) or metadata.get("sha256") != sha(raw):
                 raise ValueError("Invalid handbook envelope")

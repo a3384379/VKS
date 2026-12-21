@@ -259,13 +259,19 @@ function SourceForm({
           </select>
         </label>
       </div>
-      <div className="ms-grid ms-html-budget">
-        {number("HTML 单文件上限（MiB）", "html_mb", defaults.html_mb)}
-        <p>
-          每个来源可单独设置 1–{defaults.html_mb} MiB。
-          {onlyHtml ? "仅跟踪所选的 HTML 文件。" : "不受下方目录上限影响。"}
-        </p>
-      </div>
+      {onlyHtml ? (
+        <div className="ms-grid ms-html-budget">
+          {number("HTML 单文件上限（MiB）", "html_mb", defaults.html_mb)}
+          <p>仅跟踪所选的 HTML 文件。</p>
+        </div>
+      ) : settings.html_mb < defaults.html_mb ? (
+        <div className="ms-grid ms-html-budget">
+          {number("HTML 单文件上限（MiB）", "html_mb", defaults.html_mb)}
+          <button type="button" onClick={() => set({ ...settings, html_mb: defaults.html_mb })}>
+            取消手册大小限制
+          </button>
+        </div>
+      ) : null}
       {!onlyHtml && (
         <>
           <h3>目录读取范围</h3>
@@ -299,7 +305,7 @@ function SourceForm({
           : "自动同步按路径采用来源的新内容，缺失文件保留。手动同步可先预览并选择。"}
         只更新工作草稿。
       </p>
-      {value.source_id && <p>保存后设备需重新配对。要更换目标，请新增来源。</p>}
+      {value.source_id && <p>调整手册容量可保留配对。更改读取范围后需重新配对。要更换目标，请新增来源。</p>}
       <div className="ms-row">
         <button className="ms-primary" disabled={busy || !settings.name.trim() || !target}>
           保存来源
@@ -384,7 +390,7 @@ export function MaterialSync({
       );
       // Changing the read scope revokes the old server pairing.
       const previous = manager.snapshot()[result.id];
-      if (previous) manager.forget(previous.grant);
+      if (previous && !result.paired) manager.forget(previous.grant);
       select(result.id);
       edit(undefined);
       await reload();
@@ -819,8 +825,8 @@ function SourcePanel({
       <section className="ms-block">
         {controls(busy)}
         <p>
-          {draft} · {html ? htmlLabel : "目录单批 " + settings.batch_mb + " MiB"} · HTML 上限{" "}
-          {settings.html_mb ?? defaults.html_mb} MiB
+          {draft} · {html ? htmlLabel : "目录单批 " + settings.batch_mb + " MiB"}
+          {(single || settings.html_mb < defaults.html_mb) && ` · HTML 上限 ${settings.html_mb ?? defaults.html_mb} MiB`}
         </p>
         <nav aria-label="同步方式" className="ms-row">
           {(

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, ValidationError
 
 from packages.analyzers.offline_prototype import HANDBOOK, _inflate, _scripts
-from packages.analyzers.vks_ingest import BundleError, _json, safe_path
+from packages.analyzers.vks_ingest import MAX_TRANSPORT_BYTES, BundleError, _json, safe_path
 
 from .attachments import raster_media
 from .prototype_edit import Input
@@ -22,7 +22,6 @@ MAX_FILES = 5000
 MAX_MARKDOWN = 2 * 1024 * 1024
 MAX_IMAGE = 12 * 1024 * 1024
 MAX_CONTENT = 64 * 1024 * 1024
-MAX_HTML = 80 * 1024 * 1024
 IMAGE_SUFFIXES = {
     "image/png": {".png"},
     "image/jpeg": {".jpg", ".jpeg"},
@@ -76,8 +75,8 @@ def read_authoring(raw):
     """Return normalized MD/assets, or None for an unrelated source HTML."""
     if NODE.encode() not in raw and SCHEMA.encode() not in raw:
         return None
-    if len(raw) > MAX_HTML:
-        invalid("本地知识手册 HTML 超过 80 MiB")
+    if len(raw) > MAX_TRANSPORT_BYTES:
+        invalid("本地知识手册 HTML 超过上传容量限制")
     try:
         scripts = _scripts(
             raw, {NODE: "application/json", HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"}
@@ -86,15 +85,13 @@ def read_authoring(raw):
             meta = _json(scripts["fh-pack-meta"].encode())
             if meta.get("authoring") != SCHEMA:
                 return None
-            decoded = _inflate(scripts.get(HANDBOOK, ""))
+            decoded = _inflate(scripts.get(HANDBOOK, ""), handbook=True)
             if (
                 meta.get("format") != "fh-gzip-html-1"
                 or len(decoded) != meta.get("bytes")
                 or sha256(decoded).hexdigest() != meta.get("sha256")
             ):
                 invalid("本地知识手册解压后的字节与清单不一致")
-            if len(decoded) > MAX_HTML:
-                invalid("本地知识手册解压后超过 80 MiB")
             scripts = _scripts(decoded, {NODE: "application/json"})
         if NODE not in scripts:
             return None

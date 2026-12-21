@@ -15,6 +15,7 @@ from .cancellation import checkpoint
 from .vks_ingest import (
     MAX_BUNDLE_BYTES,
     MAX_FILE_BYTES,
+    MAX_TRANSPORT_BYTES,
     BundleError,
     _fail,
     _json,
@@ -26,6 +27,8 @@ from .vks_ingest import (
 HANDBOOK = "fh-pack-data"
 PROTOTYPE = "prototypePackPayload"
 MAX_INFLATED = 80 * 1024 * 1024
+# Handbooks include both rendered pages and base64-encoded originals.
+HANDBOOK_EXPANSION = 2 * MAX_TRANSPORT_BYTES
 
 
 class _ScriptData(HTMLParser):
@@ -79,18 +82,17 @@ def _base64(text, limit):
         _fail("VKS_INVALID_ARCHIVE", "离线包含无效的 Base64 数据")
 
 
-def _inflate(text):
-    # This is the compressed envelope of the whole HTML package. Individual
-    # members still use MAX_FILE_BYTES and the decompressed budget is unchanged.
-    raw = _base64(text, MAX_INFLATED)
+def _inflate(text, *, handbook=False):
+    budget = HANDBOOK_EXPANSION if handbook else MAX_INFLATED
+    raw = _base64(text, MAX_TRANSPORT_BYTES if handbook else MAX_INFLATED)
     result = bytearray()
     try:
         with gzip.GzipFile(fileobj=BytesIO(raw)) as source:
             while chunk := source.read(1024 * 1024):
                 checkpoint()
+                if len(result) + len(chunk) > budget:
+                    _fail("VKS_BUNDLE_TOO_LARGE", f"离线包解压后超过 {budget // 1048576} MiB")
                 result.extend(chunk)
-                if len(result) > MAX_INFLATED:
-                    _fail("VKS_BUNDLE_TOO_LARGE", "离线包解压后超过 80 MiB")
     except (OSError, EOFError, zlib.error):
         _fail("VKS_INVALID_ARCHIVE", "离线包 gzip 数据损坏")
     return bytes(result)
@@ -253,7 +255,7 @@ def offline_bundle(raw, project_key, baseline_key, *, include_original=True):
         if include_original:
             add("offline/original.html", raw, "fixture", "text/html")
         if is_handbook:
-            for path, content in _handbook(_inflate(data[HANDBOOK]), _json(data["fh-pack-meta"].encode())):
+            for path, content in _handbook(_inflate(data[HANDBOOK], handbook=True), _json(data["fh-pack-meta"].encode())):
                 add(path, content, "markdown", "text/markdown")
             report = {"format": "charge-handbook", "documents": len(records) - int(include_original)}
         else:
