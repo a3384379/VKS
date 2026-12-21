@@ -19,6 +19,7 @@ import { api, bytes, date, mutation } from "../../web/src/api";
 import { uploadMaterialFiles } from "./materialUpload";
 import {
   checkTextFiles,
+  directoryProgress,
   collect,
   defaults,
   nextScan,
@@ -586,6 +587,7 @@ function SourcePanel({
   const settings = source.settings;
   const state = source.state;
   const online = source.paired && state.seen && Date.now() - Date.parse(state.seen) < 90000;
+  const progress = source.paired && !paused && !busy && directoryProgress(state, !!online);
   const filePicker = useRef<HTMLInputElement>(null),
     folderPicker = useRef<HTMLInputElement>(null);
   const retry = useRef<{ version: string; paths: string; request: RequestInit } | undefined>(undefined);
@@ -923,6 +925,7 @@ function SourcePanel({
                   </strong>
                 )}
               </div>
+              {progress && <p>{progress}</p>}
               <p>
                 {prototype
                   ? "只跟踪一份" +
@@ -1103,7 +1106,7 @@ function SourcePanel({
             <div className="ms-row">
               <h2>{state.label || "尚未配对设备"}</h2>
               <span>{!source.paired ? "未连接" : state.paused ? "已暂停" : online ? "在线" : "离线"}</span>
-              {state.scan && <span>{online ? "等待设备检查" : "等待设备上线"}</span>}
+              {progress && <span>{progress}</span>}
             </div>
             <p>
               最近检查 {date(state.checked)}　最近应用 {date(state.applied)}　待确认 {state.pending || 0}{" "}

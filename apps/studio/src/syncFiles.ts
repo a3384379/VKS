@@ -1,6 +1,33 @@
 import { htmlTransportBytes } from "./handbookLimits";
 import { sha256 } from "../../web/src/api";
 
+export function directoryProgress(
+  state: {
+    scan?: boolean;
+    next_check?: string;
+    checked?: string;
+    applied?: string;
+    pending?: number;
+    original_pending?: boolean;
+  },
+  online: boolean,
+  now = Date.now(),
+) {
+  const next = Date.parse(state.next_check || "");
+  const due = state.scan || (Number.isFinite(next) && next <= now);
+  const schedule = due
+    ? online ? "已到检查时间，等待设备检查" : "等待原设备重新连接后补查"
+    : next > now ? "尚未到检查时间" : "";
+  const result = state.pending
+    ? "已比对，尚有变更未应用"
+    : state.original_pending
+      ? "正文已同步，原始文件待同步"
+      : state.applied && (!state.checked || Date.parse(state.applied) >= Date.parse(state.checked))
+        ? "资料已入库"
+        : state.checked && state.pending === 0 ? "最近检查无待同步变更" : "";
+  return [result, schedule].filter(Boolean).join(" · ");
+}
+
 export type Settings = {
   name: string;
   recursive: boolean;

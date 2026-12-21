@@ -8,7 +8,7 @@ async function load(name) {
   const result = await build({entryPoints: [entry], bundle: true, write: false, format: "esm", platform: "node"});
   return import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].text).toString("base64"));
 }
-const {nextScan, restoredScan, defaults} = await load("syncFiles");
+const {nextScan, restoredScan, defaults, directoryProgress} = await load("syncFiles");
 const {withUploadHeartbeat} = await load("uploadHeartbeat");
 const at = (y,m,d,h=9,min=0) => new Date(y,m-1,d,h,min).getTime();
 
@@ -54,4 +54,18 @@ test("a remote pause aborts the transfer even mid-block", async t => {
     signal=>new Promise((_, reject)=>signal.addEventListener("abort",()=>reject(signal.reason))));
   await run();
   await assert.rejects(p,{name:"AbortError"});
+});
+
+test("directory status keeps the last sync result separate from the device schedule", () => {
+  const checked = "2026-12-21T17:45:00Z";
+  const applied = "2026-12-21T17:46:00Z";
+  const next_check = "2026-12-22T09:00:00Z";
+  const state = {checked, applied, next_check, pending: 0};
+  const now = Date.parse(next_check);
+  assert.equal(directoryProgress(state, false, now - 1), "资料已入库 · 尚未到检查时间");
+  assert.equal(directoryProgress(state, false, now), "资料已入库 · 等待原设备重新连接后补查");
+  assert.match(directoryProgress({...state, scan:true}, true, now - 1), /等待设备检查/);
+  assert.match(directoryProgress({...state, pending:1}, false, now), /变更未应用/);
+  assert.equal(directoryProgress({checked, pending:0}, true, now), "最近检查无待同步变更");
+  assert.equal(directoryProgress({next_check:"invalid"}, false, now), "");
 });

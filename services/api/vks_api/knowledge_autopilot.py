@@ -44,6 +44,16 @@ def pending_batch(s, policy, analysis):
     return False
 
 
+def background_ready(service, s, actor, pid):
+    try:
+        gap_model_config(service, actor, pid, session=s, background=True)
+    except DomainError as error:
+        if error.code != "VKS_MODEL_NOT_CONFIGURED":
+            raise
+        return False
+    return True
+
+
 def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False, grouped=False, task_id=None):
     with (service.db() if form else ReadingService(service).db()) as s:
         service.require(s, actor, pid, "knowledge:edit")
@@ -174,16 +184,7 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
             except DomainError as error:
                 if error.code != "VKS_TARGET_UNAVAILABLE":
                     raise
-        try:
-            from .model_credentials import key_for_ref
-
-            config = gap_model_config(service, actor, pid, session=s, background=True)
-            ref = config.get("secret_ref")
-            ready = not ref or bool(key_for_ref(ref, config["endpoint"]))
-        except DomainError as error:
-            if error.code != "VKS_MODEL_NOT_CONFIGURED":
-                raise
-            ready = False
+        ready = background_ready(service, s, actor, pid)
         return {
             "enabled": bool(policy and policy.enabled),
             "version": policy.row_version if policy else 0,

@@ -251,8 +251,15 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
         if event.kind == "watch_catchup" and (
             event.inputs_json["watch"] != rule.id
             or event.inputs_json["selection_version"] != analysis.selection_version
+            or event.inputs_json.get("policy_version", rule.row_version) != rule.row_version
         ):
             return None
+        if event.kind == "watch_catchup" and (blocked := event.inputs_json.get("model_restored")):
+            latest = s.scalar(select(KnowledgeMaintenanceRun.id).where(
+                KnowledgeMaintenanceRun.rule_id == rule.id, KnowledgeMaintenanceRun.rule_version == rule.row_version
+            ).order_by(KnowledgeMaintenanceRun.created_at.desc(), KnowledgeMaintenanceRun.id.desc()).limit(1))
+            if latest != blocked:
+                return None
         if event.kind == "ai_continue":
             if not current_continuation(s, rule, analysis, event):
                 return None
@@ -328,6 +335,7 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
         round=round_number,
         checkpoint_json={
             "batch": previous.checkpoint_json.get("batch", 1) + 1,
+            "related_sections": previous.checkpoint_json.get("related_sections", []),
             "totals": previous.checkpoint_json.get("totals", {}),
             "attention": previous.checkpoint_json.get("attention", False),
             "prototype_attention": previous.checkpoint_json.get("prototype_attention", False),
@@ -391,7 +399,29 @@ def request_run(service, actor, pid, form, key):
         return run_projection(service, s, actor, run)
 
 
-def reconcile_watches(s):
+def _resume_model(service, s, rule, latest, prior, version):
+    from .jobs import current_actor
+    from .knowledge_autopilot import background_ready
+
+    try:
+        actor = current_actor(service, rule.owner_id, rule.project_id, s, job=prior)
+        service.require(s, actor, rule.project_id, "knowledge:edit")
+        if not background_ready(service, s, actor, rule.project_id):
+            return
+    except DomainError:
+        return
+    digest = sha(canonical(["model_restored", rule.id, rule.row_version, latest.id, version]))
+    if s.scalar(select(KnowledgeOriginEvent.id).where(KnowledgeOriginEvent.input_sha256 == digest).limit(1)):
+        return
+    s.add(KnowledgeOriginEvent(
+        id=uid(), actor_id=rule.owner_id, project_id=rule.project_id, analysis_set_id=latest.analysis_set_id,
+        kind="watch_catchup", processed=False, input_sha256=digest,
+        inputs_json={"watch": rule.id, "selection_version": version, "model_restored": latest.id,
+                     "policy_version": rule.row_version, "refresh_sources": latest.checkpoint_json.get("refresh_sources", False)},
+    ))
+
+
+def reconcile_watches(service, s):
     """Catch up an enabled watch after an activation without a delivered event."""
     from .knowledge_autopilot import identity
     from .reassociation_batches import pending_migration
@@ -415,6 +445,10 @@ def reconcile_watches(s):
             continue
         seen = latest.checkpoint_json.get("covered_version", prior.input_json["expected_selection_version"])
         version = analysis.selection_version
+        if version == seen and prior.state == "succeeded" and latest.checkpoint_json.get("waiting_for_model"):
+            if not pending_migration(s, rule.project_id, aid):
+                _resume_model(service, s, rule, latest, prior, version)
+            continue
         if version <= seen or pending_migration(s, rule.project_id, aid):
             continue
         # Never turn a permission-filtered event or a self-write into a fresh trigger.
@@ -439,7 +473,9 @@ def dispatch_events(service, *, limit=8):
 
     with service.db() as s:
         if time.monotonic() >= getattr(service, "_next_watch_check", 0):
-            reconcile_watches(s)
+            reconcile_watches(service, s)
+            # Materialize created_at before the due-event query takes its time cutoff.
+            s.flush()
             service._next_watch_check = time.monotonic() + 60
         # A backlog on a migrating project must not block unrelated subscriptions.
         migrating = select(Job.id).where(

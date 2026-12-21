@@ -102,6 +102,11 @@ def gap_model_config(service, actor, pid, *, session=None, background=False):
         )
     if not (config["enabled"] and config["allow_external"] and config["model_id"]):
         raise DomainError("VKS_MODEL_NOT_CONFIGURED", "请在 AI 设置启用模型并允许使用项目资料", 503)
+    if background and config.get("secret_ref"):
+        from .model_credentials import key_for_ref
+
+        if not key_for_ref(config["secret_ref"], config["endpoint"]):
+            raise DomainError("VKS_MODEL_NOT_CONFIGURED", "后台模型凭据不可用", 503)
     # A review is billed and reserved as association analysis. Respect its
     # explicit input limit, retaining the ordinary ceiling when unset.
     if config.get("association_max_input_tokens"):

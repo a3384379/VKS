@@ -492,7 +492,16 @@ def test_watch_surfaces_evidence_without_claiming_writes(materials, tmp_path, mo
         page.route("**/autopilot?*", history)
 
         requests = []
-        page.route("**/maintenance-runs/first", lambda route: route.fulfill(json=run))
+        page.route("**/maintenance-runs/first", lambda route: route.fulfill(json={
+            **run, "steps": [*run["steps"], {"action": "review_statement", "state": "conflict",
+                                            "code": "EVIDENCE_CONFLICT", "pack_id": "rules"}],
+        }))
+        page.route("**/evidence-packs/rules", lambda route: route.fulfill(json={"items": [
+            {"quote": "押金须在" + period + "内退款。", "source": {
+                "section_revision_id": str(i), "document_revision_id": str(i), "document_id": str(i),
+                "source_scope": {"analysis_set_id": aid},
+            }} for i, period in enumerate(("七日", "十五日"))
+        ]}))
 
         def assessment(route):
             requests.append(route.request.url)
@@ -519,7 +528,8 @@ def test_watch_surfaces_evidence_without_claiming_writes(materials, tmp_path, mo
         expect(row).not_to_contain_text("长标题")
         assert not requests
         row.click()
-        for phrase in ("字段映射缺失", "有依据 1 项 · 依据不足 1 项", "押金处理已有核对依据"):
+        for phrase in ("字段映射缺失", "有依据 1 项 · 依据不足 1 项", "押金处理已有核对依据",
+                       "押金须在七日内退款", "押金须在十五日内退款"):
             expect(page.get_by_role("dialog")).to_contain_text(phrase)
         page.get_by_role("dialog").get_by_role("button", name="关闭").click()
         offsets = []

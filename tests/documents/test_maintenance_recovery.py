@@ -18,7 +18,7 @@ use_test_data_directory = k.use_test_data_directory
 
 def setup(pilot, monkeypatch, mode):
     monkeypatch.setenv("VKS_TASK_MODE", "local")
-    owner, s, aid, pid, web, auth, pre, mut = k._fixture(pilot)
+    owner, s, aid, pid, _, _, _, mut = k._fixture(pilot)
     ws = s, owner, pid, aid, k.test_materials.MaterialService(s)
     k.install(
         ws,
@@ -87,8 +87,8 @@ def test_model_recovery(pilot, monkeypatch, failure):
 
 
 def test_second_project_does_not_wait_for_slow_model(pilot, materials, monkeypatch):
-    ws, j, mut = setup(pilot, monkeypatch, "check")
-    s, owner, pid, aid, manager = ws
+    ws, j, _ = setup(pilot, monkeypatch, "check")
+    s, owner, _, _, _ = ws
     pid2, aid2 = materials[-1][1]
     token = s.create_token(owner, pid2, {"name": "audit", "scopes": ["knowledge:read", "knowledge:edit"]})["token"]
     result = k._data(
@@ -300,3 +300,212 @@ def test_worker_restarts_after_prototype_write_before_finish(pilot, monkeypatch,
         else:
             assert cp["continuation"] and cp["state"] == "completed"
             assert cp["pending_snapshot"]
+
+
+def test_new_independent_evidence_rechecks_only_managed_answers(pilot, monkeypatch):
+    import json
+
+    ws, jid, _ = setup(pilot, monkeypatch, "enable")
+    service = ws[0]
+    calls = []
+    revised = "Visible question now uses the revised collection record."
+    effective = "Visible question now explicitly replaces the previous rule effective today."
+
+    def model(config, body):
+        [entry] = json.loads(body["input"][1]["content"])["gaps"]
+        excerpts = "\n".join(entry["excerpts"])
+        calls.append(excerpts)
+        conflict = revised in excerpts and effective not in excerpts
+        decision = {
+            "key": "q1", "answerability": "conflicting" if conflict else "answerable",
+            "reason": "Check current sources.", "quotes": [k.QUOTE, revised] if conflict else [effective if effective in excerpts else k.QUOTE],
+        }
+        return k.response_for({"decisions": [decision]}, config["protocol"], (32, 32), ())
+
+    def current():
+        with service.db() as db:
+            return db.get(k.Revision, k.documents(ws)["Guide"]["entity_revision_id"]).content
+
+    def ingest(name, text):
+        k.install(ws, {name: text})
+        for _ in range(3):
+            run_pending(service, run_pipeline=False)
+
+    monkeypatch.setattr(k.ai_gateway, "request_model", model)
+    k.execute_job(service, jid)
+    k.dispatch_events(service)
+    original = current()
+    assert k.QUOTE in original
+    ingest("unrelated.md", "# Delivery\n\nShipping dates.")
+    assert len(calls) == 1
+    ingest("additional.md", "# Visible question revised\n\n" + revised)
+    assert len(calls) == 2 and k.QUOTE in calls[-1] and revised in calls[-1]
+    assert current() == original
+    with service.db() as db:
+        latest = db.scalar(select(KnowledgeMaintenanceRun).order_by(KnowledgeMaintenanceRun.created_at.desc()))
+        assert latest.checkpoint_json["state"] == "conflict", latest.checkpoint_json["steps"]
+    ingest("duplicate.md", "# Visible question revised\n\n" + revised)
+    assert len(calls) == 2 and current() == original
+    ingest("effective.md", "# Visible question updated\n\n" + effective)
+    assert len(calls) == 3 and effective in current() and k.QUOTE not in current()
+    ingest("other.md", "# Invoices\n\nBilling dates.")
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("mode", ["enable", "pause", "check", "credential"])
+def test_background_model_recovery_requires_active_watch(pilot, monkeypatch, mode):
+    ws, jid, mutate = setup(pilot, monkeypatch, "check" if mode == "check" else "enable")
+    service, _, pid, aid, _ = ws
+    calls = []
+
+    def configure(available):
+        with service.db() as db:
+            policy = db.scalar(select(k.ai_gateway.ModelPolicy).filter_by(project_id=pid))
+            policy.settings = {**policy.settings, "allow_external": available or mode == "credential",
+                               "secret_ref": "model-default" if mode == "credential" and not available else None}
+
+    def evaluate(*args, **kwargs):
+        calls.append(1)
+        return {"q1": {"answerability": "insufficient"}}
+
+    monkeypatch.setattr(review, "evaluate_gap_materials", evaluate)
+    monkeypatch.setattr("vks_api.model_credentials.key_for_ref", lambda *args: "")
+    configure(False)
+    k.execute_job(service, jid)
+    for _ in range(2):
+        service._next_watch_check = 0
+        run_pending(service, run_pipeline=False)
+    with service.db() as db:
+        run = db.scalars(select(KnowledgeMaintenanceRun)).one()
+        assert run.checkpoint_json["waiting_for_model"] and not calls
+    if mode == "pause":
+        k._data(mutate("/autopilot", {"operation": "pause", "analysis_set_id": aid, "expected_version": 1}))
+    configure(True)
+    for _ in range(3):
+        service._next_watch_check = 0
+        run_pending(service, run_pipeline=False)
+    expected = int(mode in {"enable", "credential"})
+    with service.db() as db:
+        assert db.scalar(select(func.count()).select_from(KnowledgeMaintenanceRun)) == 1 + expected
+    assert len(calls) == expected
+
+
+def test_recheck_filters_restricted_evidence_and_preserves_manual_changes(pilot, monkeypatch):
+    from vks_api.project_tools import ProjectTools
+
+    from tests.documents.test_reference_core import write_doc
+
+    ws, jid, _ = setup(pilot, monkeypatch, "enable")
+    service, owner, pid, _, _ = ws
+    calls = []
+
+    def evaluate(_service, _actor, _pid, materials, **kwargs):
+        excerpts = materials[0]["excerpts"]
+        calls.append(excerpts)
+        index = next(i for i, excerpt in enumerate(excerpts) if k.QUOTE in excerpt)
+        return {"q1": {"answerability": "answerable", "_resolved": [("q1", index, k.QUOTE)]}}
+
+    monkeypatch.setattr(review, "evaluate_gap_materials", evaluate)
+    k.execute_job(service, jid)
+    k.dispatch_events(service)
+    policy = review.revision_policy
+
+    def restricted(s, revision):
+        if "restricted passage" in revision.content:
+            return {"requires_source_read": True}
+        return policy(s, revision)
+
+    monkeypatch.setattr(review, "revision_policy", restricted)
+    k.install(ws, {"secret.md": "# Visible question\n\nVisible question restricted passage."})
+    for _ in range(3):
+        run_pending(service, run_pipeline=False)
+    assert len(calls) == 1
+    doc = k.documents(ws)["Guide"]
+    manual = "# Guide\n\n## Visible question?\n\nHuman replacement."
+    ProjectTools(service).save_document(owner, pid, write_doc(ws, doc, manual), "human-replacement")
+    k.install(ws, {"other.md": "# Visible question\n\nVisible question has a new policy."})
+    for _ in range(3):
+        run_pending(service, run_pipeline=False)
+    with service.db() as db:
+        assert db.get(k.Revision, k.documents(ws)["Guide"]["entity_revision_id"]).content.strip() == manual
+    assert len(calls) == 1
+
+
+def test_independent_statement_conflict_is_traced_without_editing(pilot, monkeypatch):
+    import json
+
+    owner, service, aid, pid, _, _, _, mutate = k._fixture(pilot)
+    ws = service, owner, pid, aid, k.test_materials.MaterialService(service)
+    first = "押金必须在离场后七日内退款。"
+    second = "押金必须在离场后十五日内退款。"
+    k.install(ws, {"base.md": "# 退款指南\n\n## 押金退款规则\n\n" + first})
+    k.test_business_graph_gap_ai.configure(service, pid)
+    calls = []
+
+    def model(config, body):
+        [entry] = json.loads(body["input"][1]["content"])["gaps"]
+        calls.append(entry["excerpts"])
+        return k.response_for({"decisions": [{"key": "q1", "answerability": "conflicting",
+                               "reason": "期限冲突", "quotes": [first, second]}]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(k.ai_gateway, "request_model", model)
+    run = k._data(mutate("/autopilot", {"operation": "enable", "analysis_set_id": aid, "expected_version": 0}))
+    k.execute_job(service, run["recent"][0]["job_id"])
+    k.dispatch_events(service)
+    original = k.documents(ws)["退款指南"]["entity_revision_id"]
+    assert not calls
+    k.install(ws, {"next.md": "# 财务指南\n\n## 押金退款规则（新版）\n\n" + second})
+    for _ in range(3):
+        run_pending(service, run_pipeline=False)
+    with service.db() as db:
+        latest = db.scalar(select(KnowledgeMaintenanceRun).order_by(KnowledgeMaintenanceRun.created_at.desc()))
+        assert len(calls) == 1, (latest.checkpoint_json, db.get(Job, latest.job_id).error_json)
+        assert latest.checkpoint_json["state"] == "conflict", latest.checkpoint_json
+        assert any(row["action"] == "review_statement" and row.get("pack_id") and row["state"] == "conflict"
+                   for row in latest.checkpoint_json["steps"])
+    k.install(ws, {"unrelated.md": "# 资料归档\n\n## 设备操作规则\n\n设备必须定时进行维护。"})
+    for _ in range(3):
+        run_pending(service, run_pipeline=False)
+    assert len(calls) == 1 and k.documents(ws)["退款指南"]["entity_revision_id"] == original
+
+
+def test_graph_watch_reuses_exact_inputs_until_new_evidence(pilot, monkeypatch):
+    import json
+
+    from vks_api import knowledge_maintenance_run
+    from vks_api.knowledge_maintenance import list_issues
+
+    owner, service, aid, pid, _, _, _, mutate = k._fixture(pilot)
+    ws = service, owner, pid, aid, k.test_materials.MaterialService(service)
+    graph, issue = k.test_business_graph_supplements.current_gap(pilot, "Visible question")
+    with service.db() as s:
+        selected = list_issues(service, s, owner, pid, None, release_id=graph["release_id"],
+                               graph_key="example", gap_key=issue["key"])
+    assert len(selected) == 1
+    monkeypatch.setattr(knowledge_maintenance_run, "list_issues", lambda *args, **kwargs: selected)
+    k.test_business_graph_gap_ai.configure(service, pid)
+    k.install(ws, {"base.md": "# Visible question\n\n" + k.QUOTE})
+    calls = []
+
+    def model(config, payload):
+        [entry] = json.loads(payload["input"][1]["content"])["gaps"]
+        calls.append(entry["excerpts"])
+        return k.response_for({"decisions": [{"key": "q1", "answerability": "insufficient",
+                               "reason": "Partial evidence.", "quotes": []}]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(k.ai_gateway, "request_model", model)
+    run = k._data(mutate("/autopilot", {"operation": "enable", "analysis_set_id": aid, "expected_version": 0}))
+    k.execute_job(service, run["recent"][0]["job_id"])
+    k.dispatch_events(service)
+    assert len(calls) == 1
+    for number, title in enumerate(["Shipping", "Visible question revised"], 1):
+        k.install(ws, {f"input{number}.md": f"# {title}\n\nUpdated details for {title}."})
+        k.dispatch_events(service)
+        with service.db() as db:
+            latest = db.scalar(select(KnowledgeMaintenanceRun).order_by(KnowledgeMaintenanceRun.created_at.desc()))
+            jid = latest.job_id
+        k.execute_job(service, jid)
+        with service.db() as db:
+            assert db.get(Job, jid).state == "succeeded", db.get(Job, jid).error_json
+            assert len(calls) == number, calls
+    assert any("revised" in text for text in calls[-1])
