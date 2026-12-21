@@ -448,14 +448,18 @@ class MaterialSync:
         plan = dict(version=version, changes=changes, retained=missing_paths, paths=list(hashes))
         return plan, matches, files, attachments
 
-    def html_plan(self, row, form, package):
-        require(len(form.files) == 1 and row.state.get("source_wins"), "请选择单份 HTML 文件。")
-        item = form.files[0]
+    def html_limit(self, row, package):
         limit = row.settings.get("html_mb", MAX_HTML_MB)
         # Older paired browsers persist 80 as the default, including across upgrades.
         if (limit == MAX_HTML_MB and row.state.get("handbook")
                 and package.metadata_json[ROOT]["format"] != "html-document"):
             limit = MAX_TRANSPORT_BYTES // 1048576
+        return limit
+
+    def html_plan(self, row, form, package):
+        require(len(form.files) == 1 and row.state.get("source_wins"), "请选择单份 HTML 文件。")
+        item = form.files[0]
+        limit = self.html_limit(row, package)
         if item.size > limit * 1048576:
             raise DomainError("VKS_ARTIFACT_TOO_LARGE", f"HTML 文件超过此来源的 {limit} MiB 上限。", 413)
         try:

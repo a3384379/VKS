@@ -19,7 +19,11 @@ def test_distribution_is_deterministic_self_verified_and_contains_no_instance_da
         assert COLLECTOR_VERSION in z.read("README.md").decode().splitlines()[0]
         assert "packages/collector/windows_files.py" in z.namelist()
         assert "packages/collector/agent_gui.py" in z.namelist()
-        assert "start-windows.cmd" in z.namelist()
+        assert b"-m packages.collector.agent_gui" in z.read("start-windows.cmd")
+        assert b"-I resident.pyw" in z.read("start-resident.cmd")
+        assert b"packages.collector.resident_gui" in z.read("resident.pyw")
+        for module in ("resident", "resident_windows", "resident_watch", "resident_gui"):
+            assert f"packages/collector/{module}.py" in z.namelist()
         assert not [
             p
             for p in z.namelist()

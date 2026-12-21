@@ -6,11 +6,10 @@ from collections import OrderedDict
 from hashlib import sha256
 from pathlib import PurePosixPath
 
-from bs4 import BeautifulSoup, SoupStrainer
 from sqlalchemy import select
 
 from packages.analyzers.cancellation import cancellation_scope
-from packages.analyzers.offline_prototype import HANDBOOK, _inflate, _scripts
+from packages.analyzers.offline_prototype import HANDBOOK, _inflate, _scripts, handbook_toc
 from packages.analyzers.vks_ingest import BundleError, safe_path
 
 from .exports import allow_artifact, read_original
@@ -46,21 +45,7 @@ def handbook_navigation(raw, *, prefix="handbook/"):
     for key, document in documents.items():
         if isinstance(document, dict) and isinstance(document.get("path"), str):
             paths[key] = prefix + safe_path(document["path"])
-    soup = BeautifulSoup(raw.decode("utf-8-sig"), "html.parser", parse_only=SoupStrainer("nav"))
-    categories, ordered, seen = [], [], set()
-    for group in soup.select("nav.toc .toc-group[data-name]"):
-        name = " ".join(str(group.get("data-name", "")).split())[:160]
-        members = []
-        for entry in group.select(".toc-doc[data-doc]"):
-            path = paths.get(entry.get("data-doc"))
-            if path and path not in seen:
-                seen.add(path)
-                ordered.append(path)
-                members.append(path)
-        if name and members:
-            categories.append({"name": name, "paths": members, "flat": True})
-    ordered.extend(path for path in paths.values() if path not in seen)
-    return {"order": ordered, "categories": categories}
+    return handbook_toc(raw, paths)
 
 
 def _cached(service, artifact, loader):

@@ -35,6 +35,7 @@ import { useDirectories } from "./DirectorySession";
 import "./MaterialSync.css";
 
 type Status = {
+  resident?: boolean;
   checked?: string;
   applied?: string;
   seen?: string;
@@ -555,6 +556,13 @@ function SourcePanel({
   controls: (locked: boolean) => React.ReactNode;
 }) {
   const [tab, setTab] = useState<"manual" | "device" | "history">("device");
+  const [residentLabel, setResidentLabel] = useState("");
+  const [secret, setSecret] = useState("");
+  useEffect(() => {
+    if (!secret) return;
+    const timer = window.setTimeout(() => setSecret(""), 120000);
+    return () => window.clearTimeout(timer);
+  }, [secret]);
   const [batch, setBatch] = useState<Batch>();
   const [plan, show] = useState<Plan>();
   const [mapping, map] = useState<Record<string, string>>({});
@@ -747,6 +755,17 @@ function SourcePanel({
       setSavingTime(false);
     }
   }
+  async function delegate() {
+    const label = residentLabel.trim();
+    if (!/^[^\\/:*?"<>|]+\.html?$/i.test(label) || label.startsWith(".") || label.startsWith("~"))
+      throw new Error("请填写文件名和 HTML 后缀，不含目录。");
+    if (!window.confirm("只授权此来源的 Windows 客户端。同步发生冲突时，来源文件将覆盖对应草稿内容。确认配对？")) return;
+    const kind = prototype ? "prototype" : "handbook";
+    const result = await post<{source_id: string; token: string}>("resident", {label, kind, source_wins: true});
+    setSecret(JSON.stringify({source_id: result.source_id, token: result.token, kind, label}));
+    setResidentLabel("");
+    await reload();
+  }
   async function bind(fileMode = single) {
     if (!timingForm.current?.reportValidity()) return;
     if (
@@ -801,6 +820,7 @@ function SourcePanel({
     } finally {
       manager.wake(source.id);
     }
+    if (name === "disconnect") setSecret("");
     if (name === "disconnect" && job) {
       manager.forget(job.grant);
       clear();
@@ -849,6 +869,7 @@ function SourcePanel({
                   if (id !== tab) {
                     if (!device) clear();
                     setTab(id);
+                    setSecret("");
                     tell("");
                     fail("");
                     void reload().catch((e) => fail(message(e)));
@@ -902,7 +923,7 @@ function SourcePanel({
                     <Laptop size={21} />
                   </span>
                   <div>
-                    <h2>{device ? job?.grant.folder.name : "选择同步来源"}</h2>
+                    <h2>{device ? job?.grant.folder.name : state.resident ? "Windows 常驻采集" : "选择同步来源"}</h2>
                     {device ? (
                       <p>
                         {!paused && !busy && next ? "下次检查 " + scanTime.format(next) : status}
@@ -910,7 +931,9 @@ function SourcePanel({
                     ) : (
                       <p>
                         {source.paired
-                          ? (state.label || "上次连接") + (online ? " · 其他窗口在线" : " · 已离线")
+                          ? (state.label || "上次连接") + (paused ? " · 已暂停"
+                            : state.resident && !state.seen ? " · 等待 Windows 客户端连接"
+                            : online ? (state.resident ? " · 已连接" : " · 其他窗口在线") : " · 已离线")
                           : "在资料电脑用 Chrome 或 Edge 打开本站"}
                       </p>
                     )}
@@ -1012,6 +1035,14 @@ function SourcePanel({
                     {single ? "更换 " + htmlLabel : html ? "改用文件夹" : "改用 HTML 手册"}
                   </button>
                 </div>
+              ) : state.resident ? (
+                <div className="ms-row">
+                  <button disabled={busy || paused} onClick={() => void run(() => action("scan"))}>立即检查</button>
+                  <button disabled={busy} onClick={() => void run(() => action(paused ? "resume" : "pause"))}>
+                    {paused ? "恢复" : "暂停"}
+                  </button>
+                  <span>可在「设备与记录」中解绑。</span>
+                </div>
               ) : (
                 <div className="ms-row">
                   {!single && (
@@ -1037,6 +1068,39 @@ function SourcePanel({
                   </a>
                 </div>
               )}
+              {!source.paired && !job && !secret && (
+                <details className="ms-resident">
+                  <summary>Windows 常驻采集</summary>
+                  <p>需要已启用的固定 HTTPS 采集地址。先在资料电脑
+                    <a href="/api/v2/collector-agent" download>下载采集器</a>，解压后运行 start-resident.cmd。
+                    仅同步指定的 HTML 文件，沿用已保存的时间计划。</p>
+                  <div className="ms-row">
+                    <input aria-label="Windows 来源文件名" value={residentLabel} maxLength={64}
+                      placeholder={prototype ? "原型.html" : "手册.html"}
+                      onChange={e => setResidentLabel(e.target.value)} />
+                    <button disabled={busy || savingTime || !!editTiming || !residentLabel.trim()}
+                      onClick={() => void run(delegate)}>生成配对信息</button>
+                  </div>
+                </details>
+              )}
+              {secret && (
+                <div className="ms-resident">
+                  <p>请粘贴到 Windows 采集器，完成后清除剪贴板。密钥仅显示一次，2 分钟后隐藏。遗失后需解绑重配。</p>
+                  <div className="ms-row">
+                    <input type="password" readOnly autoComplete="off" aria-label="Windows 配对信息"
+                      value={secret} onFocus={e => e.currentTarget.select()} />
+                    <button onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(secret);
+                        tell("已复制配对信息。");
+                      } catch {
+                        fail("请选中配对信息并手动复制。");
+                      }
+                    }}>复制配对信息</button>
+                    <button onClick={() => setSecret("")}>完成</button>
+                  </div>
+                </div>
+              )}
               {(info || job?.info) && (
                 <p role={job?.phase === "error" ? "alert" : "status"}>{info || job?.info}</p>
               )}
@@ -1055,20 +1119,26 @@ function SourcePanel({
                 <h2>定时任务</h2>
                 {savedTime && <span role="status">定时设置已保存</span>}
               </div>
-              <TimingFields
+              {state.resident && settings.schedule === "manual" && !editTiming ? (
+                <div className="ms-row">
+                  <span>当前仅手动检查。</span>
+                  <button type="button" onClick={() => setTiming(schedule)}>设置自动检查</button>
+                </div>
+              ) : <TimingFields
                 settings={editTiming || schedule}
                 set={(v) => {
                   setTiming(timing(v));
                   markSaved(false);
                 }}
-              />
+              />}
               <p>
-                {(editTiming || schedule).schedule === "watch"
+                {state.resident && settings.schedule === "manual" && !editTiming ? "点击立即检查可同步一次。" : (editTiming || schedule).schedule === "watch"
                   ? "约每 15 秒检查一次，文件稳定后同步。"
                   : "按资料电脑的当地时间执行。"}
                 {monthlyOrWeekly && device && calendar.daily && editTiming &&
                   "保存后首次检查 " + scanTime.format(nextScan(calendar)) + "。"}
-                关闭所有本站页面后暂停采集。用同一浏览器和账号重新打开本站，授权有效时会自动补扫并按计划继续。
+                {state.resident ? "Windows 客户端独立运行，关闭浏览器后仍按计划检查。" :
+                  "关闭所有本站页面后暂停采集。用同一浏览器和账号重新打开本站，授权有效时会自动补扫并按计划继续。"}
                 {monthlyOrWeekly && "每周和每月仅补扫错过的计划，暂停后需手动恢复。"}
               </p>
               {editTiming && (
@@ -1115,7 +1185,7 @@ function SourcePanel({
             {source.paired && (
               <>
                 <p>
-                  {state.source_wins ? schedules[schedule.schedule] : "旧设备"}
+                  {state.resident && settings.schedule === "manual" ? "仅手动" : state.source_wins ? schedules[schedule.schedule] : "旧设备"}
                   {schedule.schedule === "weekly" && " · " + days[schedule.weekday - 1] + " " + schedule.daily}
                   {schedule.schedule === "monthly" && " · " + schedule.monthday + " 日 " + schedule.daily}
                   {state.next_check && <>　下次检查 {scanTime.format(new Date(state.next_check))}</>}

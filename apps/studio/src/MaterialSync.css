@@ -326,3 +326,12 @@
 @media (max-width: 520px) {
   .material-sync .ms-timing .ms-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.material-sync .ms-resident {
+  border-top: 1px solid var(--line, #dce0ec);
+  margin-top: 14px;
+  padding-top: 12px;
+}
+.material-sync .ms-resident summary { cursor: pointer; font-weight: 600; }
+.material-sync .ms-resident input { flex: 1 1 180px; min-width: 0; }
+.material-sync .ms-resident a { margin-inline: 4px; }

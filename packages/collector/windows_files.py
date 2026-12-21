@@ -4,19 +4,19 @@ Uses CreateFileW(OPEN_REPARSE_POINT/BACKUP_SEMANTICS), handle attributes and
 GetFinalPathNameByHandleW. Parent handles deny deletion while children are read.
 """
 
-from contextlib import contextmanager, ExitStack
-from hashlib import sha256
-import os
 import ntpath
-from pathlib import Path
+import os
 import stat
+from contextlib import ExitStack, contextmanager
+from hashlib import sha256
+from pathlib import Path
 
 
-def collect_windows(root):
+def _reader():
     import ctypes as c
     from ctypes import wintypes as w
-    from .snapshots import CollectionError, Snapshot, included, IGNORED, SECRET_NAMES, _limits
-    from packages.analyzers.vks_ingest import MAX_FILE_BYTES, safe_path, source_digest
+
+    from .snapshots import CollectionError
 
     class Info(c.Structure):
         _fields_ = [
@@ -72,6 +72,54 @@ def collect_windows(root):
         finally:
             api.CloseHandle(handle)
 
+    def contents(handle, actual, limit):
+        size = (actual.size_high << 32) | actual.size_low
+        if size > limit:
+            raise CollectionError("VKS_LIMIT_EXCEEDED", "来源文件超过配额")
+        chunks = []
+        total = 0
+        buffer = c.create_string_buffer(65536)
+        count = w.DWORD()
+        while True:
+            if not api.ReadFile(handle, buffer, len(buffer), c.byref(count), None):
+                raise CollectionError("VKS_SOURCE_READ_FAILED", "Windows 文件读取期间发生变化")
+            if not count.value:
+                break
+            total += count.value
+            if total > limit:
+                raise CollectionError("VKS_LIMIT_EXCEEDED", "来源文件超过配额")
+            chunks.append(buffer.raw[: count.value])
+        raw = b"".join(chunks)
+        if len(raw) != size:
+            raise CollectionError("VKS_SOURCE_READ_FAILED", "Windows 来源文件大小发生变化")
+        return raw
+
+    return opened, contents
+
+
+def read_windows_html(path, limit):
+    """Pin the full ancestor chain and read only the selected regular file."""
+    from .snapshots import CollectionError
+
+    opened, contents = _reader()
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or ":" in path.name or path.suffix.lower() not in {".htm", ".html"}:
+        raise CollectionError("VKS_FORBIDDEN", "请选择 HTML 文件")
+    with ExitStack() as stack:
+        for parent in reversed(path.parents):
+            stack.enter_context(opened(parent, True, ancestor=True))
+        handle, actual, _ = stack.enter_context(opened(path, False))
+        if actual.links != 1:
+            raise CollectionError("VKS_FORBIDDEN", "请选择非硬链接文件")
+        return contents(handle, actual, limit)
+
+
+def collect_windows(root):
+    from packages.analyzers.vks_ingest import MAX_FILE_BYTES, safe_path, source_digest
+
+    from .snapshots import IGNORED, SECRET_NAMES, CollectionError, Snapshot, _limits, included
+
+    opened, contents = _reader()
     root = Path(root).absolute()
     files = {}
     issues = []
@@ -97,7 +145,7 @@ def collect_windows(root):
                         info = entry.stat(follow_symlinks=False)
                         if info.st_file_attributes & 0x400:
                             if included(relative):
-                                issues.append(dict(relative_path=relative, reason_code="POLICY_EXCLUDED"))
+                                issues.append({"relative_path": relative, "reason_code": "POLICY_EXCLUDED"})
                             continue
                         if stat.S_ISDIR(info.st_mode):
                             if (
@@ -114,25 +162,7 @@ def collect_windows(root):
                             with opened(entry.path, False) as (handle, actual, final):
                                 if ntpath.commonpath([allowed, final]) != allowed:
                                     raise CollectionError("VKS_FORBIDDEN", "Windows 文件越出授权范围")
-                                size = (actual.size_high << 32) | actual.size_low
-                                if size > MAX_FILE_BYTES:
-                                    raise CollectionError("VKS_LIMIT_EXCEEDED", "来源文件超过配额")
-                                chunks = []
-                                total = 0
-                                buffer = c.create_string_buffer(65536)
-                                count = w.DWORD()
-                                while True:
-                                    if not api.ReadFile(handle, buffer, len(buffer), c.byref(count), None):
-                                        raise CollectionError("VKS_SOURCE_READ_FAILED", "Windows 文件读取期间发生变化")
-                                    if not count.value:
-                                        break
-                                    total += count.value
-                                    if total > MAX_FILE_BYTES:
-                                        raise CollectionError("VKS_LIMIT_EXCEEDED", "来源文件超过配额")
-                                    chunks.append(buffer.raw[: count.value])
-                                raw = b"".join(chunks)
-                                if len(raw) != size:
-                                    raise CollectionError("VKS_SOURCE_READ_FAILED", "Windows 来源文件大小发生变化")
+                                raw = contents(handle, actual, MAX_FILE_BYTES)
                                 files[safe_path(relative)] = raw
                                 _limits(files)
                 except CollectionError:
@@ -141,5 +171,5 @@ def collect_windows(root):
                     raise CollectionError("VKS_SOURCE_READ_FAILED", "Windows 来源读取失败或范围发生变化") from None
 
             visit(root)
-    records = [dict(path=p, sha256=sha256(raw).hexdigest(), size_bytes=len(raw)) for p, raw in files.items()]
+    records = [{"path": p, "sha256": sha256(raw).hexdigest(), "size_bytes": len(raw)} for p, raw in files.items()]
     return Snapshot("local", source_digest(records), files, issues, identity)
