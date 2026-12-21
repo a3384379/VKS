@@ -278,3 +278,45 @@ def test_control_lecture_needs_business_and_inspection_citations_in_prose():
     form._business_proofs = frozenset()
     assert control_proof_complete(form, "控件[1]", ids[:1])
     assert not control_proof_complete(form, "控件[1]\n\n条件[2]", ids)
+
+
+def test_navigation_repair_only_accepts_unqualified_chapter_pointers():
+    from types import SimpleNamespace
+
+    from vks_api.navigation_repair import pointer
+
+    point = SimpleNamespace(name="查看", content="「查看」的操作和适用范围见「历史」。[1]", metadata_json={})
+    assert pointer(point) == "历史"
+    point.name = "保存"
+    assert pointer(point) is None
+    point.content = "操作、适用条件与原文见「历史」。[1]"
+    assert pointer(point) == "历史"
+    point.metadata_json = {"exceptions": "离线时不可用"}
+    assert pointer(point) is None
+    point.metadata_json = {}
+    point.content += "此操作不影响已有记录。"
+    assert pointer(point) is None
+
+
+def test_unchanged_section_replaces_only_original_proof(monkeypatch):
+    from types import SimpleNamespace
+
+    from vks_api import navigation_repair as repair
+
+    base = dict(project_id="p", entity_id="e", artifact_id="file", name="标题", content="正文", semantic_content_sha256="same")
+    rows = {"old": SimpleNamespace(id="old", **base), "new": SimpleNamespace(id="new", **base),
+            "proof": SimpleNamespace(id="proof", stable_key="prototype.old", project_id="p", artifact_id="file")}
+    session = SimpleNamespace(get=lambda model, key: rows.get(key))
+    analysis = SimpleNamespace(project_id="p")
+    edge = SimpleNamespace(project_id="p", relation_type="supported_by_section", excluded=False,
+                           validity_status="valid", evidence_ids=["proof", "other"])
+    monkeypatch.setattr(repair, "_evidence", lambda *args: "next")
+    for field, value in (("content", "其他"), ("entity_id", "foreign"), ("name", "新标题"), ("semantic_content_sha256", "changed")):
+        setattr(rows["new"], field, value)
+        assert not repair.unchanged_reference(session, analysis, edge, "old", "new")
+        setattr(rows["new"], field, base[field])
+    edge.validity_status = "stale"
+    assert not repair.unchanged_reference(session, analysis, edge, "old", "new")
+    edge.validity_status = "valid"
+    assert repair.unchanged_reference(session, analysis, edge, "old", "new")
+    assert edge.evidence_ids == ["next", "other"]

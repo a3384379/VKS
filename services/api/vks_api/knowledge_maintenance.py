@@ -316,6 +316,7 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
             "batch": previous.checkpoint_json.get("batch", 1) + 1,
             "totals": previous.checkpoint_json.get("totals", {}),
             "attention": previous.checkpoint_json.get("attention", False),
+            "prototype_attention": previous.checkpoint_json.get("prototype_attention", False),
             "pending_snapshot": previous.checkpoint_json.get("pending_snapshot", False),
         } if previous else {},
     )

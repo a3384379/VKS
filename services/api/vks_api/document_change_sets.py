@@ -760,14 +760,14 @@ class ChangeSetService:
             ))
         if not installed:
             return receipt(group["group_id"], "no_op"), []
-        self.documents.update_draft_relations(
+        preserved = self.documents.update_draft_relations(
             s, analysis, installed, metadata_only=all(edit.metadata_only for edit in projected.edits.values()),
         )
         if pending_sources:
             analysis.sources = [*analysis.sources, *pending_sources]
         analysis.selection_version += 1
         refresh_index(self.service, s, analysis, infer_bindings=False)
-        if record.plan_json.get("origin_run_id"):
+        if preserved or record.plan_json.get("origin_run_id"):
             from .knowledge_prototype_review import carry_explanations
 
             carry_explanations(

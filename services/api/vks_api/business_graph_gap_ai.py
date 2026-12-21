@@ -87,9 +87,9 @@ class StructuredGapJudgments(GraphRecord):
     decisions: list[StructuredGapJudgment]
 
 
-def gap_model_config(service, actor, pid, *, session=None):
+def gap_model_config(service, actor, pid, *, session=None, background=False):
     """Use the same selected Studio connection and project export consent as graph generation."""
-    selected = current_selection(actor, pid)
+    selected = None if background else current_selection(actor, pid)
     with nullcontext(session) if session is not None else ReadingService(service).db() as s:
         service.require(s, actor, pid, "knowledge:read")
         policy = s.scalar(select(ai_gateway.ModelPolicy).where(ai_gateway.ModelPolicy.project_id == pid))

@@ -677,6 +677,18 @@ class MaintenanceExecutor:
                         action = step["action"]
                         totals[action] = totals.get(action, 0) + 1
                     if step["state"] in ("waiting_input", "conflict", "failed"):
+                        if step["action"] == "prototype" and step["state"] == "waiting_input":
+                            checkpoint["prototype_attention"] = True
+                            continue
+                        checkpoint["attention"] = True
+                if not checkpoint.get("continuation") and state in ("completed", "waiting_input"):
+                    from .knowledge_prototype_review import verify_prototypes
+
+                    s.flush()
+                    verified = verify_prototypes(self.service, s, actor, run)
+                    totals.update(verified)
+                    checkpoint.pop("prototype_attention", None)
+                    if any(v for k, v in verified.items() if k.startswith("remaining_")):
                         checkpoint["attention"] = True
                 checkpoint["totals"] = totals
             return self._completion_result(run, checkpoint)
