@@ -100,7 +100,7 @@ export async function runDirectory(
         rejected = { version: preview.version, message: e.message };
       throw e;
     }
-    const index = members?.map(({path, size, digest}) => ({path, size, digest}));
+    const index = members?.map(({path, size, digest, group, category}) => ({path, size, digest, group, category}));
     if (index) tell("正在比对 " + index.length + " 篇文档的摘要…");
     const plan = index ? await post<Plan>("preview", { files, members: index }, signal) : preview;
     const paths = new Set(plan.changes.map(c => c.path));
@@ -117,7 +117,7 @@ export async function runDirectory(
     });
     signal.throwIfAborted();
     tell("正在校验并更新资料管理中的当前资料…");
-    const receipt = await post<{ count: number; bytes: number; resolved: number }>(
+    const receipt = await post<{ count: number; bytes: number; resolved: number; navigation_updated?: boolean }>(
       "apply",
       { files, version: plan.version, automatic: true, uploads, members: index, member_upload: members ? ids[0] : undefined },
       signal,
@@ -134,7 +134,7 @@ export async function runDirectory(
     if (members) {
       tell(receipt.count
         ? "已更新 " + receipt.count + " / " + members.length + " 篇文档，上传正文 " + bytes(receipt.bytes) + "。" + resolved
-        : "文档内容一致，未上传文件。");
+        : receipt.navigation_updated ? "已更新手册目录，正文未变化。" : "文档内容一致，未上传文件。");
     } else {
       tell(receipt.count
         ? "已更新 " + receipt.count + " 项，本次上传 " + bytes(inputs.reduce((n, f) => n + f.size, 0)) + "。" +

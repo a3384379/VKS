@@ -554,3 +554,71 @@ def test_handbook_capacity_keeps_legacy_grant_and_schedule(materials):
             assert row.device == grant and (row.baseline, row.history) == previous
         sync.save(SyncUpdate(**target, source_id=sid, settings={**settings, "recursive": False}))
         assert not row.device
+
+
+def test_directory_only_sync_and_path_move(materials):
+    from tests.interactive.test_native_documents import source_handbook
+    from vks_api.material_sync import ROOT
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    original = source_handbook()
+    pkg = test_materials.stage(service, owner, manager, pid, aid, "documents", original, filename="manual.html")
+    test_materials.activate(service, owner, manager, pid, aid, [pkg])
+    key = pkg["package_id"]
+    with service.db() as db:
+        sync = MaterialSync(service, db, owner, pid, aid)
+        sid = sync.save(SyncUpdate(analysis_set_id=aid, package_id=key, settings={"name": "manual"}))["id"]
+        scope = dict(analysis_set_id=aid, source_id=sid)
+        code = sync.command(SyncCommand(**scope, action="pair"))["code"]
+        scope.update(device="X"*32)
+        sync.command(SyncCommand(**scope, action="connect", code=code, label="manual.html", handbook=True, source_wins=True))
+        row = sync.source(sid)
+        initial = SyncManifest(**scope, files=[file("manual.html", original)])
+        sync.apply(row, SyncDelta(**initial.model_dump(), automatic=True,
+                                  version=sync.preview(row, initial)["version"], uploads={}))
+        files = sync.snapshot(sync.packages[key])[0]
+        a, b = sorted(files)
+
+    def apply(n, entries, body=None):
+        request = SyncManifest(**scope, files=[file("manual.html", original+bytes([n]))], members=entries)
+        upload = _upload(service, owner, pid, b"VKS1"+body, "changes.bin") if body else None
+        with service.db() as db:
+            sync = MaterialSync(service, db, owner, pid, aid)
+            row = sync.source(sid)
+            plan = sync.preview(row, request)
+            assert len(plan["changes"]) == int(body is not None)
+            result = sync.apply(row, SyncDelta(**request.model_dump(), automatic=True,
+                                version=plan["version"], uploads={}, member_upload=upload))
+            assert result["navigation_updated"]
+            current = db.get(Revision, result["revision_id"]).metadata_json[ROOT]
+            return current["document_navigation"]["categories"], {
+                db.get(Revision, rid).entity_id: rid for rid in current["members"]
+            }
+
+    def entry(path, raw, category, group=1):
+        return dict(**file(path, raw), group=group, category=category)
+
+    body = b"# New topic\n\nExample."
+    _, ids = apply(1, [entry(a, body, "First"), entry(b, files[b], "Other", 2)], body)
+    cats, updated = apply(2, [entry(b, files[b], "Combined"), entry(a, body, "Combined")])
+    assert cats == [dict(name="Combined", paths=[b, a], flat=True)] and updated == ids
+    cats, same = apply(3, [entry(b, files[b], "Combined"), entry(a, body, "", 0)])
+    assert cats == [dict(name="Combined", paths=[b], flat=True)] and same == ids
+    cats, same = apply(4, [entry(b, files[b], "", 0), entry(a, body, "", 0)])
+    assert cats == [] and same == ids
+    moved = "handbook/other/renamed.md"
+    cats, final = apply(5, [entry(moved, body, "Moved"), entry(b, files[b], "Other", 2)], body)
+    assert cats[0]["paths"] == [moved] and final.keys() == ids.keys()
+
+
+def test_directory_fallback_is_conservative():
+    from vks_api.handbook_navigation import merge_directory, moved_members
+
+    a, b, c = ["book/docs/" + path for path in ("a.md", "b.md", "c.md")]
+    prior = dict(order=[a, b], categories=[dict(name="A", paths=[a]), dict(name="B", paths=[b])])
+    assert merge_directory(prior, [a,b,c])["categories"] == prior["categories"]
+    assert merge_directory(prior, [a,c])["categories"][0]["paths"] == [a,c]
+    digest = sha(b"same")
+    assert not moved_members({a:digest, b:digest}, {a:b"same", b:b"same"}, {c:digest})
+    assert not moved_members({a:digest}, {a:b"edited"}, {c:digest})

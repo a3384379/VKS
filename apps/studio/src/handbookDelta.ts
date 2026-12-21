@@ -1,4 +1,4 @@
-export type HandbookMember = {path: string; size: number; digest: string; body: Blob};
+export type HandbookMember = {group?: number; category?: string; path: string; size: number; digest: string; body: Blob};
 
 export function readHandbook(file: File, signal: AbortSignal) {
   signal.throwIfAborted();
