@@ -603,8 +603,12 @@ def test_directory_only_sync_and_path_move(materials):
     _, ids = apply(1, [entry(a, body, "First"), entry(b, files[b], "Other", 2)], body)
     cats, updated = apply(2, [entry(b, files[b], "Combined"), entry(a, body, "Combined")])
     assert cats == [dict(name="Combined", paths=[b, a], flat=True)] and updated == ids
+    cats, same = apply(3, [entry(b, files[b], "Combined"), entry(a, body, "", 0)])
+    assert cats == [dict(name="Combined", paths=[b], flat=True)] and same == ids
+    cats, same = apply(4, [entry(b, files[b], "", 0), entry(a, body, "", 0)])
+    assert cats == [] and same == ids
     moved = "handbook/other/renamed.md"
-    cats, final = apply(3, [entry(moved, body, "Moved"), entry(b, files[b], "Other", 2)], body)
+    cats, final = apply(5, [entry(moved, body, "Moved"), entry(b, files[b], "Other", 2)], body)
     assert cats[0]["paths"] == [moved] and final.keys() == ids.keys()
 
 

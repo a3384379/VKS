@@ -97,7 +97,7 @@ class SyncFile(Input):
 
 
 class HandbookMember(Input):
-    group: int = Field(default=0, ge=0, le=5000)
+    group: int | None = Field(default=None, ge=0, le=5000)
     category: str = Field(default="", max_length=160)
     path: str = Field(min_length=1, max_length=1024)
     size: int = Field(ge=0, le=32 * 1048576)

@@ -5,7 +5,9 @@ import { htmlTransportBytes } from "./handbookLimits";
 const expansionBudget = 2 * htmlTransportBytes;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-type Directory = Map<string, { group: number; category: string }>;
+class Directory extends Map<string, { group: number; category: string }> {
+  present = false;
+}
 
 function blocks(html: string, types: Record<string, string>, directory?: Directory) {
   let depth = 0, nav = 0, groupDepth = 0, group = 0, category = "";
@@ -26,8 +28,10 @@ function blocks(html: string, types: Record<string, string>, directory?: Directo
       depth++;
       if (directory) {
         const classes = (attrs.class || "").split(/\s+/);
-        if (!nav && name === "nav" && classes.includes("toc")) nav = depth;
-        else if (nav && !groupDepth && classes.includes("toc-group") && attrs["data-name"]) {
+        if (!nav && name === "nav" && classes.includes("toc")) {
+          directory.present = true;
+          nav = depth;
+        } else if (nav && !groupDepth && classes.includes("toc-group") && attrs["data-name"]) {
           category = attrs["data-name"].trim().replace(/\s+/g, " ").slice(0, 160);
           groupDepth = depth;
           group++;
@@ -107,7 +111,7 @@ async function extract(file: File) {
     offset += value.length;
   }
   if (offset !== meta.bytes || await digest(raw) !== meta.sha256) throw new Error("手册完整性校验失败。");
-  const directory: Directory = new Map();
+  const directory = new Directory();
   const source = blocks(utf8.decode(raw), {"source-data": "application/json"}, directory).get("source-data");
   if (!source) throw new Error("手册缺少 Markdown 原文。");
   const index = JSON.parse(source);
@@ -128,7 +132,8 @@ async function extract(file: File) {
     total += bytes.length;
     if (total > 100 * 1024 * 1024) throw new Error("手册正文超过 100 MiB。");
     if (await digest(bytes) !== row.sha256 || utf8.decode(bytes).includes("\0")) throw new Error("手册正文校验失败。");
-    members.push({...directory.get(key), path: "handbook/" + path, size: bytes.length, digest: row.sha256, body: new Blob([bytes])});
+    const placement = directory.get(key) ?? (directory.present ? {group: 0} : {});
+    members.push({...placement, path: "handbook/" + path, size: bytes.length, digest: row.sha256, body: new Blob([bytes])});
   }
   return members;
 }

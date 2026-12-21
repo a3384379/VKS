@@ -23,7 +23,10 @@ def merge_directory(previous, paths, members=(), moves=None):
     moves = moves or {}
     renamed = {old: new for new, old in moves.items()}
     available = set(paths)
-    categories, assigned, declared = [], set(), {}
+    # Explicit zero means the current TOC omits this embedded article.
+    # None is a legacy client without directory knowledge.
+    assigned = {item.path for item in members if item.group == 0}
+    categories, declared = [], {}
     for item in members:
         if not item.group:
             continue
@@ -55,7 +58,7 @@ def merge_directory(previous, paths, members=(), moves=None):
         for path in group["paths"]:
             folders[PurePosixPath(path).parent].add(i)
     order = list(dict.fromkeys(
-        [item.path for item in members if item.group]
+        [item.path for item in members if item.group is not None]
         + [renamed.get(p, p) for p in previous.get("order", []) if renamed.get(p, p) in available]
         + list(paths)
     ))
