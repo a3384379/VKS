@@ -1133,10 +1133,10 @@ class Service:
                 },
             }
 
-    def create_upload(self, actor, pid, payload, *, resumable=False):
+    def create_upload(self, actor, pid, payload, *, resumable=False, session=None):
         from .upload_parts import progress, resume
 
-        with self.db() as s:
+        with (nullcontext(session) if session is not None else self.db()) as s:
             self.require(s, actor, pid, "source:import")
             u = resume(self, s, actor, pid, payload) if resumable else None
             if u is None:
@@ -1171,8 +1171,8 @@ class Service:
             write_fence(session)
             return self.objects.put(session, data).hash
 
-    def put_upload(self, actor, pid, upload_id, data):
-        with self.db() as s:
+    def put_upload(self, actor, pid, upload_id, data, *, session=None):
+        with (nullcontext(session) if session is not None else self.db()) as s:
             self.require(s, actor, pid, "source:import")
             u = s.get(Upload, upload_id)
             if not u or u.project_id != pid or u.created_by != actor.id:

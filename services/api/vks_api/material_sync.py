@@ -163,9 +163,13 @@ def syncable(meta):
     return meta.get("format") in {"markdown", "charge-handbook", "standalone-handbook"}
 
 
+def public_state(state):
+    return {k: v for k, v in state.items() if k != "_resident"}
+
+
 def source_summary(row):
     settings = {"html_mb": MAX_HTML_MB, "weekday": 1, "monthday": 1, **row.settings}
-    return dict(id=row.id, package_id=row.package_id, settings=settings, state=row.state,
+    return dict(id=row.id, package_id=row.package_id, settings=settings, state=public_state(row.state),
                 paired=bool(row.device), history=row.history)
 
 
@@ -326,8 +330,13 @@ class MaterialSync:
         if form.action == "scan":
             require(row.device and not state.get("paused"), "请先连接并恢复设备。")
             state.update(scan=True)
+        if form.action in ("connect", "disconnect"):
+            state.pop("_resident", None)
+            state.pop("resident", None)
+        if form.action == "pause" and "_resident" in state:
+            state["_resident"] = {"expires": state["_resident"]["expires"]}
         row.state = state
-        return {**result, "state": state}
+        return {**result, "state": public_state(state)}
 
     def snapshot(self, package, source_hashes=None):
         s = self.s
@@ -544,7 +553,9 @@ class MaterialSync:
         from .versioning.storage import write_fence
 
         plan, matches, files, attachments = self.plan(row, form)
-        require(form.version == plan["version"], "工作草稿或来源已变化，请重新比对。")
+        if form.version != plan["version"]:
+            code = "VKS_SYNC_REPLAN" if form.device and row.state.get("resident") else "VKS_STATE_CONFLICT"
+            raise DomainError(code, "工作草稿或来源已变化，请重新比对。", 409)
         changes = {c["path"]: c for c in plan["changes"]}
         incremental = form.members is not None
         require(incremental or form.member_upload is None, "只有增量更新可提交正文包。")

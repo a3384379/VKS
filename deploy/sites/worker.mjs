@@ -66,7 +66,7 @@ export function isStudioApi(path, method) {
       !!(integration && V5_INTEGRATION_ROUTES.get(method)?.test(integration)) ||
       !!(graphEvolution && V5_GRAPH_EVOLUTION_ROUTES.get(method)?.some((route) => route.test(graphEvolution))) ||
       !!V5_INSTANCE_ROUTES.get(method)?.test(path)) &&
-    !path.includes("//") &&
+    !path.includes("//") && !path.startsWith("/api/v3/collector/") &&
     path.replace(/\/$/, "") !== internalMcpPath &&
     (method !== "POST" || path.replace(/\/$/, "") !== "/api/v1/auth/session")
   );

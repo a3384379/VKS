@@ -55,9 +55,25 @@ function fail(response, status, message) {
 }
 
 createServer((request, response) => {
+  // Only an explicitly enabled, exact device route may bypass the Sites envelope.
+  // Device authentication and lease checks happen in Studio. Never forward browser
+  // cookies, Sites credentials, MCP identity or arbitrary proxy headers here.
+  const device = process.env.VKS_RESIDENT_SYNC === "1" && request.method === "POST" &&
+    /^\/api\/v3\/collector\/[a-f0-9-]{36}\/(heartbeat|preview|upload|apply)$/.test(request.url);
+  if (device) {
+    if (!/^Bearer vks_device_[a-f0-9]{64}$/.test(request.headers.authorization || "") ||
+        request.headers.cookie || request.headers.origin) {
+      return fail(response, 401, "需要独立的采集设备凭据");
+    }
+    const limit = request.url.endsWith("/upload") ? 128 * 1024 * 1024 :
+      request.url.endsWith("/heartbeat") ? 1024 : 12 * 1024 * 1024;
+    if (!request.headers["content-length"] || Number(request.headers["content-length"]) > limit) {
+      return fail(response, 413, "采集请求长度无效");
+    }
+  }
   const sent = Buffer.from(request.headers["x-vks-sites-gateway"] || "");
   const origin = request.headers["x-vks-sites-origin"];
-  if (sent.length !== token.length || !timingSafeEqual(sent, token) || !origins.has(origin)) {
+  if (!device && (sent.length !== token.length || !timingSafeEqual(sent, token) || !origins.has(origin))) {
     return fail(response, 403, "Mac 网关鉴权失败");
   }
   let route;
@@ -70,12 +86,13 @@ createServer((request, response) => {
   const reading = request.method === "GET" || request.method === "HEAD";
   const api = isStudioApi(route.pathname, request.method);
   const mcp = request.method === "POST" && route.pathname === siteMcpPath;
-  if (!mcp && !api && !(reading && isStudioAsset(route.pathname))) {
+  if (!device && !mcp && !api && !(reading && isStudioAsset(route.pathname))) {
     return fail(response, 404, "未找到此页面或接口");
   }
 
   const headers = { Host: new URL(localOrigin).host };
-  for (const name of mcp ? ["accept", "content-length", "content-type", "mcp-protocol-version"] : forwarded) {
+  const deviceHeaders = ["authorization", "content-type", "content-length", "x-vks-lease", "x-vks-digest", "idempotency-key"];
+  for (const name of device ? deviceHeaders : mcp ? ["accept", "content-length", "content-type", "mcp-protocol-version"] : forwarded) {
     if (request.headers[name] != null) headers[name] = request.headers[name];
   }
   if (api) headers["X-VKS-Studio-Proxy"] = "sites";
