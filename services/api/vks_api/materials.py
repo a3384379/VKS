@@ -1403,7 +1403,7 @@ class MaterialService:
         for path, markdown in parsed["documents"]:
             source_body_sha256 = sha(markdown)
             preserved_manual = False
-            prior = old_docs.get(path)
+            prior = old_docs.get(parsed.get("sync_moves", {}).get(path, path))
             if not prior and sync_paths is None:
                 matches = [
                     r

@@ -5,7 +5,10 @@ import { htmlTransportBytes } from "./handbookLimits";
 const expansionBudget = 2 * htmlTransportBytes;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-function blocks(html: string, types: Record<string, string>) {
+type Directory = Map<string, { group: number; category: string }>;
+
+function blocks(html: string, types: Record<string, string>, directory?: Directory) {
+  let depth = 0, nav = 0, groupDepth = 0, group = 0, category = "";
   const result = new Map<string, string>();
   const names = new Set<string>();
   let id: string | undefined;
@@ -20,6 +23,20 @@ function blocks(html: string, types: Record<string, string>) {
       names.add(name);
     },
     onopentag(name, attrs) {
+      depth++;
+      if (directory) {
+        const classes = (attrs.class || "").split(/\s+/);
+        if (!nav && name === "nav" && classes.includes("toc")) nav = depth;
+        else if (nav && !groupDepth && classes.includes("toc-group") && attrs["data-name"]) {
+          category = attrs["data-name"].trim().replace(/\s+/g, " ").slice(0, 160);
+          groupDepth = depth;
+          group++;
+        } else if (groupDepth && category && classes.includes("toc-doc") && attrs["data-doc"]) {
+          const key = attrs["data-doc"];
+          if (!directory.has(key)) directory.set(key, { group, category });
+          if (directory.size > 5000) throw new Error("手册目录过大。");
+        }
+      }
       if (name !== "script" || !Object.hasOwn(types, attrs.id)) return;
       id = attrs.id;
       if (duplicate || names.has("src") || result.has(id) || attrs.type !== types[id])
@@ -30,12 +47,15 @@ function blocks(html: string, types: Record<string, string>) {
       if (id) result.set(id, result.get(id)! + value);
     },
     onclosetag(name, implied) {
+      if (depth === groupDepth) groupDepth = 0;
+      if (depth === nav) nav = 0;
+      depth--;
       if (name !== "script" || !id) return;
       if (implied) throw new Error("手册数据不完整。");
       result.set(id, result.get(id)!.trim());
       id = undefined;
     },
-  }, {decodeEntities:false}).end(html);
+  }, {decodeEntities:true}).end(html);
   return result;
 }
 
@@ -87,15 +107,18 @@ async function extract(file: File) {
     offset += value.length;
   }
   if (offset !== meta.bytes || await digest(raw) !== meta.sha256) throw new Error("手册完整性校验失败。");
-  const source = blocks(utf8.decode(raw), {"source-data": "application/json"}).get("source-data");
+  const directory: Directory = new Map();
+  const source = blocks(utf8.decode(raw), {"source-data": "application/json"}, directory).get("source-data");
   if (!source) throw new Error("手册缺少 Markdown 原文。");
   const index = JSON.parse(source);
-  const rows = Object.values(index) as {path: string; sha256: string; base64: string}[];
+  const rows = Object.entries(index) as [string, {path: string; sha256: string; base64: string}][];
   if (Array.isArray(index) || !rows.length || rows.length > 4999) throw new Error("手册文档数量无效。");
   const seen = new Set<string>();
   const members = [];
   let total = 0;
-  for (const row of rows) {
+  const order = new Map([...directory.keys()].map((key, i) => [key, i]));
+  rows.sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+  for (const [key, row] of rows) {
     const path = row.path;
     if (typeof path !== "string" || !/\.(md|markdown)$/i.test(path) || path !== path.normalize() ||
         /[\\\x00-\x1f\x7f]|^[A-Za-z]:/.test(path) || path.split("/").some(s => !s || s === "." || s === "..") ||
@@ -105,7 +128,7 @@ async function extract(file: File) {
     total += bytes.length;
     if (total > 100 * 1024 * 1024) throw new Error("手册正文超过 100 MiB。");
     if (await digest(bytes) !== row.sha256 || utf8.decode(bytes).includes("\0")) throw new Error("手册正文校验失败。");
-    members.push({path: "handbook/" + path, size: bytes.length, digest: row.sha256, body: new Blob([bytes])});
+    members.push({...directory.get(key), path: "handbook/" + path, size: bytes.length, digest: row.sha256, body: new Blob([bytes])});
   }
   return members;
 }

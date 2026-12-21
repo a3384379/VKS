@@ -14,7 +14,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from packages.analyzers.vks_ingest import MAX_BUNDLE_BYTES, MAX_TRANSPORT_BYTES, BundleError, safe_path
 
 from .graph_material import graph_package_ids
+from .handbook_navigation import merge_directory, moved_members
 from .material_parser import LIMIT, parse
+from .material_workspace import STAGED
 from .materials import ROOT, ActivateMaterials, MaterialService, MaterialSource, material_document_path, readable, roots, workspace_context
 from .models import Artifact, Base, Entity, Identified, Revision, Selection, Upload, now, uid
 from .prototype_contracts import PrototypeEnvelope
@@ -95,6 +97,8 @@ class SyncFile(Input):
 
 
 class HandbookMember(Input):
+    group: int = Field(default=0, ge=0, le=5000)
+    category: str = Field(default="", max_length=160)
     path: str = Field(min_length=1, max_length=1024)
     size: int = Field(ge=0, le=32 * 1048576)
     digest: str = Field(pattern="^[a-f0-9]{64}$")
@@ -485,7 +489,13 @@ class MaterialSync:
         submitted, changes = {}, []
         if sum(member.size for member in form.members) > MAX_BUNDLE_BYTES:
             raise DomainError("VKS_LIMIT_EXCEEDED", "手册正文超过 100 MiB", 413)
+        groups = {}
         for member in form.members:
+            require(bool(member.group) == bool(member.category)
+                    and member.category == " ".join(member.category.split())
+                    and "\0" not in member.category
+                    and groups.setdefault(member.group, member.category) == member.category,
+                    "手册目录名称或分组不一致。")
             try:
                 path = safe_path(member.path)
             except BundleError:
@@ -500,7 +510,8 @@ class MaterialSync:
         item = form.files[0]
         matches[item.path].update(members={m.path: m.digest for m in form.members}, delta=True)
         version = sha(canonical(["handbook-members", outer["version"], [m.model_dump() for m in form.members]]))
-        return dict(version=version, changes=changes), matches, files, attachments
+        moves = moved_members(previous, files, matches[item.path]["members"])
+        return dict(version=version, changes=changes, moves=moves), matches, files, attachments
 
     def reusable_uploads(self, form, changes):
         # Only reuse completed, unexpired uploads by this actor in the same project.
@@ -521,6 +532,7 @@ class MaterialSync:
 
     def preview(self, row, form):
         plan, *_ = self.plan(row, form)
+        plan.pop("moves", None)
         row.state = {**row.state, "checked": now(), "pending": len(plan["changes"]),
                      "conflicts": sum(c["action"] == "conflict" for c in plan["changes"]),
                      "scan": False, "paths": [c["path"] for c in plan["changes"][:50]]}
@@ -557,7 +569,18 @@ class MaterialSync:
         changed = set()
         migration = None
         counts = {"added": 0, "updated": 0}
-        if chosen:
+        navigation, moves = None, {}
+        package = self.packages[row.package_id]
+        if incremental:
+            moves = plan["moves"]
+            for old_path in moves.values():
+                del files[old_path]
+            previous = package.metadata_json[ROOT].get("document_navigation", {})
+            paths = list(dict.fromkeys([m.path for m in form.members] + list(files)))
+            merged = merge_directory(previous, paths, form.members, moves)
+            if merged != previous:
+                navigation = merged
+        if chosen or navigation is not None:
             write_fence(self.s)
         if incremental and chosen:
             # One ordered batch avoids session creation and PUT per Markdown file.
@@ -591,7 +614,9 @@ class MaterialSync:
             for path, art in attachments.items():
                 if path not in changed:
                     files[path] = self.service.read_artifact(art, session=self.s, limit=LIMIT)
-            _, counts = self.merge(self.packages[row.package_id], files, changed)
+            _, counts = self.merge(package, files, changed, navigation=navigation, moves=moves)
+        elif navigation is not None:
+            self.update_directory(package, navigation)
         accepted = {p: m for p, m in matches.items() if p not in changes or p in chosen}
         if html and not incremental and not chosen:
             for path in accepted:
@@ -611,7 +636,8 @@ class MaterialSync:
         receipt.update(package_id=row.package_id, revision_id=revision_id)
         if html and row.state.get("handbook"):
             if incremental:
-                receipt.update(mode="documents", bytes=sum(m.size for m in form.members if m.path in chosen))
+                receipt.update(mode="documents", navigation_updated=navigation is not None,
+                               bytes=sum(m.size for m in form.members if m.path in chosen))
             elif chosen:
                 receipt["mode"] = "original"
             if incremental or chosen or row.state.get("request_original"):
@@ -630,7 +656,7 @@ class MaterialSync:
         row.state = {**row.state, "pending": len(pending), "paths": [c["path"] for c in pending[:50]],
                      "conflicts": sum(c["action"] == "conflict" for c in pending),
                      **({"confirmed": True} if form.device else {}),
-                     **({"applied": receipt["time"], "applied_revision": revision_id} if chosen else {})}
+                     **({"applied": receipt["time"], "applied_revision": revision_id} if chosen or navigation is not None else {})}
         return receipt
 
     def sync_html(self, package, name, raw, match, previous):
@@ -668,7 +694,8 @@ class MaterialSync:
                 return self.activate(package, parsed, inputs, None, unchanged=unchanged, **staged)
             return
 
-        files, attachments, _ = self.snapshot(package)
+        source_hashes = {}
+        files, attachments, _ = self.snapshot(package, source_hashes)
         inputs = [(name, raw)]
         parsed = parse("documents", inputs)
         if parsed["format"] not in {"charge-handbook", "standalone-handbook"}:
@@ -678,6 +705,10 @@ class MaterialSync:
         if parsed["format"] == "charge-handbook":
             members = {p: sha(body) for p, body in parsed["documents"]}
             match["members"] = members
+            moves = moved_members(previous.get("members", source_hashes), files, members)
+            parsed["sync_moves"] = moves
+            for old_path in moves.values():
+                del files[old_path]
             if previous.get("delta"):
                 changed = {p for p in changed if p not in files or previous["members"].get(p) != members[p]}
         # Preserve the original reader, and retain draft-only documents and attachments.
@@ -693,21 +724,53 @@ class MaterialSync:
         require(sum(len(b) for _, b in inputs) <= MAX_TRANSPORT_BYTES, "合并手册和保留资料后超过上传容量限制。")
         return self.activate(package, parsed, inputs, changed)
 
-    def merge(self, package, files, changed):
+    def update_directory(self, package, navigation):
+        """Activate a new package revision without rewriting any documents or sources."""
+        from .versioning.storage import write_fence
+
+        require(self.packages.get(package.entity_id) == package and
+                package.metadata_json[ROOT]["format"] == "charge-handbook", "请重新核对手册版本。")
+        write_fence(self.s)
+        s, manager = self.s, self.manager
+        form = MaterialSource(analysis_set_id=self.analysis.id, kind="documents", name=package.name,
+                              package_id=package.entity_id)
+        manager._prepare_access(s, self.actor, self.pid, self.analysis, form)
+        selected = {r.entity_id: r for r in self.service._revisions(s, self.analysis.id)}
+        members = manager._members(s, package, selected)
+        require(all(selected.get(key) == rev for key, rev in members.items()), "手册成员已变化，请重新核对。")
+        meta = {**package.metadata_json[ROOT], "document_navigation": navigation,
+                "members": [r.id for r in members.values()], "prepared_for": self.analysis.id,
+                "base_revision_id": package.id,
+                "changes": dict(added=0, updated=0, removed=0, reused=len(navigation["order"]))}
+        meta.pop(STAGED, None)
+        rev = manager.docs._revision(s, s.get(Entity, package.entity_id), s.get(Artifact, package.artifact_id),
+                                     package.name, "", package.locator, {ROOT: meta})
+        self.service.audit(s, self.actor, self.pid, "material.prepare", rev.id)
+        manager._activate(s, self.actor, self.pid, self.analysis, ActivateMaterials(
+            analysis_set_id=self.analysis.id, revision_ids=[rev.id], prepared=True, auto_migrate=False,
+        ), self.analysis.selection_version, None)
+
+    def merge(self, package, files, changed, *, navigation=None, moves=None):
         meta = package.metadata_json[ROOT]
         inputs = sorted(files.items())
         handbook = meta["format"] in {"charge-handbook", "standalone-handbook"}
         parsed = parse("documents", inputs, handbook_merge=handbook)
         if handbook:
-            # Keep the original reader and source navigation as immutable evidence.
+            # Preserve the original reader while the new package owns the merged directory.
             original = self.s.get(Artifact, package.artifact_id)
             require(original and original.project_id == self.pid, "无法核对手册原件。")
             parsed.update(format=meta["format"], original=self.service.read_artifact(original, session=self.s, limit=MAX_TRANSPORT_BYTES))
             if meta.get("document_template"):
                 parsed["template"] = meta["document_template"]
-        if previous := meta.get("document_navigation"):
+        if navigation is not None:
+            parsed["navigation"] = navigation
+        elif meta["format"] == "charge-handbook":
+            parsed["navigation"] = merge_directory(meta.get("document_navigation", {}),
+                                                   [p for p, _ in parsed["documents"]])
+        elif previous := meta.get("document_navigation"):
             order = previous.get("order", [])
             parsed["navigation"] = {**previous, "order": order + [p for p, _ in parsed["documents"] if p not in order]}
+        parsed["sync_moves"] = moves or {}
         return self.activate(package, parsed, inputs, changed)
 
     def activate(self, package, parsed, inputs, changed, *, unchanged=(), **staged):

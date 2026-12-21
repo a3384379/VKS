@@ -596,6 +596,9 @@ def test_handbook_only_sends_changed_text_and_refreshes_reader(materials, tmp_pa
     added = b"# Added from handbook\n\nNew rule."
     docs["extra"] = dict(path="new.md", sha256=sha256(added).hexdigest(), base64=base64.b64encode(added).decode())
     inner = inner.replace(index.encode(), json.dumps(docs).encode())
+    inner += (b'<nav class="toc"><div class="toc-group" data-name="A &amp; B">'
+              b'<a class="toc-doc" data-doc="extra"></a><a class="toc-doc" data-doc="article-b"></a>'
+              b'</div></nav>')
     meta = dict(format="fh-gzip-html-1", bytes=len(inner), sha256=sha256(inner).hexdigest())
     updated = (b'<script type="application/json" id="fh-pack-meta">' + json.dumps(meta).encode()
                + b'</script><script type="application/octet-stream" id="fh-pack-data">'
@@ -637,6 +640,11 @@ def test_handbook_only_sends_changed_text_and_refreshes_reader(materials, tmp_pa
         expect(panel).to_contain_text("已更新 1 / 3 篇文档", timeout=20000)
         assert uploads == [len(added)+4]
         expect(count).to_have_text("3", timeout=20000)
+        with service.db() as db:
+            sync = MaterialSync(service, db, owner, pid, aid)
+            nav = sync.packages[package["package_id"]].metadata_json["material_package"]["document_navigation"]
+            assert nav["categories"][0] == dict(name="A & B", flat=True,
+                                                paths=["handbook/new.md", "handbook/b/shared.md"])
         panel.get_by_text("更新 HTML 原件", exact=True).click()
         expect(panel).to_contain_text("本次上传", timeout=20000)
         assert uploads == [len(added)+4, len(updated)]

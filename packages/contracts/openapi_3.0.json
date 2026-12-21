@@ -15948,6 +15948,19 @@
       },
       "HandbookMember": {
         "properties": {
+          "group": {
+            "type": "integer",
+            "maximum": 5000.0,
+            "minimum": 0.0,
+            "title": "Group",
+            "default": 0
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Category",
+            "default": ""
+          },
           "path": {
             "type": "string",
             "maxLength": 1024,
