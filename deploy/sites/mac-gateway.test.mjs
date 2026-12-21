@@ -95,3 +95,56 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     await rm(tmp, { recursive: true, force: true });
   }
 });
+
+test("device ingress is opt-in, isolated from Site credentials, and confined to sync", { timeout: 15000 }, async () => {
+  const received = [];
+  const studio = createServer((request, response) => {
+    received.push(request.headers);
+    request.resume();
+    request.on("end", () => response.writeHead(200).end());
+  }).listen(0, "127.0.0.1");
+  await once(studio, "listening");
+  const path = "/api/v3/collector/12345678-1234-1234-1234-123456789abc/";
+  const token = "Bearer vks_device_" + "a".repeat(64);
+  try {
+    for (const enabled of ["0", "1"]) {
+      const gateway = spawn(process.execPath, [fileURLToPath(new URL("./mac-gateway.mjs", import.meta.url))], {
+        env: { ...process.env, VKS_SITES_GATEWAY_TOKEN: "b".repeat(48), VKS_SITES_ORIGINS: "https://site.test",
+          VKS_SITES_GATEWAY_PORT: "0", VKS_STUDIO_PORT: String(studio.address().port), VKS_RESIDENT_SYNC: enabled },
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const lines = createInterface({ input: gateway.stdout });
+      try {
+        const [line] = await once(lines, "line");
+        const url = line.match(/http:\/\/127\.0\.0\.1:\d+$/)[0];
+        const post = (suffix, extra = {}) => fetch(url + suffix, {
+          method: "POST", body: "{}", headers: { Authorization: token, ...extra },
+        });
+        assert.equal((await post("/api/v1/projects")).status, 403);
+        assert.equal((await post(path + "heartbeat?x=1")).status, 403);
+        assert.equal((await post(path + "command")).status, 403);
+        if (enabled === "0") {
+          assert.equal((await post(path + "heartbeat")).status, 403);
+          continue;
+        }
+        assert.equal((await post(path + "heartbeat", { Cookie: "vks_session=browser" })).status, 401);
+        assert.equal((await post(path + "heartbeat", { Authorization: "Bearer browser" })).status, 401);
+        for (const action of ["heartbeat", "preview", "upload", "apply"]) {
+          const response = await post(path + action, { "X-VKS-Lease": "lease", "X-CSRF-Token": "forged" });
+          assert.equal(response.status, 200);
+          assert.equal(received.at(-1).authorization, token);
+          assert.equal(received.at(-1)["x-vks-lease"], "lease");
+          assert.equal(received.at(-1)["x-csrf-token"], undefined);
+        }
+      } finally {
+        lines.close();
+        gateway.kill();
+        await once(gateway, "exit");
+      }
+    }
+    assert.equal(received.length, 4);
+  } finally {
+    studio.closeAllConnections();
+    studio.close();
+  }
+});
