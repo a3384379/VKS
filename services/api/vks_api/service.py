@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from sqlite3 import SQLITE_FULL
 from threading import RLock, Event, Thread
+import logging
+import threading
 import errno
 import hashlib
 import io
@@ -293,6 +295,9 @@ class Service:
         self.pipeline_lock = RLock()
         self.pipeline_executor = None
         self.pipeline_futures = {}
+        self.maintenance_executor = None
+        self.maintenance_futures = {}
+        self.last_dispatch = {}
         self.bootstrap_token = self._private_setting(
             "bootstrap-token", lambda: os.getenv("VKS_BOOTSTRAP_TOKEN") or secrets.token_urlsafe(32)
         )
@@ -390,12 +395,14 @@ class Service:
             while not self.stop.wait(0.2):
                 try:
                     tick()
-                except Exception:
-                    continue
+                    self.last_dispatch[threading.current_thread().name] = now()
+                except Exception as error:
+                    logging.getLogger(__name__).error("Background dispatch failed (%s)", type(error).__name__)
+                    self.stop.wait(1)
 
         self.thread = Thread(
             target=loop,
-            args=(lambda: run_pending(self, run_pipeline=False),),
+            args=(lambda: run_pending(self, run_pipeline=False, background=True),),
             daemon=True,
             name="vks-durable-dispatcher",
         )
@@ -413,8 +420,13 @@ class Service:
         if self.thread:
             self.thread.join(timeout=5)
         with self.pipeline_lock:
+            maintenance = self.maintenance_executor
+            self.maintenance_executor = None
             executor = self.pipeline_executor
             self.pipeline_executor = None
+        if maintenance:
+            maintenance.shutdown(wait=True, cancel_futures=True)
+            self.maintenance_futures.clear()
         if executor:
             # Drain in-flight model requests before the database is disposed.
             # Unstarted futures leave their durable jobs queued for next boot.

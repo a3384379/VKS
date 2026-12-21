@@ -105,6 +105,11 @@ def mcp_document():
             required = schema.get("required", [])
             if write and keyless and model not in keyless:
                 required = [*required, "idempotency_key"]
+            # Some connector hosts expose only the selected oneOf branch.
+            # Keep the root constraints too, for clients binding project profiles.
+            if name == "configure_knowledge_maintenance":
+                required = [*common, *required]
+                fields = {**{key: properties[key] for key in required if key not in fields}, **fields}
             extra = sorted(all_fields - fields.keys())
             branches.append({
                 "properties": fields,

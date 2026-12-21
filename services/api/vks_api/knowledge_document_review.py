@@ -1,6 +1,7 @@
 """Conservative extractive maintenance of explicit unanswered document questions."""
 
 import re
+from itertools import dropwhile
 
 from sqlalchemy import select
 
@@ -84,12 +85,17 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
         _, run, _, config = executor._fence(s)
         event = s.get(KnowledgeOriginEvent, run.event_id)
         cursor = event.inputs_json.get("after_document", "")
+        retry_item = run.checkpoint_json.get("retry_item", "")
         budget = config.limits.max_model_calls - run.checkpoint_json.get("model_calls", 0)
     found, duplicate = candidates(executor, actor, pid, aid)
     if duplicate:
         executor._record_step(step("duplicates", "skipped", code="IDENTICAL_DOCUMENTS"))
     entries = [e for e in found if e[0].entity_id + e[1].id > cursor]
     entries.sort(key=lambda e: (e[0].entity_id, e[1].id))
+    if retry_item.startswith("document."):
+        # Earlier questions in the batch already consumed their reservations.
+        # Do not stop at their inflight markers before reaching the failed item.
+        entries = list(dropwhile(lambda entry: "document." + entry[1].id != retry_item, entries))
     for index, (row, part, heading, question, key) in enumerate(entries[:8]):
         if not budget:
             executor._change(lambda s, j, r, a, c, state: state.update(after_document=""))

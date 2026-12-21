@@ -250,10 +250,16 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if error.code == "VKS_FORBIDDEN":
             with executor.reader.db() as s:
                 validate(s)
+        from .ai_gateway import ModelNotSent
+
         retry = event.inputs_json.get("retry_attempt", 0)
-        if error.details.get("upstream_status") in (429, 500, 502, 503, 504) and retry < 2:
+        safe = isinstance(error, ModelNotSent) and error.retryable
+        transient = error.details.get("upstream_status") in (429, 500, 502, 503, 504)
+        if (safe or transient) and retry < (3 if safe else 2):
+            delay = max(error.details.get("retry_after", 0), (30, 120, 600)[retry] if safe else 15 * (retry + 1))
             executor._change(lambda s, j, r, a, c, state: state.update(
                 prototype_tried=list(tried), retry_attempt=retry + 1,
+                retry_delay=delay,
             ))
             executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
             return False
@@ -271,7 +277,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
     def save(s, job, run, principal, policy, checkpoint):
         checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
-        checkpoint["pending_snapshot"] = True
+        checkpoint.update(pending_snapshot=True, snapshot_version=expected)
         # Successful items leave the missing set naturally. Only blocked items
         # consume the finite skip list. A refreshed link still needs a lecture.
         checkpoint["prototype_tried"] = list(tried)

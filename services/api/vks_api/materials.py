@@ -2006,7 +2006,12 @@ class MaterialService:
             if (previous := selected_before.get(eid)) is None or previous.id != row.id
             if (item := s.get(Entity, eid)) is not None and item.type == "document"
         ]
+        package_changes = [
+            [key, old[key].id if key in old else None, desired[key].id if key in desired else None]
+            for key in sorted(old.keys() | desired.keys()) if old.get(key) != desired.get(key)
+        ]
         record_document_change(self.service, s, actor, analysis, revision_ids=changed_documents, kind="source_imported",
+                               package_changes=package_changes,
                                origin=maintenance_origin, defer_graph_update=form.defer_graph_update)
         state = s.get(StudioWorkspace, pid)
         if state:

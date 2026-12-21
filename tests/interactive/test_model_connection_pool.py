@@ -151,3 +151,20 @@ def test_transport_failures_are_distinct_and_never_auto_replayed(provider, monke
     assert error.value.details["failure_class"] == kind
     assert error.value.retryable and not isinstance(error.value, ai_gateway.ModelNotSent)
     assert len(requests) == len(closed) == 1 and not seen
+
+
+def test_only_connection_setup_can_prove_non_submission(provider, monkeypatch):
+    config, seen = provider
+
+    def unavailable(connection):
+        raise ConnectionRefusedError("offline")
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", unavailable)
+    with pytest.raises(ai_gateway.ModelNotSent) as failure:
+        ai_gateway.request_model(config, {})
+    assert failure.value.retryable and not seen
+    monkeypatch.setattr(http.client.HTTPConnection, "request", lambda *_a, **_kw: unavailable(None))
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", lambda *_: None)
+    with pytest.raises(DomainError) as uncertain:
+        ai_gateway.request_model(config, {})
+    assert not isinstance(uncertain.value, ai_gateway.ModelNotSent)

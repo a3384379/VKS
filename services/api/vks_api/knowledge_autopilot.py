@@ -1,5 +1,6 @@
 """A draft-owned maintenance subscription backed by the existing fenced job queue."""
 
+from datetime import datetime
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import select, tuple_
@@ -70,6 +71,16 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
                 return {"id": rid}
             if policy is None:
                 policy = Policy(id=rid, project_id=pid, owner_id=actor.id, trigger=AUTO, enabled=False)
+            if form.operation == "pause":
+                # A durable backoff may be minutes away. Cancel it now so a
+                # paused watch is never displayed as still waiting to resume.
+                waiting = select(Run.job_id).where(Run.rule_id == rid, Run.owner_id == actor.id,
+                                                   Run.analysis_set_id == aid)
+                for job in s.scalars(select(Job).where(
+                    Job.id.in_(waiting), Job.state.in_(("queued", "retry_wait"))
+                ).with_for_update()):
+                    job.state, job.stage = "cancelled", "CANCELLED"
+                    job.cancel_requested, job.lease_until, job.updated_at = True, None, now()
             enabled = form.operation == "enable" or (form.operation == "check" and policy.enabled)
             if not policy.definition_json or policy.enabled != enabled or form.operation == "pause":
                 if form.operation == "pause" and policy.definition_json and not policy.enabled:
@@ -251,12 +262,50 @@ def insert_evidence(markdown, section, assessment, target, escape, endpoint, ref
     return markdown.replace(section, updated, 1)
 
 
+WINDOW_SECONDS = 900
+WINDOW_CALLS = 32
+
+
+def next_window(run, inputs, checkpoint, version):
+    """Budget at batch boundaries. Reserve room for an entire eight-call batch."""
+    started = inputs.get("window_started", run.created_at)
+    calls = inputs.get("window_calls", 0) + checkpoint.get("model_calls", 0)
+    elapsed = (datetime.fromisoformat(now()) - datetime.fromisoformat(started)).total_seconds()
+    cursor = sha(canonical([
+        version, checkpoint.get("next_offset"), checkpoint.get("after_document"),
+        checkpoint.get("prototype_first"), checkpoint.get("prototype_tried"),
+    ]))
+    wrote = checkpoint.get("release_id") or checkpoint.get("new_revision_ids") or any(
+        step["state"] == "completed" and step["action"] in {
+            "save_explanation", "refresh_binding", "refresh_citation", "inspect_prototype", "supplement_binding"
+        } for step in checkpoint.get("steps", [])
+    )
+    stalled = inputs.get("stalled", 0) + 1 if not wrote and inputs.get("cursor") == cursor else 0
+    if stalled >= 2 and not checkpoint.get("retry_attempt"):
+        checkpoint["attention"] = True
+        checkpoint["steps"] = [*checkpoint.get("steps", []), {
+            "action": "maintenance", "state": "waiting_input", "code": "NO_PROGRESS",
+        }]
+        return None
+    delay = checkpoint.get("retry_delay") or 15 * checkpoint.get("retry_attempt", 0) or 1
+    budget = {"task_calls": inputs.get("task_calls", 0) + checkpoint.get("model_calls", 0),
+              "cursor": cursor, "stalled": stalled}
+    if calls + 8 > WINDOW_CALLS or elapsed >= WINDOW_SECONDS:
+        # Start the next window on actual dispatch, even after a long offline period.
+        delay = max(delay, 60, WINDOW_SECONDS - int(elapsed))
+        checkpoint["window_deferred"] = True
+    else:
+        budget.update(window_started=started, window_calls=calls)
+    return delay, budget
+
+
 def continue_when_idle(s, run, checkpoint):
     """Advance a finite sweep after a quiet interval, never from our own edits."""
     from .service import future
 
     policy = s.get(Policy, run.rule_id)
     source = s.get(KnowledgeOriginEvent, run.event_id)
+    checkpoint["task_calls"] = source.inputs_json.get("task_calls", 0) + checkpoint.get("model_calls", 0)
     once = source.kind == "manual" or source.inputs_json.get("once", False)
     if (
         (not policy.enabled and not once)
@@ -274,9 +323,15 @@ def continue_when_idle(s, run, checkpoint):
     # Citation and evidence batches have no new model attempt. Keep prior
     # failures across them so they cannot reset the bounded retry pass.
     tried = checkpoint.get("prototype_tried", source.inputs_json.get("prototype_tried", []))
+    analysis = s.get(Analysis, run.analysis_set_id)
+    if checkpoint.get("covered_version", analysis.selection_version) != analysis.selection_version:
+        return
+    window_plan = next_window(run, source.inputs_json, checkpoint, analysis.selection_version)
+    if not window_plan:
+        return
+    delay, budget = window_plan
     event_id = uid()
     checkpoint["continuation"] = event_id
-    analysis = s.get(Analysis, run.analysis_set_id)
     s.add(
         KnowledgeOriginEvent(
             id=event_id,
@@ -285,10 +340,11 @@ def continue_when_idle(s, run, checkpoint):
             project_id=run.project_id,
             kind="ai_continue",
             processed=False,
-            created_at=future(15 * checkpoint["retry_attempt"] if checkpoint.get("retry_attempt") else 1),
+            created_at=future(delay),
             input_sha256=sha(canonical([run.id, checkpoint.get("next_offset", 0)])),
             inputs_json={
                 "selection_version": analysis.selection_version,
+                **budget,
                 "previous_run": run.id,
                 "once": bool(once and not policy.enabled),
                 "retry_attempt": checkpoint.get("retry_attempt", 0),

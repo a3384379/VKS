@@ -2,7 +2,7 @@ import { EvidenceExcerpt } from "./SourceExcerpt";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { ArrowUpRight, Check, ChevronDown, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
-import { api, date, mutation } from "../../web/src/api";
+import { api, ApiError, date, mutation } from "../../web/src/api";
 import { knowledgePath } from "./knowledgePropertiesModel";
 import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
 import type { Assessment, Issue, Run } from "./KnowledgeMaintenance";
@@ -220,15 +220,23 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     const c = new AbortController();
     request.current = c;
     let timer = 0;
+    let failures = 0;
     async function refresh() {
       try {
         const next = await api<Status>(root + "/autopilot?analysis_set_id=" + analysis + "&compact=true&grouped=true" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""), { signal: c.signal });
         if (c.signal.aborted) return;
+        failures = 0;
         setInfo(next);
         setError("");
         if (!cursor && (next.enabled || next.recent.some(busy)))
           timer = window.setTimeout(refresh, next.recent.some(busy) ? 4000 : 45000);
-      } catch (e) { if (!c.signal.aborted) setError((e as Error).message); }
+      } catch (e) {
+        if (c.signal.aborted) return;
+        setError((e as Error).message);
+        const transient = e instanceof TypeError || (e instanceof ApiError && [502, 503, 504].includes(e.status));
+        if (transient && failures < 3)
+          timer = window.setTimeout(refresh, 2000 * 2 ** failures++);
+      }
     }
     void refresh();
     return () => { c.abort(); clearTimeout(timer); };
@@ -303,12 +311,12 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     {error && <div role="alert">{error} <button onClick={() => reload(n => n + 1)}>重新读取</button></div>}
     <div className="watch-summary">
       <div className="watch-spark"><Sparkles size={23}/></div>
-      <div role="status"><strong>{!info ? "读取维护状态…" : active ? "正在检查知识库" : info.enabled ? "已开启自动维护" : "自动维护已关闭"}</strong>
-        <p>{!info ? "正在连接当前工作草稿" : !info.model_ready ? "后台模型未就绪，请检查项目授权和凭据。仍可核对章节依据和已移除的入口。" :
+      <div role="status"><strong>{!info ? (error ? "维护状态未知" : "读取维护状态…") : active ? "正在检查知识库" : info.enabled ? "已开启自动维护" : "自动维护已关闭"}</strong>
+        <p>{!info ? (error ? "暂时无法确认当前工作草稿的维护状态。" : "正在连接当前工作草稿") : !info.model_ready ? "后台模型未就绪，请检查项目授权和凭据。仍可核对章节依据和已移除的入口。" :
           info.enabled ? "自动核对文档、更新失效的 AI 关联并补充原型讲解，保留人工修改。" : "立即检查会完成本轮维护。开启后，资料更新时也会自动检查。"}</p></div>
       <button role="switch" aria-label="自动维护" aria-checked={!!info?.enabled} disabled={!info || saving || (active && !info.enabled)}
         onClick={() => command(info?.enabled ? "pause" : "enable")}><span/></button>
-      <footer><span><Clock3 size={14}/>{runs.length ? (cursor ? "本页首条 · " : "最近任务 · ") + date(runs[0].task?.started ?? runs[0].created_at) : "尚无维护记录"}</span>
+      <footer><span><Clock3 size={14}/>{runs.length ? (cursor ? "本页首条 · " : "最近任务 · ") + date(runs[0].task?.started ?? runs[0].created_at) : info ? "尚无维护记录" : "维护记录未读取"}</span>
         <span>检查可自动写入草稿并保存版本 · 可在变更中撤回</span></footer>
     </div>
     <div className="watch-tabs">{["维护动态", "需要关注", "知识缺口"].map(name =>

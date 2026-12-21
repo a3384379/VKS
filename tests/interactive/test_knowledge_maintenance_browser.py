@@ -411,6 +411,27 @@ def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
                                   "graph_key": "invoice", "gap_key": "invoice-review"}
 
 
+def test_status_recovers_after_transient_gateway_failure(materials, tmp_path, monkeypatch):
+    web, _, _, _, [(pid, aid), _] = materials
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page()
+        page.route("**/knowledge/autopilot?**", lambda r: r.fulfill(
+            status=503, json={"error": {"message": "网关暂不可用", "code": "VKS_DEPENDENCY_UNAVAILABLE"}}
+        ), times=1)
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        panel = page.get_by_role("region", name="AI 知识维护")
+        expect(panel.get_by_text("维护状态未知", exact=True)).to_be_visible(timeout=20000)
+        expect(panel.get_by_text("尚无维护记录")).to_have_count(0)
+        expect(panel.get_by_role("switch")).to_be_enabled(timeout=15000)
+        expect(panel.get_by_role("alert")).to_have_count(0)
+
+
 def test_ai_maintenance_without_rules(materials, tmp_path, monkeypatch):
     import re
     web, _, _, _, [(pid, aid), _] = materials
