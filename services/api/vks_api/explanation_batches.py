@@ -398,6 +398,7 @@ def batch_state(job, visible, *, model_id=None):
 
 def run_explanation_batch(service, jid):
     from .interactive_ai import ExplanationInput, InteractiveAssistant
+    from .maintenance_targets import control_lock
 
     reading = ReadingService(service)
     engine = InteractiveAssistant(service)
@@ -429,15 +430,12 @@ def run_explanation_batch(service, jid):
         return actor, job
 
     def generate(item):
-        with reading.db() as s:
-            actor, _ = fence(s)
-            if saved_explanations(service, s, pid, [item], readable_capabilities(service, s, actor, pid)):
-                return "reused", None, None
         target = item["target"]
         form = ExplanationInput(
             analysis_set_id=aid,
             package_id=item["package_id"],
-            refresh=True,  # Durable reuse was just checked for this exact item.
+            # The shared control lock rechecks durable results after any competing writer.
+            refresh=False,
             target=target,
             context={"scope": "module" if target["selector"] == "body" else "control", "page_title": target["label"]},
         )
@@ -454,14 +452,21 @@ def run_explanation_batch(service, jid):
                 raise DomainError("VKS_VERSION_CONFLICT", "讲解目标或原文权限已变化", 412)
 
         try:
-            with ASSOCIATION_PRESSURE.request():
-                answer = engine.run(actor, pid, form, validate_scope=validate)
+            # A reassociation holds its control lock before requesting a model slot.
+            # Follow that order even if the host only permits one concurrent request.
+            with control_lock(service, pid, aid, item["package_id"], form.target.model_dump(mode="json")):
+                with reading.db() as s:
+                    actor, _ = fence(s)
+                    if saved_explanations(service, s, pid, [item], readable_capabilities(service, s, actor, pid)):
+                        return "reused", None
+                with ASSOCIATION_PRESSURE.request():
+                    answer = engine.run(actor, pid, form, validate_scope=validate, persist_bound=True)
         except DomainError as exc:
             if exc.details.get("upstream_status") == 429:
                 ASSOCIATION_PRESSURE.throttled()
             if exc.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_FORBIDDEN", "VKS_UNAUTHENTICATED"}:
                 raise
-            return "failed", None, exc.code
+            return "failed", exc.code
         citations = [row["revision_id"] for row in answer["sections"]]
         if (
             not citations
@@ -469,11 +474,12 @@ def run_explanation_batch(service, jid):
             or not answer["explanation"].strip()
             or not set(citations) <= set(item["section_ids"])
         ):
-            return "failed", None, "VKS_INVALID_EVIDENCE"
-        return "saved", {
-            **{key: answer[key] for key in ("title", "explanation", "unknowns", "confidence", "model_id")},
-            "section_ids": citations,
-        }, None
+            return "failed", "VKS_INVALID_EVIDENCE"
+        with reading.db() as s:
+            validate(s)
+            if not saved_explanations(service, s, pid, [item], readable_capabilities(service, s, actor, pid)):
+                return "failed", "VKS_INVALID_EVIDENCE"
+        return ("reused" if answer.get("cached") else "saved"), None
 
     def locked_job(s):
         s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
@@ -490,11 +496,9 @@ def run_explanation_batch(service, jid):
         job.stage = "EXPLAIN"
         job.updated_at = now()
 
-    def persist(item, status, data, error_code):
+    def persist(item, status, error_code):
         with service.db() as s:
-            actor, job = locked_job(s)
-            if data and not store_bound_explanation(service, s, actor, pid, item, data):
-                status = "reused"
+            _, job = locked_job(s)
             record(job, {item["id"]: status}, {item["id"]: error_code} if error_code else None)
 
     def result():

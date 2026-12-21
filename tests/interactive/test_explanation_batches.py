@@ -298,7 +298,8 @@ def test_export_keeps_stale_module_separate_and_requires_every_original_source(a
         assert not data.get("reference_bindings")
 
 
-def test_watch_fills_explanation_without_replacing_manual_binding(assistant):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_watch_fills_explanation_without_replacing_manual_binding(assistant, blocked):
     from vks_api.jobs import execute_job
     (web, service, _owner, pid, aid, grant, package, section, _), _body, calls = assistant
     result = web.post(root(pid) + "/bindings", json=form(aid, package, section),
@@ -309,7 +310,27 @@ def test_watch_fills_explanation_without_replacing_manual_binding(assistant):
     response = web.post(url, json={"operation":"enable","analysis_set_id":aid,"expected_version":0},
                         headers=_headers(grant,0,"watch-enable"))
     assert response.is_success, response.text
-    execute_job(service, response.json()["data"]["recent"][0]["job_id"])
+    if blocked:
+        from vks_api.knowledge_maintenance import dispatch_events
+        from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+
+        with service.db() as s:
+            policy = s.scalar(select(ai_gateway.ModelPolicy).filter_by(project_id=pid))
+            policy.settings = {**policy.settings, "allow_external": False}
+    first = response.json()["data"]["recent"][0]
+    execute_job(service, first["job_id"])
+    if blocked:
+        with service.db() as s:
+            checkpoint = s.get(KnowledgeMaintenanceRun, first["run_id"]).checkpoint_json
+            assert checkpoint["waiting_for_model"] and not checkpoint.get("model_calls") and not calls
+            policy = s.scalar(select(ai_gateway.ModelPolicy).filter_by(project_id=pid))
+            policy.settings = {**policy.settings, "allow_external": True}
+        service._next_watch_check = 0
+        dispatch_events(service)
+        with service.db() as s:
+            resumed = s.scalars(select(KnowledgeMaintenanceRun).where(KnowledgeMaintenanceRun.id != first["run_id"])).one()
+            job_id = resumed.job_id
+        execute_job(service, job_id)
     run = web.get(url, params={"analysis_set_id":aid}, headers=_headers(grant,0,"read-watch")).json()["data"]["recent"][0]
     assert run["release_id"] and any(s["action"]=="save_explanation" for s in run["steps"]), run
     assert saved_binding(web,pid,aid,grant) == before and len(calls)==1
@@ -506,3 +527,125 @@ def test_pointer_reorder_keeps_lecture_and_its_own_citation_numbers(assistant):
         s.flush()
         assert saved_explanations(service, s, pid, [ref], caps)[ref["id"]][1] == answer
     assert not calls
+
+
+@pytest.mark.parametrize("batch_first", [True, False])
+def test_batch_and_watch_share_one_bound_generation(assistant, monkeypatch, batch_first):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from vks_api import maintenance_targets
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    reply = web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+    assert reply.is_success
+    binding = saved_binding(web, pid, aid, grant)
+    version = current(web, pid, aid, grant)["selection_version"]
+    batch = web.post(root(pid) + "/explanation-batches", json={"analysis_set_id": aid, "binding_ids": [binding["id"]]},
+                     headers=_headers(grant, f'"{version}"', uid())).json()["data"]
+    run = web.post(f"/api/v4/projects/{pid}/knowledge/autopilot",
+                   json={"operation": "enable", "analysis_set_id": aid, "expected_version": 0},
+                   headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    model = ai_gateway.request_model
+    lock = maintenance_targets.control_lock
+    started, competing = Event(), Event()
+
+    def wait_for_watch(*args, **kwargs):
+        started.set()
+        assert competing.wait(10)
+        return model(*args, **kwargs)
+
+    def entered(*args):
+        if started.is_set():
+            if not batch_first:
+                from vks_api.explanation_batches import ASSOCIATION_PRESSURE
+                assert not ASSOCIATION_PRESSURE.active
+            competing.set()
+        return lock(*args)
+
+    monkeypatch.setattr(ai_gateway, "request_model", wait_for_watch)
+    monkeypatch.setattr(maintenance_targets, "control_lock", entered)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = (batch, run) if batch_first else (run, batch)
+        future = pool.submit(execute_job, service, first["job_id"])
+        assert started.wait(10)
+        execute_job(service, second["job_id"])
+        future.result()
+    assert len(calls) == 1
+    assert saved_binding(web, pid, aid, grant) == binding
+    with service.db() as s:
+        checkpoint = s.get(KnowledgeMaintenanceRun, run["run_id"]).checkpoint_json
+        assert checkpoint.get("model_calls", 0) == int(not batch_first), checkpoint
+        assert bool(checkpoint.get("release_id")) != batch_first
+        from vks_api.models import Job
+
+        status = s.get(Job, batch["job_id"])
+        assert status.state == "succeeded", status.error_json
+        assert status.result_json["items"][binding["id"]] == ("saved" if batch_first else "reused")
+
+
+def test_compatible_new_statement_expands_model_binding_and_lecture(assistant, monkeypatch):
+    from vks_api.association_inference import response_for
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance import dispatch_events
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+    from vks_api.models import Job, KnowledgeOriginEvent, now
+
+    from tests.documents.test_reference_core import install
+
+    (web, service, owner, pid, aid, grant, _, _, _), body, _ = assistant
+    ws = service, owner, pid, aid, MaterialService(service)
+    base, extra = "押金必须在离场后七日内退款。", "押金退款必须原路退回至支付账户。"
+    from tests.interactive.test_materials import activate, stage
+
+    package = stage(service, owner, ws[-1], pid, aid, "prototype", '<title>退款</title><button id="add">押金退款规则</button>')
+    activate(service, owner, ws[-1], pid, aid, [package])
+    body.update(package_id=package["artifact_id"], target={**body["target"], "route": "/", "frame_path": [], "label": "押金退款规则"})
+    install(ws, {"policy.md": "# 支付说明\n\n## 押金退款规则\n\n" + base})
+    calls = []
+
+    def model(config, payload):
+        request = json.loads(payload["input"][1]["content"])
+        if "gaps" in request:
+            calls.append("compare")
+            return response_for({"decisions": [{"key": "q1", "answerability": "answerable", "reason": "互补",
+                                 "quotes": [base, extra]}]}, config["protocol"], (32, 32), ())
+        ids = [row["revision_id"] for row in request["chapters"] if "押金退款规则" in str(row)]
+        assert ids
+        calls.append(len(ids))
+        answer = test_assistant.response(ids[0])
+        content = answer["output"][0]["content"][0]
+        result = json.loads(content["text"])
+        result.update(section_revision_ids=ids, explanation="退款期限见 [1]。" + ("原路退款见 [2]。" if len(ids) == 2 else ""))
+        content["text"] = json.dumps(result)
+        return answer
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    reply = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, uid()))
+    assert reply.is_success and reply.json()["data"]["saved"], reply.text
+    run = web.post(f"/api/v4/projects/{pid}/knowledge/autopilot",
+                   json={"operation": "enable", "analysis_set_id": aid, "expected_version": 0},
+                   headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    execute_job(service, run["job_id"])
+    assert calls == [1, 1], calls
+    install(ws, {"supplement.md": "# 财务说明\n\n## 押金退款规则\n\n" + extra})
+    for _ in range(6):
+        with service.db() as s:
+            for event in s.scalars(select(KnowledgeOriginEvent).filter_by(kind="ai_continue", processed=False)):
+                event.created_at = now()
+        dispatch_events(service)
+        with service.db() as s:
+            jobs = list(s.scalars(select(Job.id).filter_by(kind="knowledge_maintenance_run", state="queued")))
+        if not jobs:
+            break
+        for jid in jobs:
+            execute_job(service, jid)
+    with service.db() as s:
+        history = [(row.checkpoint_json.get("steps"), s.get(Job, row.job_id).error_json)
+                   for row in s.scalars(select(KnowledgeMaintenanceRun))]
+    assert calls == [1, 1, "compare", 2, 2], (calls, history)
+    assert len(saved_binding(web, pid, aid, grant)["sections"]) == 2
+    assert any(step["action"] == "save_explanation" for steps, _ in history[1:] for step in steps)

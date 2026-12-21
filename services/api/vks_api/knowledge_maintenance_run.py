@@ -17,6 +17,7 @@ from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
     latest_assessments,
+    matches_model_inputs,
     model_fingerprint,
     require_current_assessment,
     save_assessment,
@@ -336,6 +337,13 @@ class MaintenanceExecutor:
             return latest, key, gap.key
 
     def _assessment(self, pid, aid, actor, config, scope, view, origin, selected):
+        from .maintenance_targets import target_lock
+
+        release_id, graph_key, gap = selected
+        with target_lock(self.service, pid, aid, "gap", release_id, graph_key, gap.key):
+            return self._assess_current(pid, aid, actor, config, scope, view, origin, selected)
+
+    def _assess_current(self, pid, aid, actor, config, scope, view, origin, selected):
         release_id, graph_key, gap = selected
         if origin["rule_id"] == identity(pid, aid, actor.id) and not config.scope.graph_release_id:
             try:
@@ -347,6 +355,7 @@ class MaintenanceExecutor:
                 self._record_step(_step("reevaluate", "waiting_input", code=error.code))
                 return None
         subject = (release_id, graph_key, gap.key)
+        current = None
         try:
             with self.reader.db() as s:
                 current = latest_assessments(self.service, s, actor, pid, [subject]).get(subject)
@@ -383,7 +392,7 @@ class MaintenanceExecutor:
         if not page["items"] or "reevaluate" not in config.actions:
             return None
         try:
-            settings = gap_model_config(self.service, actor, pid)
+            settings = gap_model_config(self.service, actor, pid, background=True)
             with self.reader.db() as s:
                 pack = require_current_evidence_pack(self.service, s, actor, pid, pack_id)
                 checked_gap, supporting = graph_question(self.service, s, actor, pid, *subject)
@@ -396,6 +405,11 @@ class MaintenanceExecutor:
             if not eligible:
                 self._record_step(_step("reevaluate", "waiting_input", code="NO_EXPORTABLE_EVIDENCE", pack_id=pack_id))
                 return None
+            if (current and current["validity"] == "current" and current["origin"] in config.conditions.assessment_origin
+                    and matches_model_inputs(current, checked_gap, supporting, eligible, settings)):
+                rid = current["assessment_id"]
+                self._record_step(_step("assessment", assessment_id=rid), assessment_id=rid)
+                return current
             fingerprint = sha(canonical([subject, pack["fingerprint"], model_fingerprint(settings)]))
             call_key = sha(canonical(subject))
             permit = self._claim_model(call_key, fingerprint)
@@ -461,7 +475,7 @@ class MaintenanceExecutor:
             )
 
             def install(s, job, run, principal, policy, checkpoint):
-                if settings != gap_model_config(self.service, principal, pid, session=s):
+                if settings != gap_model_config(self.service, principal, pid, session=s, background=True):
                     raise DomainError("VKS_EVIDENCE_STALE", "模型配置已变化", 412)
 
                 def confirm(session, final_gap, evidence, items):
@@ -660,6 +674,10 @@ class MaintenanceExecutor:
                     "current_selection_version", checkpoint.get("snapshot_version", job.input_json["expected_selection_version"])
                 )
             if autonomous and (state in {"completed", "waiting_input"} or code == "EVIDENCE_CONFLICT"):
+                if any(item.get("code") == "VKS_MODEL_NOT_CONFIGURED" for item in checkpoint.get("steps", [])):
+                    from .knowledge_autopilot import background_ready
+
+                    checkpoint["waiting_for_model"] = not background_ready(self.service, s, actor, run.project_id)
                 continue_when_idle(s, run, checkpoint)
             if checkpoint.get("release_id") and state == "waiting_input" and any(
                 step["action"] == "repair_graph_effect" for step in checkpoint.get("steps", [])

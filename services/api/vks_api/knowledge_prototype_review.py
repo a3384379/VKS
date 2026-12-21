@@ -88,8 +88,43 @@ def verify_prototypes(service, s, actor, run):
             Relation.from_revision_id.in_(ids),
         ))
     )
-    return dict(checked_bindings=len(rows), remaining_bindings=len(rows) - len(valid),
-                remaining_citations=stale, remaining_lectures=sum(b["id"] not in saved for b in valid))
+    return {
+        "checked_bindings": len(rows), "remaining_bindings": len(rows) - len(valid),
+        "remaining_citations": stale, "remaining_lectures": sum(b["id"] not in saved for b in valid),
+    }
+
+
+def related_sources(service, s, actor, pid, aid, groups, valid, tried):
+    """Only extend unlocked model bindings whose original proof is still selected."""
+    if not groups:
+        return {}
+    from sqlalchemy import select
+
+    from .business_graph_supplements import GraphSupplements
+    from .models import Selection
+    from .reading import revision_policy
+
+    result = {}
+    ids = {rid for group in groups for rid in group}
+    selected = set(s.scalars(select(Selection.entity_revision_id).where(
+        Selection.analysis_set_id == aid, Selection.entity_revision_id.in_(ids)
+    )))
+    allowed = {
+        rid for rid in selected if (row := s.get(Revision, rid)) and row.project_id == pid
+        and service._visible_revision(s, actor, pid, row) and not any(revision_policy(s, row).values())
+        and GraphSupplements._may_send(s, pid, row, False)
+    }
+    for binding in valid:
+        if binding["origin"] != "model" or binding["id"] in tried:
+            continue
+        bound = set(binding_reference(binding)["section_ids"])
+        extra = {rid for group in groups if bound.intersection(group) and allowed.issuperset(group)
+                 for rid in group if rid not in bound}
+        if extra and len(extra) <= 12 and len(bound | extra) <= 12:
+            edge = s.get(Relation, binding["id"])
+            if edge and not edge.manual_lock:
+                result[binding["id"]] = sorted(extra)
+    return result
 
 
 def maintain_prototype(executor, actor, pid, aid, version, step):
@@ -130,10 +165,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         blocked = [b for b in stale if tried.count(b["id"]) == 1]
         stale = [b for b in stale if b["id"] not in tried]
         saved = saved_explanations(service, s, pid, [binding_reference(b) for b in valid], caps)
-        missing = [b for b in valid if b["id"] not in saved and b["id"] not in tried]
+        additions = related_sources(service, s, actor, pid, aid, run.checkpoint_json.get("related_sections"), valid, tried)
+        missing = [b for b in valid if b["id"] not in saved and b["id"] not in tried and b["id"] not in additions]
         # A restricted reassociation must not starve accessible explanations.
         missing_count = sum(b["id"] not in saved for b in valid)
         candidates = (missing + stale) if len(tried) % 2 else (stale + missing)
+        candidates = [b for b in valid if b["id"] in additions] + candidates
         deferred = not candidates
         if deferred:
             if not event.inputs_json.get("prototype_first") or not tried or len(tried) >= 512:
@@ -148,7 +185,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if not candidates:
                 return False
         item = candidates[0]
-        reassociating = item["validity_status"] == "stale"
+        extra = additions.get(item["id"], [])
+        reassociating = bool(extra) or item["validity_status"] == "stale"
         ref = binding_reference(item)
         direct = available(service, s, actor, pid, aid, [item]).get(marker(item)) if eligible(s, item) else None
         evidence_id = direct.id if direct else None
@@ -164,135 +202,163 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         state["totals"] = totals
 
     executor._change(progress)
-    if not evidence_id and investigate(executor, actor, pid, aid, version, candidates, step):
-        return True
-    key = sha(canonical(ref))
-    if executor._claim_model("prototype." + key, key) is not True:
+    from .knowledge_autopilot import background_ready
+
+    with executor.reader.db() as s:
+        validate(s)
+        ready = background_ready(service, s, actor, pid)
+    if not ready:
+        # Citation repair above is local. Leave the model slot and target unclaimed
+        # so a restored project connection can resume this binding.
+        if not any(item.get("code") == "VKS_MODEL_NOT_CONFIGURED" for item in run.checkpoint_json.get("steps", [])):
+            executor._record_step(step("prototype", "waiting_input", code="VKS_MODEL_NOT_CONFIGURED"))
         return False
-    if len(tried) < 512:
-        executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=[*tried, item["id"]]))
-    target = item["target"]
-    options = {
-        "analysis_set_id": aid,
-        "package_id": item["package_id"],
-        "target": target,
-        "context": {"scope": "module" if target["selector"] == "body" else "control", "page_title": target["label"][:200],
-                    "section_title": caption, "nearby_labels": caption.split("、")[:8] if caption else []},
-    }
-    try:
-        if reassociating:
-            form = ReassociationInput(
-                **options,
-                mode="documents",
-                additional_section_revision_ids=[evidence_id] if evidence_id else [],
-                instruction=verification_instruction(deferred) if evidence_id else "",
-                binding_id=item["id"],
-                binding_version=item["binding_version"],
-                point_revision_id=item["point_revision_id"],
-            )
-            form._maintenance = True
-            result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=bool(evidence_id))
-            if evidence_id:
-                done = result["can_confirm"] and any(
-                    section["revision_id"] == evidence_id for section in result["sections"]
+    if not extra and not evidence_id and investigate(executor, actor, pid, aid, version, candidates, step):
+        return True
+
+    def generate():
+        key = sha(canonical([ref, extra] if extra else ref))
+        if executor._claim_model("prototype." + key, key) is not True:
+            return False
+        if len(tried) < 512:
+            executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=[*tried, item["id"]]))
+        target = item["target"]
+        options = {
+            "analysis_set_id": aid,
+            "package_id": item["package_id"],
+            "target": target,
+            "context": {"scope": "module" if target["selector"] == "body" else "control", "page_title": target["label"][:200],
+                        "section_title": caption, "nearby_labels": caption.split("、")[:8] if caption else []},
+        }
+        try:
+            if reassociating:
+                form = ReassociationInput(
+                    **options,
+                    mode="documents",
+                    additional_section_revision_ids=extra or ([evidence_id] if evidence_id else []),
+                    instruction=("逐项保留原关联已核实的业务条件，并引用新增互补依据。范围不明或有冲突时不要更新。"
+                                 if extra else verification_instruction(deferred) if evidence_id else ""),
+                    binding_id=item["id"],
+                    binding_version=item["binding_version"],
+                    point_revision_id=item["point_revision_id"],
                 )
-                if done:
-                    confirmed = engine.confirm_reassociations(
-                        actor, pid, [result["preview_id"]], validate_scope=validate,
-                    )
-                    expected = confirmed["selection_version"]
-                    binding_id = confirmed["binding_ids"][0]
+                form._maintenance = True
+                result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=bool(extra or evidence_id))
+                if extra or evidence_id:
+                    required = set(ref["section_ids"] + extra) if extra else {evidence_id}
+                    done = result["can_confirm"] and required.issubset({section["revision_id"] for section in result["sections"]})
+                    if done:
+                        confirmed = engine.confirm_reassociations(
+                            actor, pid, [result["preview_id"]], validate_scope=validate,
+                        )
+                        expected = confirmed["selection_version"]
+                        binding_id = confirmed["binding_ids"][0]
+                else:
+                    done = result["saved"]
+                    expected = result["selection_version"]
+                    binding_id = result["binding_id"]
             else:
-                done = result["saved"]
-                expected = result["selection_version"]
-                binding_id = result["binding_id"]
-        else:
-            if evidence_id:
-                options["context"]["section_title"] = "仅讲解当前页面或控件的核对与操作边界。优先引用原型核对章节，区分演示与真实处理。"
-            if deferred:
-                options["context"] = {
-                    **options["context"], "page_title": caption,
-                    "section_title": "当前原型的可见内容核对指南。只说明静态资料可证明的内容与限制，不推断操作结果。",
-                }
-            for attempt in range(1 if deferred else 2):
-                if attempt:
-                    retry_key = "prototype.focus." + key
-                    if not evidence_id or executor._claim_model(retry_key, key) is not True:
-                        break
-                    # Narrow the context to the directly observed controls. Never send old model prose.
+                if evidence_id:
+                    options["context"]["section_title"] = "仅讲解当前页面或控件的核对与操作边界。优先引用原型核对章节，区分演示与真实处理。"
+                if deferred:
                     options["context"] = {
                         **options["context"], "page_title": caption,
-                        "section_title": "按当前组件可见的界面内容说明核对步骤，区分上层操作和未证实的结果",
+                        "section_title": "当前原型的可见内容核对指南。只说明静态资料可证明的内容与限制，不推断操作结果。",
                     }
-                if target["selector"] != "body":
-                    # A control caption cannot establish a page title, even on retry.
-                    options["context"]["page_title"] = ""
-                    if evidence_id and independent:
-                        options["context"]["section_title"] = (
-                            "首段只写控件位置、标识与可见操作 [1]。空一行后根据独立业务章节说明适用条件和核对步骤 [2]。链接声明不证明跳转成功。"
-                            if not (attempt or deferred)
-                            else "核对引用顺序。首段只引原型记录 [1]，另起一段引用独立业务原文 [2]，说明条件、范围或操作步骤。静态文案不能证明执行结果。"
-                        )
-                lecture = ExplanationInput(**options)
-                if evidence_id and target["selector"] != "body":
-                    lecture._control_proof = evidence_id
-                    lecture._business_proofs = independent - {evidence_id}
-                result = engine.run(actor, pid, lecture, validate_scope=validate, persist_bound=True)
+                for attempt in range(1 if deferred else 2):
+                    if attempt:
+                        retry_key = "prototype.focus." + key
+                        if not evidence_id or executor._claim_model(retry_key, key) is not True:
+                            break
+                        # Narrow the context to the directly observed controls. Never send old model prose.
+                        options["context"] = {
+                            **options["context"], "page_title": caption,
+                            "section_title": "按当前组件可见的界面内容说明核对步骤，区分上层操作和未证实的结果",
+                        }
+                    if target["selector"] != "body":
+                        # A control caption cannot establish a page title, even on retry.
+                        options["context"]["page_title"] = ""
+                        if evidence_id and independent:
+                            options["context"]["section_title"] = (
+                                "首段只写控件位置、标识与可见操作 [1]。空一行后根据独立业务章节说明适用条件和核对步骤 [2]。链接声明不证明跳转成功。"
+                                if not (attempt or deferred)
+                                else "核对引用顺序。首段只引原型记录 [1]，另起一段引用独立业务原文 [2]，说明条件、范围或操作步骤。静态文案不能证明执行结果。"
+                            )
+                    lecture = ExplanationInput(**options)
+                    if evidence_id and target["selector"] != "body":
+                        lecture._control_proof = evidence_id
+                        lecture._business_proofs = independent - {evidence_id}
+                    result = engine.run(actor, pid, lecture, validate_scope=validate, persist_bound=True)
+                    with executor.reader.db() as s:
+                        validate(s)
+                        done = bool(saved_explanations(service, s, pid, [ref], readable_capabilities(service, s, actor, pid)))
+                    if done:
+                        break
+                expected = version
+        except DomainError as error:
+            if error.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_UNAUTHENTICATED"}:
+                raise
+            if error.code == "VKS_FORBIDDEN":
                 with executor.reader.db() as s:
                     validate(s)
-                    done = bool(saved_explanations(service, s, pid, [ref], readable_capabilities(service, s, actor, pid)))
-                if done:
-                    break
-            expected = version
-    except DomainError as error:
-        if error.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_UNAUTHENTICATED"}:
-            raise
-        if error.code == "VKS_FORBIDDEN":
-            with executor.reader.db() as s:
-                validate(s)
-        from .ai_gateway import ModelNotSent
+            from .ai_gateway import ModelNotSent
 
-        retry = event.inputs_json.get("retry_attempt", 0)
-        safe = isinstance(error, ModelNotSent) and error.retryable
-        transient = error.details.get("upstream_status") in (429, 500, 502, 503, 504)
-        if (safe or transient) and retry < (3 if safe else 2):
-            delay = max(error.details.get("retry_after", 0), (30, 120, 600)[retry] if safe else 15 * (retry + 1))
-            executor._change(lambda s, j, r, a, c, state: state.update(
-                prototype_tried=list(tried), retry_attempt=retry + 1,
-                retry_delay=delay,
-            ))
-            executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
+            retry = event.inputs_json.get("retry_attempt", 0)
+            safe = isinstance(error, ModelNotSent) and error.retryable
+            transient = error.details.get("upstream_status") in (429, 500, 502, 503, 504)
+            if (safe or transient) and retry < (3 if safe else 2):
+                delay = max(error.details.get("retry_after", 0), (30, 120, 600)[retry] if safe else 15 * (retry + 1))
+                executor._change(lambda s, j, r, a, c, state: state.update(
+                    prototype_tried=list(tried), retry_attempt=retry + 1,
+                    retry_delay=delay,
+                ))
+                executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
+                return False
+            executor._record_step(step("prototype", "waiting_input", code=error.code))
             return False
-        executor._record_step(step("prototype", "waiting_input", code=error.code))
-        return False
-    if not done:
-        reason = "NO_DIRECT_ANSWER"
-        if result.get("sections"):
-            if result["confidence"] < 0.7:
-                reason = "LOW_CONFIDENCE"
-            else:
-                reason = "BINDING_NOT_CONFIRMED" if reassociating else "EXPLANATION_NOT_SAVED"
-        executor._record_step(step("prototype", "waiting_input", code=reason))
-        return False
+        if not done:
+            reason = "NO_DIRECT_ANSWER"
+            if result.get("sections"):
+                if result["confidence"] < 0.7:
+                    reason = "LOW_CONFIDENCE"
+                else:
+                    reason = "BINDING_NOT_CONFIRMED" if reassociating else "EXPLANATION_NOT_SAVED"
+            executor._record_step(step("prototype", "waiting_input", code=reason))
+            return False
 
-    def save(s, job, run, principal, policy, checkpoint):
-        checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
-        checkpoint.update(pending_snapshot=True, snapshot_version=expected)
-        # Successful items leave the missing set naturally. Only blocked items
-        # consume the finite skip list. A refreshed link still needs a lecture.
-        checkpoint["prototype_tried"] = list(tried)
-        checkpoint["prototype_point"] = (
-            s.get(Relation, binding_id).to_revision_id if reassociating else item["point_revision_id"]
-        )
-        checkpoint["steps"] = [
-            *checkpoint.get("steps", []),
-            step("refresh_binding" if reassociating else "save_explanation"),
-        ]
-        if len(candidates) == 1 and not tried:
-            save_prototypes(service, s, principal, run, checkpoint, expected, step)
+        def save(s, job, run, principal, policy, checkpoint):
+            checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
+            checkpoint.update(pending_snapshot=True, snapshot_version=expected)
+            # Successful items leave the missing set naturally. Only blocked items
+            # consume the finite skip list. A refreshed link still needs a lecture.
+            checkpoint["prototype_tried"] = list(tried)
+            checkpoint["prototype_point"] = (
+                s.get(Relation, binding_id).to_revision_id if reassociating else item["point_revision_id"]
+            )
+            checkpoint["steps"] = [
+                *checkpoint.get("steps", []),
+                step("refresh_binding" if reassociating else "save_explanation"),
+            ]
+            if len(candidates) == 1 and not tried:
+                save_prototypes(service, s, principal, run, checkpoint, expected, step)
 
-    executor._change(save)
-    return True
+        executor._change(save)
+        return True
+
+    from .maintenance_targets import control_lock
+
+    with control_lock(service, pid, aid, item["package_id"], item["target"]):
+        with executor.reader.db() as s:
+            validate(s)
+            reused = not reassociating and saved_explanations(
+                service, s, pid, [ref], readable_capabilities(service, s, actor, pid)
+            )
+        if reused:
+            executor._record_step(step("prototype", "skipped", code="EXPLANATION_REUSED"))
+            if len(candidates) > 1:
+                executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=list(tried)))
+            return False
+        return generate()
 
 
 def carry_explanations(service, s, actor, pid, aid, pairs):

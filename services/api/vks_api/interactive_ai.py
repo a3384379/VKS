@@ -937,6 +937,12 @@ class InteractiveAssistant:
             if request_lock is None:
                 request_lock = threading.Lock()
                 self.requests[key] = request_lock
+        if isinstance(form, (ExplanationInput, ReassociationInput)) and form.analysis_set_id:
+            from .maintenance_targets import control_lock
+
+            request_lock = control_lock(
+                self.service, pid, form.analysis_set_id, form.package_id, form.target.model_dump(mode="json")
+            )
         with request_lock:
             return self._run(
                 actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview,
@@ -1451,13 +1457,13 @@ class InteractiveAssistant:
 
         def state():
             with self.links.reader.reading.db() as session:
+                if (guided or explaining) and validate_scope:
+                    validate_scope(session)
                 if explaining and not form.refresh:
                     from .explanation_batches import read_explanation
 
                     if saved := read_explanation(self, session, actor, pid, form):
                         return saved
-                if (guided or explaining) and validate_scope:
-                    validate_scope(session)
                 # Build the corpus invariant before loading generated point
                 # artifacts. The target gate still precedes retrieval and usage.
                 prepared = self.prepare(actor, pid, form, session=session)

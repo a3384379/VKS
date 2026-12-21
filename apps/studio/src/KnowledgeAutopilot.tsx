@@ -19,6 +19,7 @@ const labels: Record<string, string> = {
   waiting_input: "本轮未写入", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
 };
 const causes: Record<string, string> = {
+  EXPLANATION_REUSED: "其他任务已保存当前关联的讲解，已直接沿用",
   MODEL_BACKOFF: "模型暂时繁忙，已安排延迟重试。",
   VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",
   VKS_FORBIDDEN: "当前权限或模型设置不允许处理该项，已保留原关联",
@@ -81,6 +82,8 @@ function summary(run: Run) {
   if (added) parts.push("新增 " + added + " 条依据，保留有效关联");
   const repaired = completed(run, "repair_graph_effect");
   if (repaired) parts.push("图谱已清理 " + repaired + " 项");
+  const statements = completed(run, "review_statement");
+  if (statements) parts.push("比对 " + statements + " 组业务规则");
   const questions = completed(run, "document_question");
   if (questions) parts.push(questions + " 个文档问题");
   const reused = completed(run, "assessment");
@@ -96,6 +99,28 @@ const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VK
 const attention = (run: Run) => run.steps.some(s => s.code === "IDENTICAL_DOCUMENTS" || s.state === "conflict" || s.state === "waiting_input") || ["conflict", "failed", "waiting_input"].includes(run.state);
 
 const triggerName = (kind: string) => kind === "manual" ? "主动检查" : kind === "ai_continue" ? "继续检查" : "资料变化";
+
+type StatementItem = { quote: string; source: Assessment["evidence_refs"][number] };
+function StatementConflict({ root, pack, open }: {
+  root: string; pack: string; open?: Props["onOpenSource"];
+}) {
+  const [items, setItems] = useState<StatementItem[]>();
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{items: StatementItem[]}>(root + "/evidence-packs/" + encodeURIComponent(pack), {signal: controller.signal})
+      .then(page => { if (!controller.signal.aborted) setItems(page.items); })
+      .catch(() => { if (!controller.signal.aborted) setItems([]); });
+    return () => controller.abort();
+  }, [root, pack]);
+  return <article>
+    <strong>存在冲突的业务规则 · 本次比对原文</strong>
+    {!items ? <p>正在核对来源…</p> : !items.length ? <p>资料版本或访问范围可能已变化，暂时无法读取原文。</p>
+      : items.map(({quote, source}) => <div key={source.section_revision_id}>
+        <EvidenceExcerpt text={quote} source={source} scope={source.source_scope}/>
+        {open && <button onClick={() => open(source, source.source_scope)}>查看原文</button>}
+      </div>)}
+  </article>;
+}
 
 function Activity({run, select}: {run: Run; select: (row: Run) => void}) {
   return <button className="watch-row" onClick={() => select(run)}>
@@ -379,6 +404,10 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
               {confirmRestore ? "确认撤回" : "撤回本批归档"}</button>
           </div>)}
       </section>}
+      {detail?.steps.map(step => step.action === "review_statement" && step.state === "conflict" && step.pack_id
+        ? <StatementConflict key={step.pack_id} root={root} pack={step.pack_id}
+            open={onOpenSource && ((target, scope) => { dialog.current?.close(); onOpenSource(target, scope); })}/>
+        : null)}
       {current.changes?.map(change => <article className="watch-change" key={change.assessment_id}>
         <strong>{change.title} › {change.section}</strong>
         <small>变更前</small><p>{change.before || "本节尚无这组自动核对的依据"}</p>

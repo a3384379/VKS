@@ -49,7 +49,7 @@ export type Run = {
     kind: "supplement" | "refresh"; before: string; after: string }[];
   run_id: string; job_id: string; rule_id: string; rule_version: number; event_kind: string; state: string;
   created_at: string; origin: { parent_run_id: string | null; root_event_id: string };
-  steps: { action: string; state: string; code?: string | null; assessment_id?: string | null }[];
+  steps: { action: string; state: string; pack_id?: string | null; code?: string | null; assessment_id?: string | null }[];
   assessment_ids: string[]; new_revision_ids: string[];
   change_set_id?: string | null; release_id?: string | null;
 };

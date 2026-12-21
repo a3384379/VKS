@@ -138,6 +138,14 @@ def _input_fingerprint(question, evidence, evaluator, config):
     return sha(canonical([question, [_ref_signature(ref) for ref in evidence], evaluator, config]))
 
 
+def matches_model_inputs(receipt, gap, supporting, items, config):
+    """Compare exact checked inputs independently of the draft selection counter."""
+    return receipt["origin"] == "service_model" and receipt["input_fingerprint"] == _input_fingerprint(
+        _question_fingerprint(gap, supporting), [item["source"] for item in items],
+        EVALUATOR_VERSION, model_fingerprint(config),
+    )
+
+
 def _checkpoint_event(s, pid, actor, pack, receipt, origin, graph_release_id):
     aid = pack["scope"].get("analysis_set_id")
     if not aid or receipt["origin"] not in {"service_model", "external_agent"}:
