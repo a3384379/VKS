@@ -17,9 +17,10 @@ def record_document_change(
     revision_ids,
     kind="documents_changed",
     defer_graph_update=False,
+    package_changes=None,
 ):
     revision_ids = sorted(set(revision_ids))
-    if not revision_ids:
+    if not revision_ids and not package_changes:
         return None
     revisions = ReadingService(service).revision_rows(s, revision_ids)
     if any(row.project_id != analysis.project_id for row in revisions) or len(revisions) != len(revision_ids):
@@ -30,7 +31,12 @@ def record_document_change(
         "change_set_id": change_set_id,
         "origin": OriginEvent.model_validate(origin).model_dump(mode="json") if origin is not None else None,
     }
-    fingerprint = sha(canonical([analysis.id, kind, revision_ids]))
+    if package_changes:
+        inputs["package_changes"] = package_changes
+        # A revert to a previously seen composition is still a new activation.
+        fingerprint = sha(canonical([analysis.id, kind, analysis.selection_version, package_changes, revision_ids]))
+    else:
+        fingerprint = sha(canonical([analysis.id, kind, revision_ids]))
     event = KnowledgeOriginEvent(
         id=uid(),
         project_id=analysis.project_id,
@@ -41,6 +47,8 @@ def record_document_change(
         inputs_json=inputs,
     )
     s.add(event)
+    if not revision_ids:
+        return event.id
     from .graph_evolution_schedule import record_event
 
     record_event(s, analysis.project_id, kind)

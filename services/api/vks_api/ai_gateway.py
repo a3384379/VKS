@@ -127,12 +127,28 @@ class CredentialInput(Input):
     confirm_local_storage: bool = False
 
 
+def retry_after(response):
+    from datetime import UTC, datetime
+    from email.utils import parsedate_to_datetime
+
+    value = getattr(response, "getheader", lambda *_: None)("Retry-After")
+    if not isinstance(value, str):
+        return {}
+    try:
+        seconds = int(value) if value.isdecimal() else (
+            parsedate_to_datetime(value) - datetime.now(UTC)
+        ).total_seconds()
+        return {"retry_after": min(86400, max(0, int(seconds) + int(not value.isdecimal())))}
+    except (ValueError, TypeError, OverflowError):
+        return {}
+
+
 class ModelNotSent(DomainError):
-    """A validated local rejection before any model transport can have begun.
+    """A validated failure before any model request bytes can have been sent.
 
     Only the gateway's explicit preflight boundaries issue this marker. Error
     codes, retryable flags and arbitrary transport exceptions do not prove that
-    a request was not sent. Recovery always requires a manual task retry.
+    a request was not sent. Only explicit retryable failures allow automatic recovery.
     """
 
 
@@ -283,8 +299,17 @@ def _request_model(config, body):
     try:
         if search_call:
             search_call.check()
-            if conn.sock is None:
+        # Establish a fresh socket before any HTTP bytes can be sent. A
+        # failure in request()/getresponse() remains an uncertain submission.
+        if getattr(conn, "sock", False) is None and callable(getattr(conn, "connect", None)):
+            try:
                 conn.connect()
+            except OSError as exc:
+                raise ModelNotSent(
+                    "VKS_DEPENDENCY_UNAVAILABLE", "模型连接未建立，请稍后重试", 503,
+                    details={"failure_class": "connection_error"}, retryable=True,
+                ) from exc
+        if search_call:
             search_call.attach(conn)
         host = (f"[{p.hostname}]" if ":" in p.hostname else p.hostname) + (f":{port}" if port not in (80, 443) else "")
         headers = {
@@ -303,7 +328,7 @@ def _request_model(config, body):
         if response.status in (429, 500, 502, 503, 504):
             raise DomainError(
                 "VKS_DEPENDENCY_UNAVAILABLE", "模型服务暂时不可用，请稍后重试", 503,
-                details={"upstream_status": response.status}, retryable=True,
+                details={"upstream_status": response.status, **retry_after(response)}, retryable=True,
             )
         if response.status == 401:
             _reject_model_credential(raw)

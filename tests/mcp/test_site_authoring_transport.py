@@ -64,7 +64,21 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot, catalogue):
         ):
             initialize = await sdk.initialize()
             assert initialize.serverInfo.name == "vks-site-authoring"
-            assert {tool.name for tool in (await sdk.list_tools()).tools} == SITE_TOOLS
+            exposed = {tool.name: tool.inputSchema for tool in (await sdk.list_tools()).tools}
+            assert set(exposed) == SITE_TOOLS
+            branches = exposed["configure_knowledge_maintenance"]["oneOf"]
+            for branch in branches:
+                assert "project_id" in branch["required"]
+                assert branch["properties"]["project_id"]["format"] == "uuid"
+                if "idempotency_key" in branch["required"]:
+                    assert "idempotency_key" in branch["properties"]
+            # Simulate a host that only forwards fields visible on the selected branch.
+            fields = next(b["properties"] for b in branches if b["properties"]["operation"].get("const") == "status")
+            args = dict(project_id=project_id, analysis_set_id=analysis_id, operation="status", compact=True, grouped=True)
+            reply = await sdk.call_tool("configure_knowledge_maintenance", {k: v for k, v in args.items() if k in fields})
+            assert not reply.isError and reply.structuredContent["data"]["recent"] == []
+            with pytest.raises(McpError):
+                await sdk.call_tool("configure_knowledge_maintenance", {k: v for k, v in args.items() if k != "project_id"})
             projects = await sdk.call_tool("list_projects", {})
             assert not projects.isError and [row["id"] for row in projects.structuredContent["data"]] == [project_id]
             with pytest.raises(McpError) as unsupported:

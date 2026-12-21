@@ -90,3 +90,43 @@ def test_outage_cooldown_and_recovery(tmp_path, monkeypatch):
     assert tick()["status"] == "healthy"
     monkeypatch.setattr(guard, "ready", lambda *args: False)
     assert tick()["status"] == "local_unavailable" and restarted == [A, B]
+
+
+def test_release_probe_checks_loaded_gateway_and_branch_schema(tmp_path, monkeypatch):
+    import plistlib
+    from pathlib import Path
+
+    import httpx
+    from scripts import verify_site_gateway as probe
+    from vks_api.mcp_gateway import TOOLS
+
+    maintenance = tmp_path / "maintenance"
+    maintenance.mkdir()
+    (tmp_path / "gateway").mkdir()
+    (tmp_path / "gateway/site-gateway-token").write_text("fixture")
+    build = Path(probe.__file__).resolve().parents[1]
+    entry = str(build / "deploy/sites/mac-gateway.mjs")
+    (maintenance / "current-release.json").write_text(json.dumps({
+        **EXPECTED, "gateway_pid": 1, "gateway_label": "gateway", "build_path": str(build),
+    }))
+    (maintenance / "gateway.plist").write_bytes(plistlib.dumps({
+        "ProgramArguments": ["node", entry], "EnvironmentVariables": {"VKS_SITES_ORIGINS": ORIGIN},
+    }))
+    monkeypatch.setattr(probe.subprocess, "check_output", lambda *a, **kw: "node " + entry)
+    status = 401
+
+    def gateway(request):
+        if request.url.path.endswith("ready"):
+            return httpx.Response(200, json=EXPECTED)
+        if request.url.path == "/mcp":
+            return httpx.Response(200, json={"result": {"tools": [TOOLS["configure_knowledge_maintenance"]]}})
+        return httpx.Response(status)
+
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        probe.verify(tmp_path, client)
+        status = 404
+        with pytest.raises(RuntimeError, match="登录校验"):
+            probe.verify(tmp_path, client)
+        monkeypatch.setattr(probe.subprocess, "check_output", lambda *a, **kw: "node /old/mac-gateway.mjs")
+        with pytest.raises(RuntimeError, match="发布目录"):
+            probe.verify(tmp_path, client)

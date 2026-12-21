@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from itertools import islice
 from types import SimpleNamespace
 
@@ -23,7 +24,7 @@ TRIGGER_EVENT = {
     "source_imported": {"source_imported"},
     "assessment_current": {"assessment_current"},
     "manual": {"manual"},
-    "ai_watch": {"ai_continue", "documents_changed", "source_imported", "assessment_current"},
+    "ai_watch": {"watch_catchup", "ai_continue", "documents_changed", "source_imported", "assessment_current"},
 }
 
 
@@ -219,6 +220,14 @@ def _event_access(service, s, actor, pid, event):
             return False
         return True
     revisions = event.inputs_json.get("revision_ids") or ()
+    if not revisions and event.inputs_json.get("package_changes"):
+        from .materials import readable
+
+        return any(
+            revision.project_id == pid and readable(service, s, actor, pid, revision)
+            for _, before, after in event.inputs_json["package_changes"]
+            if (revision := s.get(Revision, after or before)) is not None
+        )
     return not revisions or any(service._visible_revision(s, actor, pid, s.get(Revision, rid)) for rid in revisions)
 
 
@@ -238,6 +247,11 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
         from .knowledge_autopilot import active, current_continuation, identity
 
         if rule.id != identity(analysis.project_id, analysis.id, rule.owner_id) or event.inputs_json.get("origin"):
+            return None
+        if event.kind == "watch_catchup" and (
+            event.inputs_json["watch"] != rule.id
+            or event.inputs_json["selection_version"] != analysis.selection_version
+        ):
             return None
         if event.kind == "ai_continue":
             if not current_continuation(s, rule, analysis, event):
@@ -377,14 +391,67 @@ def request_run(service, actor, pid, form, key):
         return run_projection(service, s, actor, run)
 
 
+def reconcile_watches(s):
+    """Catch up an enabled watch after an activation without a delivered event."""
+    from .knowledge_autopilot import identity
+    from .reassociation_batches import pending_migration
+
+    rules = s.scalars(select(KnowledgeMaintenanceRule).where(
+        KnowledgeMaintenanceRule.enabled.is_(True), KnowledgeMaintenanceRule.trigger == "ai_watch"
+    ).with_for_update(skip_locked=True))
+    for rule in rules:
+        latest = s.scalar(select(KnowledgeMaintenanceRun).where(
+            KnowledgeMaintenanceRun.rule_id == rule.id, KnowledgeMaintenanceRun.rule_version == rule.row_version
+        ).order_by(KnowledgeMaintenanceRun.created_at.desc(), KnowledgeMaintenanceRun.id.desc()).limit(1))
+        if not latest:
+            continue
+        aid = latest.analysis_set_id
+        analysis = s.get(Analysis, aid)
+        if (not analysis or analysis.project_id != rule.project_id or analysis.state == "frozen"
+                or rule.id != identity(rule.project_id, aid, rule.owner_id)):
+            continue
+        prior = s.get(Job, latest.job_id)
+        if not prior or prior.state in ("running", "queued", "retry_wait", "cancelling"):
+            continue
+        seen = latest.checkpoint_json.get("covered_version", prior.input_json["expected_selection_version"])
+        version = analysis.selection_version
+        if version <= seen or pending_migration(s, rule.project_id, aid):
+            continue
+        # Never turn a permission-filtered event or a self-write into a fresh trigger.
+        recorded = s.scalar(select(KnowledgeOriginEvent.id).where(
+            KnowledgeOriginEvent.analysis_set_id == aid,
+            KnowledgeOriginEvent.kind.in_(("source_imported", "documents_changed", "watch_catchup")),
+            KnowledgeOriginEvent.inputs_json["selection_version"].as_integer() == version,
+            (KnowledgeOriginEvent.kind != "watch_catchup")
+            | (KnowledgeOriginEvent.inputs_json["watch"].as_string() == rule.id),
+        ).limit(1))
+        if not recorded:
+            s.add(KnowledgeOriginEvent(
+                id=uid(), actor_id=rule.owner_id, project_id=rule.project_id, analysis_set_id=aid,
+                kind="watch_catchup", processed=False,
+                input_sha256=sha(canonical([rule.id, rule.row_version, version])),
+                inputs_json={"watch": rule.id, "selection_version": version, "refresh_sources": True},
+            ))
+
+
 def dispatch_events(service, *, limit=8):
     from .jobs import current_actor
 
     with service.db() as s:
+        if time.monotonic() >= getattr(service, "_next_watch_check", 0):
+            reconcile_watches(s)
+            service._next_watch_check = time.monotonic() + 60
+        # A backlog on a migrating project must not block unrelated subscriptions.
+        migrating = select(Job.id).where(
+            Job.kind == "material_migrate",
+            Job.project_id == KnowledgeOriginEvent.project_id,
+            Job.input_json["analysis_set_id"].as_string() == KnowledgeOriginEvent.analysis_set_id,
+            Job.state.in_(("queued", "running", "retry_wait", "cancelling")),
+        ).exists()
         events = list(
             s.scalars(
                 select(KnowledgeOriginEvent)
-                .where(KnowledgeOriginEvent.processed.is_(False), KnowledgeOriginEvent.created_at <= now())
+                .where(KnowledgeOriginEvent.processed.is_(False), KnowledgeOriginEvent.created_at <= now(), ~migrating)
                 .order_by(KnowledgeOriginEvent.created_at, KnowledgeOriginEvent.id)
                 .limit(limit)
                 .with_for_update(skip_locked=True)
@@ -399,6 +466,8 @@ def dispatch_events(service, *, limit=8):
             analysis = s.get(Analysis, event.analysis_set_id)
             if analysis and analysis.project_id == event.project_id and analysis.state != "frozen":
                 matches = {trigger for trigger, kinds in TRIGGER_EVENT.items() if event.kind in kinds}
+                if event.inputs_json.get("package_changes") and not event.inputs_json["revision_ids"]:
+                    matches &= {"ai_watch"}
                 rules = list(
                     s.scalars(
                         select(KnowledgeMaintenanceRule)
@@ -415,6 +484,7 @@ def dispatch_events(service, *, limit=8):
                 from .knowledge_autopilot import identity
 
                 watching = {r.owner_id for r in rules if r.id == identity(event.project_id, analysis.id, r.owner_id)}
+                deliveries = {}
                 for rule in rules:
                     if rule.owner_id in watching and rule.trigger != "ai_watch":
                         continue
@@ -434,9 +504,15 @@ def dispatch_events(service, *, limit=8):
                             job=SimpleNamespace(kind=JOB_KIND, input_json={"_authorization": authorization}),
                         )
                         service.require(s, actor, rule.project_id, "knowledge:edit")
-                    except DomainError:
+                    except DomainError as error:
+                        deliveries[rule.id] = {"reason": error.code}
                         continue
-                    _enqueue(service, s, actor, rule, analysis, event)
+                    run = _enqueue(service, s, actor, rule, analysis, event)
+                    deliveries[rule.id] = {"version": analysis.selection_version, **(
+                        {"run_id": run.id} if run else {"reason": "filtered_or_superseded"}
+                    )}
+                if deliveries:
+                    event.inputs_json = dict(event.inputs_json, deliveries=deliveries)
             event.processed = True
 
 

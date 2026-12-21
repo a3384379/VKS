@@ -218,7 +218,37 @@ def requeue(s, job):
         dispatch.next_attempt_at = now()
 
 
-def run_pending(service, *, run_pipeline=True):
+def dispatch_local_maintenance(service):
+    """Keep the dispatcher free while models run. At most one slot per project."""
+    with service.pipeline_lock:
+        if service.stop.is_set():
+            return
+        active = service.maintenance_futures
+        for pid, task in list(active.items()):
+            if task.done():
+                del active[pid]
+                task.result()
+        if len(active) >= 2:
+            return
+        with service.db() as s:
+            # Each completed batch rejoins at the tail, behind other projects.
+            rows = s.execute(
+                select(Job.project_id, Job.id)
+                .where(Job.kind == "knowledge_maintenance_run", Job.state == "queued",
+                       Job.project_id.not_in(list(active)))
+                .order_by(Job.created_at, Job.id)
+            ).all()
+        for pid, jid in rows:
+            if pid in active:
+                continue
+            if service.maintenance_executor is None:
+                service.maintenance_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vks-maintenance")
+            active[pid] = service.maintenance_executor.submit(execute_job, service, jid)
+            if len(active) == 2:
+                break
+
+
+def run_pending(service, *, run_pipeline=True, background=False):
     reconcile(service)
     from .scan_pipeline import reconcile as reconcile_pipeline
 
@@ -238,12 +268,15 @@ def run_pending(service, *, run_pipeline=True):
     dispatch_graph_events(service)
     if run_pipeline:
         run_local_pipeline(service)
+    if background:
+        dispatch_local_maintenance(service)
     with service.db() as s:
         ids = list(
             s.scalars(
                 select(Job.id)
                 .where(
                     Job.state == "queued",
+                    (Job.kind != "knowledge_maintenance_run") if background else True,
                     Job.kind.not_in(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview", "graph_evolution_scan")),
                     (Job.kind != "associate_all") | Job.input_json["scan_pipeline"].as_boolean().is_not(True),
                 )
@@ -939,6 +972,8 @@ def _execute_job(service, jid):
                 else:
                     raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "平台模型尚未配置，不能生成文档", 503)
                 job.result_json = result
+                if kind == "knowledge_maintenance_run":
+                    job.error_json = {}
                 job.state = "succeeded"
 
                 job.stage = "COMPLETE"
@@ -999,6 +1034,15 @@ def _execute_job(service, jid):
                     if not unsafe_replay:
                         job.input_json = dict(job.input_json, _graph_sent=False)
                 retry = error.retryable and kind != "capture" and not unsafe_replay and attempt < 3 and dispatch_mode() == "celery"
+                delay = min(60, 2**attempt)
+                if kind == "knowledge_maintenance_run":
+                    from .knowledge_maintenance_models import KnowledgeMaintenanceRun
+
+                    run = s.get(KnowledgeMaintenanceRun, job.input_json["run_id"])
+                    retry = bool(run and run.checkpoint_json.get("retry_attempt_number") == attempt
+                                 and attempt <= 3 and not job.cancel_requested)
+                    if retry:
+                        delay = max((30, 120, 600)[attempt - 1], error.details.get("retry_after", 0))
                 job.state = "cancelled" if job.cancel_requested else "retry_wait" if retry else "failed"
                 if kind == "knowledge_task":
                     history = [dict(row) for row in job.input_json.get("_stage_history", [])]
@@ -1012,7 +1056,7 @@ def _execute_job(service, jid):
                     "retryable": error.retryable,
                     "details": error.details,
                 }
-                job.lease_until = future(min(60, 2**attempt)) if retry else None
+                job.lease_until = future(delay) if retry else None
                 job.updated_at = now()
                 service.audit(
                     s, owner, pid, "job.failed", jid, "failed", {"code": error.code, "retry_scheduled": retry}

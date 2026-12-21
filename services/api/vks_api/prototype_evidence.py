@@ -455,7 +455,7 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
             analysis.selection_version += 1
             service.audit(s, principal, pid, "prototype.supplement", run.id)
             s.flush()
-            state["pending_snapshot"] = True
+            state.update(pending_snapshot=True, snapshot_version=analysis.selection_version)
             state["steps"] = [*state.get("steps", []), step("supplement_binding")]
             return True
 
@@ -500,7 +500,7 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         )
         s.flush()
         added = attach_supplements(service, s, principal, pid, analysis, group)
-        state["pending_snapshot"] = True
+        state.update(pending_snapshot=True, snapshot_version=analysis.selection_version)
         state["steps"] = [
             *state.get("steps", []),
             *[step("inspect_prototype") for _ in chapters],
@@ -645,7 +645,7 @@ def refresh_citations(executor, pid, aid, version, rows, step):
         analysis.selection_version += 1
         service.audit(s, actor, pid, "prototype.citations.refresh", run.id)
         s.flush()
-        state["pending_snapshot"] = True
+        state.update(pending_snapshot=True, snapshot_version=analysis.selection_version)
         state["steps"] = [*state.get("steps", []), *[step("refresh_citation") for _ in repaired]]
         return True
 

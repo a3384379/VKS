@@ -82,6 +82,7 @@ class MaintenanceExecutor:
         self.reader = ReadingService(service)
         self.job_id = job_id
         self.attempt = attempt
+        self.last_claim = None
 
     def _fence(self, s, *, lock=False):
         from .jobs import current_actor
@@ -160,7 +161,7 @@ class MaintenanceExecutor:
                 event.kind in {"source_imported", "documents_changed"} or event.inputs_json.get("refresh_sources", False)
             )
             offset = window(s, run) if auto and not gap_key else 0
-            if event.kind in {"source_imported", "documents_changed"}:
+            if event.kind in {"source_imported", "documents_changed", "watch_catchup"}:
                 offset = 0
             issues = list_issues(
                 self.service,
@@ -280,10 +281,15 @@ class MaintenanceExecutor:
     def _claim_model(self, item, input_fingerprint):
         def claim(s, job, run, actor, config, checkpoint):
             calls = dict(checkpoint.get("evaluation_calls", {}))
-            if item in calls:
+            if item in calls and checkpoint.get("retry_item") != item:
                 return calls[item] if calls[item] != "inflight" else None
             if not _root_budget(s, run, "model_calls", config.limits.max_model_calls, 1):
                 return None
+            if checkpoint.get("retry_item") == item:
+                del checkpoint["retry_item"]
+                if checkpoint.pop("retry_input_sha256", None) != input_fingerprint:
+                    raise DomainError("VKS_EVIDENCE_STALE", "重试前依据已变化", 412)
+            self.last_claim = item
             calls[item] = "inflight"
             checkpoint["evaluation_calls"] = calls
             checkpoint["model_calls"] = checkpoint.get("model_calls", 0) + 1
@@ -649,6 +655,10 @@ class MaintenanceExecutor:
                 step_state = state if state in {"conflict", "waiting_input", "failed"} else "skipped"
                 checkpoint["steps"] = [*checkpoint.get("steps", []), _step("maintenance", step_state, code=code)]
             autonomous = run.rule_id == identity(run.project_id, run.analysis_set_id, run.owner_id)
+            if autonomous and state in {"completed", "waiting_input"}:
+                checkpoint["covered_version"] = checkpoint.get(
+                    "current_selection_version", checkpoint.get("snapshot_version", job.input_json["expected_selection_version"])
+                )
             if autonomous and (state in {"completed", "waiting_input"} or code == "EVIDENCE_CONFLICT"):
                 continue_when_idle(s, run, checkpoint)
             if checkpoint.get("release_id") and state == "waiting_input" and any(
@@ -663,12 +673,13 @@ class MaintenanceExecutor:
             else:
                 checkpoint["state"] = state
             if autonomous:
-                if (checkpoint.get("pending_snapshot") and not checkpoint.get("release_id")
-                        and not (checkpoint.get("prototype_first") and checkpoint.get("continuation"))
+                if (checkpoint.get("pending_snapshot") and not checkpoint.get("new_revision_ids")
+                        and not (checkpoint.get("prototype_first") and checkpoint.get("continuation")
+                                 and not checkpoint.get("window_deferred"))
                         and state in ("completed", "waiting_input")):
                     from .knowledge_prototype_review import save_prototypes
                     save_prototypes(self.service, s, actor, run, checkpoint,
-                                    job.input_json["expected_selection_version"], _step)
+                                    checkpoint["covered_version"], _step)
                 if checkpoint.get("release_id") and not checkpoint.get("prototype_first"):
                     checkpoint["pending_snapshot"] = False
                 totals = dict(checkpoint.get("totals", {}))
@@ -800,6 +811,29 @@ class MaintenanceExecutor:
                 *[_step("repair_graph_effect") for _, count in fixed for _ in range(count)], _step("save_snapshot")]
         checkpoint["graphs_checked"] = True
 
+    def _recover_model_failure(self, error):
+        from .ai_gateway import ModelNotSent
+        from .knowledge_prototype_review import save_prototypes
+
+        def recover(s, job, run, actor, config, checkpoint):
+            if run.rule_id != identity(run.project_id, run.analysis_set_id, actor.id):
+                return
+            expected = job.input_json["expected_selection_version"]
+            analysis = s.get(Analysis, run.analysis_set_id, with_for_update=True)
+            self.service._version(analysis.selection_version, expected)
+            if analysis.state == "frozen":
+                return
+            if checkpoint.get("pending_snapshot") and not checkpoint.get("release_id"):
+                save_prototypes(self.service, s, actor, run, checkpoint, expected, _step)
+            # A timeout or a dropped response does not prove non-submission.
+            if (self.last_claim and error.retryable and job.attempt <= 3
+                    and (isinstance(error, ModelNotSent) or error.details.get("upstream_status") == 429)):
+                checkpoint["retry_item"] = self.last_claim
+                checkpoint["retry_input_sha256"] = checkpoint["evaluation_input_sha256"]
+                checkpoint["retry_attempt_number"] = job.attempt
+
+        self._change(recover)
+
     def run(self):
         try:
             with self.reader.db() as s:
@@ -814,6 +848,12 @@ class MaintenanceExecutor:
                 if checkpoint.get("state"):
                     return self._completion_result(row, checkpoint)
                 matches = event_matches_subject(config, event)
+            if (checkpoint.get("pending_snapshot") and "snapshot_version" in checkpoint
+                    and not existing and not checkpoint.get("retry_item")):
+                # A worker stopped after committing an edit but before scheduling its successor.
+                # Only close out the recorded edit, never rerun its model call.
+                self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
+                return self._complete(state="completed")
             if not matches:
                 return self._complete(state="skipped", code="EVENT_OUTSIDE_RULE_SCOPE")
             if (not existing and not checkpoint.get("graphs_checked") and event.kind != "ai_continue"
@@ -926,6 +966,8 @@ class MaintenanceExecutor:
             self._change(remember)
             return self._apply(plan, actor, pid, config, origin, aid=aid, selection_hash=view_hash, view=view)
         except DomainError as error:
+            if error.code == "VKS_DEPENDENCY_UNAVAILABLE":
+                self._recover_model_failure(error)
             if error.code in CONFLICT_CODES:
                 return self._complete(state="conflict", code=error.code)
             if error.code in WAIT_CODES | {"VKS_LIMIT_EXCEEDED"}:

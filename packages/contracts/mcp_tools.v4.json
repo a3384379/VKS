@@ -10515,6 +10515,10 @@
         "oneOf": [
           {
             "properties": {
+              "project_id": {
+                "type": "string",
+                "format": "uuid"
+              },
               "operation": {
                 "const": "status",
                 "title": "Operation",
@@ -10563,6 +10567,7 @@
               }
             },
             "required": [
+              "project_id",
               "operation",
               "analysis_set_id"
             ],
@@ -10648,6 +10653,15 @@
           },
           {
             "properties": {
+              "project_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
               "operation": {
                 "enum": [
                   "enable",
@@ -10669,6 +10683,7 @@
               }
             },
             "required": [
+              "project_id",
               "operation",
               "analysis_set_id",
               "expected_version",
@@ -10771,6 +10786,15 @@
           },
           {
             "properties": {
+              "project_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
               "operation": {
                 "const": "restore_cleanup",
                 "title": "Operation",
@@ -10798,6 +10822,7 @@
               }
             },
             "required": [
+              "project_id",
               "operation",
               "analysis_set_id",
               "run_id",
@@ -10892,6 +10917,10 @@
           },
           {
             "properties": {
+              "project_id": {
+                "type": "string",
+                "format": "uuid"
+              },
               "operation": {
                 "const": "get",
                 "title": "Operation",
@@ -10913,6 +10942,7 @@
               }
             },
             "required": [
+              "project_id",
               "operation"
             ],
             "not": {
@@ -11012,6 +11042,15 @@
           },
           {
             "properties": {
+              "project_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
               "name": {
                 "maxLength": 160,
                 "minLength": 1,
@@ -11101,6 +11140,7 @@
               }
             },
             "required": [
+              "project_id",
               "name",
               "scope",
               "trigger",
@@ -11165,6 +11205,15 @@
           },
           {
             "properties": {
+              "project_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "idempotency_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
               "operation": {
                 "const": "disable",
                 "title": "Operation",
@@ -11182,6 +11231,7 @@
               }
             },
             "required": [
+              "project_id",
               "operation",
               "rule_id",
               "row_version",
