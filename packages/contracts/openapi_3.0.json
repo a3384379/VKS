@@ -6696,6 +6696,104 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/materials/sync/pair-code": {
+      "post": {
+        "summary": "Issue Code",
+        "operationId": "issue_code_api_v3_projects__pid__materials_sync_pair_code_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/collector/{sid}/pair": {
+      "post": {
+        "summary": "Redeem",
+        "operationId": "redeem_api_v3_collector__sid__pair_post",
+        "parameters": [
+          {
+            "name": "sid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Sid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Redeem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/materials/sync/resident": {
       "post": {
         "summary": "Delegate",
@@ -18715,6 +18813,40 @@
         "type": "object",
         "title": "PackageSync"
       },
+      "PairRequest": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "source_wins": {
+            "type": "boolean",
+            "const": true,
+            "title": "Source Wins"
+          },
+          "transfer": {
+            "type": "boolean",
+            "title": "Transfer",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "source_id",
+          "source_wins"
+        ],
+        "title": "PairRequest"
+      },
       "PendingMaterialAction": {
         "properties": {
           "analysis_set_id": {
@@ -22420,6 +22552,36 @@
           "changed"
         ],
         "title": "ReassociationSource"
+      },
+      "Redeem": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^./~\\\\:*?\"<>|][^/\\\\:*?\"<>|]*\\.[hH][tT][mM][lL]?$",
+            "title": "Filename"
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 134217728.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Size"
+          },
+          "device_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Device Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "filename",
+          "size",
+          "device_digest"
+        ],
+        "title": "Redeem"
       },
       "Reference": {
         "properties": {

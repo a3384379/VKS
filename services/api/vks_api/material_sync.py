@@ -164,7 +164,7 @@ def syncable(meta):
 
 
 def public_state(state):
-    return {k: v for k, v in state.items() if k != "_resident"}
+    return {k: v for k, v in state.items() if k not in {"_resident", "_handoff"}}
 
 
 def source_summary(row):
@@ -333,6 +333,8 @@ class MaterialSync:
         if form.action == "scan":
             require(row.device and not state.get("paused"), "请先连接并恢复设备。")
             state.update(scan=True)
+        if form.action in ("pair", "connect", "disconnect", "pause"):
+            state.pop("_handoff", None)
         if form.action in ("connect", "disconnect"):
             state.pop("_resident", None)
             state.pop("resident", None)

@@ -1,5 +1,6 @@
 """Browser-independent execution of one explicitly delegated MaterialSync source."""
 
+import os
 import re
 import secrets
 from contextlib import contextmanager
@@ -8,6 +9,8 @@ from typing import Annotated, Literal
 from fastapi import Depends, Header, Request
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
+
+from packages.collector.pairing import fixed_origin
 
 from .jobs import current_actor
 from .material_sync import (
@@ -20,6 +23,7 @@ from .material_sync import (
     SyncSource,
     require,
 )
+from .materials import ROOT
 from .models import now, uid
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref
@@ -39,6 +43,38 @@ class Delegate(Input):
     source_wins: Literal[True]
 
 
+class PairRequest(Input):
+    analysis_set_id: Ref
+    source_id: Ref
+    source_wins: Literal[True]
+    transfer: bool = False
+
+
+class Redeem(Input):
+    filename: str = Field(min_length=1, max_length=255, pattern=r'^[^./~\\:*?"<>|][^/\\:*?"<>|]*\.[hH][tT][mM][lL]?$')
+    size: int = Field(gt=0, le=128 * 1048576)
+    device_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def configured_origin():
+    try:
+        if os.getenv("VKS_RESIDENT_SYNC") == "1":
+            return fixed_origin(os.getenv("VKS_COLLECTOR_ORIGIN", ""))
+    except ValueError:
+        pass
+    raise DomainError("VKS_STATE_CONFLICT", "尚未配置固定 HTTPS 采集入口，原配对保持不变。", 409)
+
+
+def can_transfer(row, pending):
+    return (
+        pending.get("expires", "") > now()
+        and pending.get("previous") == row.device
+        and not row.state.get("paused")
+        and not (row.pairing and row.expires > now())
+        and pending.get("origin") == configured_origin()
+    )
+
+
 class Heartbeat(Input):
     executor: str = Field(pattern=r"^[a-f0-9]{32}$")
     next_check: str = Field(default="", max_length=40)
@@ -55,13 +91,34 @@ class Commit(Inventory):
     member_upload: Ref | None = None
 
 
-def authenticate(s, sid, request):
+def authenticate(s, sid, request, *, heartbeat=False):
     auth = request.headers.get("authorization", "")
     denied = DomainError("VKS_UNAUTHENTICATED", "设备授权无效或已过期", 401)
     if not re.fullmatch(r"Bearer vks_device_[a-f0-9]{64}", auth):
         raise denied
     row = s.get(SyncSource, sid, with_for_update=True)
     secret = auth[7:]
+    pending = row.state.get("_handoff", {}) if row else {}
+    if heartbeat and pending and secrets.compare_digest(pending.get("candidate", ""), sha(secret)):
+        if not can_transfer(row, pending):
+            raise denied
+        # Commit only after local DPAPI persistence. Authorization and heartbeat
+        # below share this transaction, so any failure restores the old device.
+        state = dict(row.state)
+        state.pop("_handoff")
+        row.device = sha(secret)
+        state.update(
+            resident=True,
+            source_wins=True,
+            label=pending["label"],
+            handbook=pending["kind"] == "handbook",
+            prototype=pending["kind"] == "prototype",
+            _resident={"expires": future(IDLE_SECONDS)},
+        )
+        state.setdefault("scan", False)
+        if not pending["previous"]:
+            state.update(confirmed=False, scan=True)
+        row.state = state
     if not row or not secrets.compare_digest(row.device, sha(secret)):
         raise denied
     grant = row.state.get("_resident", {})
@@ -84,7 +141,7 @@ def check_lease(row, grant, request):
 @contextmanager
 def authorized(service, sid, request, *, heartbeat=False):
     with service.db() as s:
-        row, secret, grant = authenticate(s, sid, request)
+        row, secret, grant = authenticate(s, sid, request, heartbeat=heartbeat)
         if not heartbeat:
             check_lease(row, grant, request)
         owner = current_actor(service, row.owner_id, row.project_id, s)
@@ -128,6 +185,68 @@ def store_upload(service, sid, request, digest, raw):
 
 
 def install_resident_sync(app, service, actor, envelope):
+    @app.post("/api/v3/projects/{pid}/materials/sync/pair-code", response_model=Envelope)
+    def issue_code(pid: str, form: PairRequest, request: Request, a: Annotated[Actor, Depends(actor)]):
+        if not a.human:
+            raise DomainError("VKS_FORBIDDEN", "请使用来源所属账号配对。", 403)
+        origin = configured_origin()
+        with service.db() as s:
+            sync = MaterialSync(service, s, a, pid, form.analysis_set_id)
+            row = sync.source(form.source_id)
+            state = row.state
+            require(
+                not state.get("paused") and not state.get("resident") and not (row.pairing and row.expires > now()),
+                "来源已暂停或正在连接。",
+            )
+            require(bool(row.device) == form.transfer, "设备已变化，请刷新后确认。")
+            kind = (
+                "prototype" if sync.packages[row.package_id].metadata_json[ROOT]["kind"] == "prototype" else "handbook"
+            )
+            require(not row.device or (state.get(kind) and state.get("source_wins")), "仅支持单份 HTML 文件切换。")
+            key = secrets.token_hex(24)
+            expires = future(300)
+            row.state = {
+                **state,
+                "_handoff": {
+                    "digest": sha(key),
+                    "previous": row.device,
+                    "origin": origin,
+                    "kind": kind,
+                    "expires": expires,
+                },
+            }
+            service.audit(s, a, pid, "material.resident.issue", row.id)
+            return envelope(
+                request, {"code": f"VKS1|{origin[8:]}|{row.id}|{key}", "expires": expires, "origin": origin}
+            )
+
+    @app.post(PREFIX + "/pair", response_model=Envelope)
+    def redeem(sid: str, body: Redeem, request: Request):
+        auth = request.headers.get("authorization", "")
+        denied = DomainError("VKS_UNAUTHENTICATED", "配对码无效、已使用或已过期。", 401)
+        if not re.fullmatch(r"Bearer vks_pair_[0-9a-f]{48}", auth):
+            raise denied
+        with service.db() as s:
+            row = s.get(SyncSource, sid, with_for_update=True)
+            pending = row.state.get("_handoff", {}) if row else {}
+            if (
+                not pending
+                or not secrets.compare_digest(pending.get("digest", ""), sha(auth[16:]))
+                or not can_transfer(row, pending)
+            ):
+                raise denied
+            owner = current_actor(service, row.owner_id, row.project_id, s)
+            sync = MaterialSync(service, s, owner, row.project_id, row.analysis_id)
+            sync.source(sid)
+            label = body.filename[:64]
+            require(not row.device or row.state.get("label") == label, "请选择与原配对相同的文件。")
+            require(body.size <= sync.html_limit(row, sync.packages[row.package_id]) * 1048576, "文件超出来源限制。")
+            candidate = {**pending, "candidate": body.device_digest, "label": label}
+            candidate.pop("digest")
+            row.state = {**row.state, "_handoff": candidate}
+            service.audit(s, owner, row.project_id, "material.resident.redeem", row.id)
+            return envelope(request, {"kind": pending["kind"], "source_id": row.id})
+
     @app.post("/api/v3/projects/{pid}/materials/sync/resident", response_model=Envelope)
     def delegate(pid: str, form: Delegate, request: Request, a: Annotated[Actor, Depends(actor)]):
         if not a.human:
@@ -135,7 +254,9 @@ def install_resident_sync(app, service, actor, envelope):
         with service.db() as s:
             sync = MaterialSync(service, s, a, pid, form.analysis_set_id)
             row = sync.source(form.source_id)
-            require(not row.device and not (row.pairing and row.expires > now()), "来源已配对或正在连接，请先核对原设备。")
+            require(
+                not row.device and not (row.pairing and row.expires > now()), "来源已配对或正在连接，请先核对原设备。"
+            )
             require(not row.state.get("paused"), "请先恢复同步。")
             scope = {"source_id": row.id, "analysis_set_id": row.analysis_id}
             code = sync.command(SyncCommand(**scope, action="pair"))["code"]
@@ -175,7 +296,16 @@ def install_resident_sync(app, service, actor, envelope):
             row.state = {**row.state, "_resident": grant}
             status = {
                 k: row.state[k]
-                for k in ("scan", "checked", "confirmed", "scheduled_at", "handbook", "prototype", "request_original", "label")
+                for k in (
+                    "scan",
+                    "checked",
+                    "confirmed",
+                    "scheduled_at",
+                    "handbook",
+                    "prototype",
+                    "request_original",
+                    "label",
+                )
                 if k in row.state
             }
             return envelope(

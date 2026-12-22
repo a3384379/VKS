@@ -54,18 +54,26 @@ function fail(response, status, message) {
   response.end(JSON.stringify({ error: { message } }));
 }
 
+let pairWindow = 0, pairCount = 0;
 createServer((request, response) => {
   // Only an explicitly enabled, exact device route may bypass the Sites envelope.
   // Device authentication and lease checks happen in Studio. Never forward browser
   // cookies, Sites credentials, MCP identity or arbitrary proxy headers here.
   const device = process.env.VKS_RESIDENT_SYNC === "1" && request.method === "POST" &&
-    /^\/api\/v3\/collector\/[a-f0-9-]{36}\/(heartbeat|preview|upload|apply)$/.test(request.url);
+    /^\/api\/v3\/collector\/[a-f0-9-]{36}\/(pair|heartbeat|preview|upload|apply)$/.test(request.url);
   if (device) {
-    if (!/^Bearer vks_device_[a-f0-9]{64}$/.test(request.headers.authorization || "") ||
+    const pairing = request.url.endsWith("/pair");
+    const authorization = pairing ? /^Bearer vks_pair_[a-f0-9]{48}$/ : /^Bearer vks_device_[a-f0-9]{64}$/;
+    if (!authorization.test(request.headers.authorization || "") ||
         request.headers.cookie || request.headers.origin) {
       return fail(response, 401, "需要独立的采集设备凭据");
     }
-    const limit = request.url.endsWith("/upload") ? 128 * 1024 * 1024 :
+    if (pairing) {
+      const now = Date.now();
+      if (now >= pairWindow) { pairWindow = now + 60000; pairCount = 0; }
+      if (++pairCount > 60) return fail(response, 429, "配对请求过多，请稍后再试");
+    }
+    const limit = pairing ? 2048 : request.url.endsWith("/upload") ? 128 * 1024 * 1024 :
       request.url.endsWith("/heartbeat") ? 1024 : 12 * 1024 * 1024;
     if (!request.headers["content-length"] || Number(request.headers["content-length"]) > limit) {
       return fail(response, 413, "采集请求长度无效");
