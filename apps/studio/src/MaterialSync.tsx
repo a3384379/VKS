@@ -965,7 +965,7 @@ function SourcePanel({
               {html && target.format === "charge-handbook" && source.state.original_pending && (
                 <div className="ms-row">
                   <span>正文已比对，离线 HTML 原件仍为旧版。</span>
-                  {job && !paused && (
+                  {(job || state.resident) && !paused && (
                     <button disabled={busy || working || source.state.request_original}
                       title="上传整份手册以更新离线页面、样式和导航"
                       onClick={() => void run(() => action("original"))}>

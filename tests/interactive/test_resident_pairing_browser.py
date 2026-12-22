@@ -2,7 +2,8 @@ import json
 
 from playwright.sync_api import expect, sync_playwright
 
-from tests.interactive import test_materials
+from packages.collector.resident_watch import Watch
+from tests.interactive import test_materials, test_resident_sync
 from tests.interactive.test_native_documents import source_handbook
 from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
@@ -48,5 +49,28 @@ def test_resident_pairing_stays_separate_from_browser_grants(materials, tmp_path
         expect(panel.get_by_role("heading", name="Windows 常驻采集")).to_be_visible()
         expect(panel.get_by_role("button", name="选择 HTML 手册")).to_have_count(0)
         expect(panel.get_by_label("检查方式")).to_have_value("daily")
+        # Simulate an offline reader update without any Markdown changes.
+        client = test_resident_sync.connect(web, info["source_id"], info["token"])
+        path = tmp_path / "book.html"
+        watch = Watch(client, path, "handbook", tmp_path / "device", lambda _: None, reader=lambda p, _: p.read_bytes())
+        monkeypatch.setattr(watch.stop_batch, "wait", lambda _: False)
+        try:
+            for suffix in (b"", b"<!-- updated offline reader -->"):
+                path.write_bytes(source_handbook() + suffix)
+                watch.scan()
+                watch.tick()
+            panel.get_by_role("button", name="设备与记录", exact=True).click()
+            panel.get_by_role("button", name="自动同步", exact=True).click()
+            panel.get_by_role("button", name="更新 HTML 原件").click()
+            expect(panel.get_by_role("button", name="原件待更新")).to_be_disabled()
+            assert client.heartbeat()["request_original"]
+            watch.tick()
+            assert not client.heartbeat()["request_original"]
+            with service.db() as db:
+                row = db.get(test_resident_sync.SyncSource, info["source_id"])
+                assert row.history[0]["mode"] == "original" and not row.state["original_pending"]
+                assert row.settings["schedule"] == "daily" and row.state["resident"]
+        finally:
+            client.close()
         panel.get_by_role("button", name="暂停", exact=True).click()
         expect(panel.get_by_role("button", name="恢复", exact=True)).to_be_visible()
