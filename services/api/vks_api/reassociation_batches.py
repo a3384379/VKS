@@ -228,10 +228,48 @@ class ReassociationBatchService:
     def _sqlite_stamp(connection):
         return (
             connection.exec_driver_sql("PRAGMA main.data_version").scalar_one(),
-            connection.exec_driver_sql("SELECT total_changes()").scalar_one(),
+            connection.connection.driver_connection.total_changes,
         )
 
-    def management(self, actor, pid, aid, *, offset=0, limit=500, version=None, q=""):
+    def _initial_resources(self, s, actor, pid, analysis, first):
+        from .native_documents import complete_selection
+        from .prototype_previews import PrototypePreviews
+
+        links = self.engine.links
+        reading = links.reader.reading
+        choices, _ = reading.selections(s, analysis, None)
+        from .graph_material import graph_evidence
+
+        sources, directories = {}, {}
+        documents = links._rows(s, actor, pid, choices, types={"document"}, metadata_only=True)
+        normal = [(entity, row) for entity, row in documents if not graph_evidence(row)]
+        refs = {item["document_revision_id"] for item in first["sections"]} if first else set()
+        if refs and len(refs) <= 8 and all(reading.permissions(s, actor, pid)):
+            rows = [(entity, row) for entity, row in documents if row.id in refs]
+            if (len(rows) == len(refs) and all(row.metadata_json.get("section_revision_ids") for _, row in rows)
+                    and complete_selection(self.service, s, actor, pid, choices, [e.id for e, _ in rows])):
+                reading.preload_document_bodies(s, [row for _, row in rows])
+                if sum(len(row.content.encode()) for _, row in rows) <= 1048576:
+                    sources = {row.id: row.content for _, row in rows}
+
+        previews = PrototypePreviews(self.service)
+        for pack in links._packages(s, actor, pid, choices, kind="prototype")[:2]:
+            if pack.get("format") != "charge-prototype":
+                continue
+            try:
+                page = previews.studio_pages(actor, pid, analysis.id, None, pack["id"], None, None, None,
+                                             0, 100, directory=True, session=s)
+            except DomainError:
+                continue  # Let the normal directory request report its own failure.
+            if page["total"] == len(page["items"]):
+                directories[pack["id"]] = page["items"]
+        return {
+            "reference_sources": sources,
+            "reference_documents": links.document_entries(s, normal, {}, {}),
+            "directories": directories,
+        }
+
+    def management(self, actor, pid, aid, *, offset=0, limit=500, version=None, q="", include_scan=False):
         """List authorized binding metadata and scan-only targets in one read snapshot."""
         reading = ReadingService(self.service)
         with reading.db() as s:
@@ -269,7 +307,14 @@ class ReassociationBatchService:
                         "summary": bodies[initial["point_revision_id"]],
                         "sections": [{**c, "content": bodies[c["revision_id"]]} for c in initial["sections"]],
                     }
+            extra = {}
+            if include_scan and not offset and not needle:
+                from .prototype_scan import PrototypeScanService
+
+                extra.update(self._initial_resources(s, actor, pid, analysis, first))
+                extra["scan"] = PrototypeScanService(self.service).status(actor, pid, aid, session=s)
             return {
+                **extra,
                 "selection_version": analysis.selection_version,
                 "version": identity,
                 "total": total,
@@ -748,6 +793,7 @@ def install_reassociation_batches(app, service, actor, envelope):
     ):
         return envelope(request, shared.management(
             a, pid, analysis_set_id, offset=offset, limit=limit, version=version, q=q,
+            include_scan=request.headers.get("prefer") == "include-scan",
         ))
 
     @app.get(prefix + "/targets", response_model=PrototypeEnvelope[dict])

@@ -1555,13 +1555,29 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
             # Canvas navigation needs only the current workspace revision and
             # active work to poll. Full receipts retain their per-update checks.
-            if request.headers.get("prefer") == "return=minimal" and (
+            prefer = request.headers.get("prefer")
+            brief = prefer == "return=receipt-summary"
+            if brief and row:
+                # Keep actionable results inline. Never send historical update
+                # metadata until _status has checked each referenced revision.
+                result = _auto_result(row, None)
+                saved = {update["graph_key"] for update in result.get("updates", ())}
+                brief = (
+                    row.state == "succeeded" and bool(saved)
+                    and not row.input_json["auto_graph"].get("analyze_only")
+                    and all(item["graph_key"] in saved for item in result.get("previews", ()))
+                    and not any(item.get("choice_id") or item.get("kind") == "failed"
+                                for item in result.get("review", ()))
+                )
+            if (brief or prefer == "return=minimal") and (
                 not row or row.state in {"succeeded", "failed", "cancelled"}
             ):
                 if row:
                     _authorize_auto_job(service, s, a, str(pid), row)
                 snapshot = graph_snapshot(s, a, str(pid), str(analysis_set_id))
                 if snapshot:
+                    if brief:
+                        return envelope(request, None, graph_snapshot=snapshot, graph_receipt_available=bool(row))
                     return envelope(request, None, graph_snapshot=snapshot)
             meta = {}
             status = _status(service, s, a, str(pid), row, meta=meta) if row else None

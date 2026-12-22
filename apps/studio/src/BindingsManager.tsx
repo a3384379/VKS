@@ -69,9 +69,10 @@ const statusLabel = (b: ManagedBinding) =>
           ? "待定位"
           : "待重新关联";
 
-type DirectoryPage = Omit<ModulePage, "package_id"> & { package_artifact_id: string };
+export type DirectoryPage = Omit<ModulePage, "package_id"> & { package_artifact_id: string };
 
-async function prototypeMenu(path: string, packageId: string, signal: AbortSignal) {
+async function prototypeMenu(path: string, packageId: string, signal: AbortSignal, initial?: DirectoryPage[]) {
+  if (initial) return initial.map(({ package_artifact_id, ...page }) => ({ ...page, package_id: package_artifact_id }));
   const pages: ModulePage[] = [];
   let offset = 0;
   while (!signal.aborted) {
@@ -296,7 +297,7 @@ export function BindingsManager<T extends ManagedBinding>({
     if (!ready || !pagesPath || !menuIds) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void Promise.all(menuIds.split(":").map((id) => prototypeMenu(pagesPath, id, signal)))
+    void Promise.all(menuIds.split(":").map((id) => prototypeMenu(pagesPath, id, signal, index?.directories?.[id])))
       .then((rows) => {
         if (!signal.aborted) setDirectory({ ids: menuIds, pages: rows.flat(), failed: false });
       })
@@ -304,7 +305,7 @@ export function BindingsManager<T extends ManagedBinding>({
         if (!signal.aborted) setDirectory({ ids: menuIds, pages: [], failed: true });
       });
     return () => controller.abort();
-  }, [ready, pagesPath, menuIds]);
+  }, [ready, pagesPath, menuIds, index?.directories]);
   const needsInventory = !hasDirectory || menu?.failed ||
     packages.some((pack) => pack.format && pack.format !== "charge-prototype");
   useEffect(() => {

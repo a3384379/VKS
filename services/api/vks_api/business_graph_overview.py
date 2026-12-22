@@ -195,11 +195,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         from .versioning.graphs import graph_read_root, graph_revision, graph_workspace
         from .versioning.state_tree import StateTree
 
-        tree = StateTree(graphs.links.service.objects, s)
+        tree = StateTree.for_read(graphs.links.service.objects, s)
         root = graph_read_root(s, pid, release_id, aid)
         index = s.info.get("vks_graph_read_facts")
         batch = bool(index and index.project == pid and s.info.get("vks_read_only")
-                     and (summary or scene_sink is not None))
+                     and (summary or scene_sink is not None or graph_keys is None))
         if batch and root and graph_keys is None:
             index.prefetch_tree(graphs.links.service, s, actor.id, root)
         managed = graph_workspace(tree, pid, root)
@@ -224,9 +224,26 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             scoped_release = bool(selected_roots(service, s, pid, choices))
         if not scoped_release:
             choices, _ = graphs.reading.selections(s, analysis, release)
+        origin_rows = {}
+        pairs = set()
         if batch and pinned:
             s.info["vks_read_batch"] = True
             roots = index.prepare_history(s, {record["release_id"] for record in pinned.values()})
+            if include_checklist and aid and not summary and not construction:
+                from sqlalchemy import tuple_
+
+                from .versioning.models import GraphSelection
+
+                pairs = {(record["release_id"], key) for key, record in pinned.items()}
+                index.prepare_graphs(graphs.links.service, s, pairs)
+                origin_rows = {
+                    (row.release_id, row.graph_key): row
+                    for group in chunks(pairs, 400)
+                    for row in s.scalars(select(GraphSelection).where(
+                        GraphSelection.project_id == pid,
+                        tuple_(GraphSelection.release_id, GraphSelection.graph_key).in_(group),
+                    ))
+                }
             packages = package_root_ids(graphs.links.service, s, pid)
             selections = [choices, *(index.selections.get(key, {}) for key in roots)]
             graphs.reading.revision_rows(s, (selected[eid] for selected in selections
@@ -407,8 +424,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return {str(key) for doc, section, _ in unique_references for key in (doc, section)}
 
         if batch and full_source_access and pinned and aid:
-            from .graph_review_sources import required_inputs
             from .graph_progress_evidence import prepare_reviews
+            from .graph_review_sources import required_inputs
 
             inputs = []
             for plan in plans:
@@ -694,7 +711,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 # Source versions can predate the editable graph. Only reuse an exact readable scope.
                 from .versioning.models import GraphSelection
 
-                stored = s.get(GraphSelection, (pid, saved.id, plan.key))
+                stored = (origin_rows.get((saved.id, plan.key))
+                          if (saved.id, plan.key) in pairs
+                          else s.get(GraphSelection, (pid, saved.id, plan.key)))
                 origin_selection = graphs._selected_graphs(s, actor, pid, saved.id, None)
                 if stored and stored.payload_hash == record["payload_hash"] and not origin_selection:
                     # Reuse the validated archive, but project with the source version's permissions.

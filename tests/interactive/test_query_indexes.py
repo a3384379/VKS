@@ -58,6 +58,11 @@ def test_existing_sqlite_upgrade_adds_only_indexes_and_is_repeatable(materials):
         connection.exec_driver_sql("DROP INDEX ix_integration_request_checks")
         for table in ("integration_client", "integration_request"):
             connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN check_kind")
+        extra = {"document_reference_index": {"ix_reference_out_page", "ix_reference_in_page"},
+                 "evidence": {"ix_evidence_scope_id"}}
+        for names in extra.values():
+            for name in names:
+                connection.exec_driver_sql(f'DROP INDEX "{name}"')
         for name, _columns in INDEXES.values():
             connection.exec_driver_sql(f'DROP INDEX "{name}"')
     service.engine.dispose()
@@ -66,6 +71,8 @@ def test_existing_sqlite_upgrade_adds_only_indexes_and_is_repeatable(materials):
         with upgraded.engine.connect() as connection:
             assert immutable_rows(connection) == before
             assert "ix_integration_request_checks" in {idx["name"] for idx in inspect(connection).get_indexes("integration_request")}
+            for table, names in extra.items():
+                assert names <= {idx["name"] for idx in inspect(connection).get_indexes(table)}
             for table, (name, columns) in INDEXES.items():
                 index = next(row for row in inspect(connection).get_indexes(table) if row["name"] == name)
                 assert index["column_names"] == columns

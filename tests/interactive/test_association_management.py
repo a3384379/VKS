@@ -23,6 +23,11 @@ def test_combined_management_matches_full_and_stale_targets_without_duplicates(m
     response = web.get(path, params=params)
     assert response.status_code == 200, response.text
     page = response.json()["data"]
+    combined = web.get(path, params=params, headers={"Prefer": "include-scan"}).json()["data"]
+    assert {k: combined[k] for k in page} == page
+    assert "scan" in combined and "scan" not in page
+    for revision, content in combined["reference_sources"].items():
+        assert batch.engine.links.document(owner, pid, revision, aid, native=False)["content"] == content
     assert page["first_detail"] == first
     assert page["bindings"] == [{
         **first, "summary": "", "sections": [{"document_name": c["document_name"]} for c in first["sections"]]

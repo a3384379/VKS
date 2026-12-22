@@ -94,6 +94,8 @@ def test_canvas_status_omits_history_only_for_matching_draft_after_authorization
     minimal = {"Prefer": "return=minimal"}
     identity = graphs.import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
     assert graphs.data(web.get(path, headers=minimal))["state"] == "queued"
+    brief = {"Prefer": "return=receipt-summary"}
+    assert graphs.data(web.get(path, headers=brief))["state"] == "queued"
     before = web.get(summary).json()["meta"]["graph_snapshot"]
     service.process_job(identity)
     after = web.get(summary).json()["meta"]["graph_snapshot"]
@@ -106,6 +108,10 @@ def test_canvas_status_omits_history_only_for_matching_draft_after_authorization
         pytest.fail("stable canvas should not replay completed automatic updates")
 
     monkeypatch.setattr(graph_auto_evolution, "_status", no_history)
+    assert web.get(path, headers={**brief, **fixture["limited"]}).status_code == 403
+    receipt = web.get(path, headers=brief).json()
+    assert receipt["data"] is None and receipt["meta"]["graph_receipt_available"] is True
+    assert receipt["meta"]["graph_snapshot"] == after
     compact = web.get(path, headers=minimal).json()
     assert compact["data"] is None and compact["meta"]["graph_snapshot"] == after
 

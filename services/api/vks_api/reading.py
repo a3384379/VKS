@@ -522,6 +522,17 @@ def explanation_relation(row, policy):
     raise ValueError("Unknown explanation relation policy")
 
 
+def lookup_batches(session, values):
+    """Bound IN lists for scalar lookups, respecting older SQLite builds."""
+    size = 500
+    if session.bind.dialect.name == "sqlite":
+        import sqlite3
+
+        db = session.connection().connection.driver_connection
+        size = max(1, min(10000, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 100))
+    return chunks(values, size)
+
+
 def chunks(values, size=500):
     values = list(values)
     for start in range(0, len(values), size):
@@ -719,7 +730,7 @@ class ReadingService:
             analysis = s.get(Analysis, analysis_set_id)
             if not analysis or analysis.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到分析集合", 404)
-            batched = (s.info.get("vks_completion_batch") or s.info.get("vks_read_batch")) and s.bind.dialect.name == "sqlite"
+            batched = (s.info.get("vks_completion_batch") or s.info.get("vks_read_batch") or s.info.get("vks_read_only")) and s.bind.dialect.name == "sqlite"
             releases = s.info.setdefault("vks_analysis_releases", {}) if batched else {}
             if analysis.id not in releases:
                 releases[analysis.id] = s.scalar(release_query.where(Release.analysis_set_id == analysis.id))
@@ -782,7 +793,7 @@ class ReadingService:
             return index.selections, index
         if s.bind.dialect.name == "sqlite":
             maps = s.info.setdefault("vks_selection_maps", {}) if (
-                s.info.get("vks_completion_batch") or s.info.get("vks_read_batch")
+                s.info.get("vks_completion_batch") or s.info.get("vks_read_batch") or s.info.get("vks_read_only")
             ) else {}
             if analysis.id in maps:
                 return dict(maps[analysis.id]), None
@@ -890,7 +901,7 @@ class ReadingService:
         source, trace = self.permissions(s, actor, pid)
         if s.info.get("vks_read_only") and not (source and trace):
             artifact_ids = set()
-            for batch in chunks(selections.values()):
+            for batch in lookup_batches(s, selections.values()):
                 artifact_ids.update(s.scalars(select(Revision.artifact_id).where(
                     Revision.id.in_(batch), Revision.project_id == pid, Revision.artifact_id.is_not(None),
                 )))
@@ -905,7 +916,7 @@ class ReadingService:
             .where(Revision.project_id == pid, Entity.project_id == pid,
                    or_(Revision.artifact_id.is_(None), Artifact.project_id == pid))
         )
-        for batch in chunks(selections.values()):
+        for batch in lookup_batches(s, selections.values()):
             query = ownership.where(Revision.id.in_(batch))
             if source and trace:
                 for rid, eid in s.execute(query):
@@ -1030,7 +1041,7 @@ class ReadingService:
             retained.update({(model, key): row for key in ids
                              if (row := s.identity_map.get((model, (key,), None))) is not None})
             missing = [key for key in ids if (model, key) not in retained]
-            for batch in chunks(missing):
+            for batch in lookup_batches(s, missing):
                 for row in s.scalars(select(model).where(model.id.in_(batch))):
                     retained[(model, row.id)] = row
 
@@ -1065,8 +1076,7 @@ class ReadingService:
             if not missing or len(missing) > 5000:
                 break
             frontier = []
-            facts = s.info.get("vks_graph_read_facts")
-            for batch in chunks(missing, 5000 if facts and facts.releases else 500):
+            for batch in lookup_batches(s, missing):
                 for artifact in s.scalars(select(Artifact).where(Artifact.id.in_(batch))):
                     retained[(Artifact, artifact.id)] = artifact
                     frontier.append(artifact)
@@ -1084,7 +1094,7 @@ class ReadingService:
         options = (defer(Revision.inline_content),) if metadata_only else ()
         facts = s.info.get("vks_graph_read_facts")
         graph_batch = facts and facts.releases and s.info.get("vks_read_only")
-        for batch in chunks((rid for rid in ids if rid not in known), 10000 if graph_batch else 500):
+        for batch in lookup_batches(s, (rid for rid in ids if rid not in known)):
             if batch_projection:
                 # Binding preparation and commit both inspect artifact policy.
                 # Retain the exact joined rows in the current snapshot so every
@@ -1550,7 +1560,7 @@ class ReadingService:
                     )
                 )
             if snapshots:
-                for batch in chunks(visible.values()):
+                for batch in lookup_batches(s, visible.values()):
                     allowed.update(
                         s.scalars(
                             select(Revision.entity_id)
@@ -1581,7 +1591,7 @@ class ReadingService:
             if payload.get("service_key")
             else {}
         )
-        for batch in chunks(visible.values()):
+        for batch in lookup_batches(s, visible.values()):
             if check:
                 check()
             statement = (

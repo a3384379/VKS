@@ -551,3 +551,27 @@ def test_old_readonly_navigation_scope_is_conservative_without_affecting_owner_o
         metadata.pop("_export_navigation_scope_version")
         stored.input_json = metadata
     assert service.download_export(owner, pid, owned["id"])[0] == raw
+
+
+def test_large_script_navigation_keeps_unicode_order_and_repeated_text():
+    from vks_api.document_navigation import handbook_navigation
+
+    data = json.dumps({"one": {"path": "一.md"}, "two": {"path": "二.md"}}, ensure_ascii=False)
+    script = "/*nav*/" + "a" * (1024 * 1024)
+    raw = (f'<script type="application/json" id="source-data">{data}</script>'
+           f'<script>{script}</script><nav class="toc"><div class="toc-group" data-name="阅读">'
+           '<a class="toc-doc" data-doc="two"></a></div></nav>')
+    for html in (raw, raw + f"<script>{script}</script>"):
+        result = handbook_navigation(html.encode())
+        assert result["order"] == ["handbook/二.md", "handbook/一.md"]
+        assert result["categories"] == [{"name": "阅读", "paths": ["handbook/二.md"], "flat": True}]
+
+
+def test_legacy_directory_worker_matches_inline_reader(monkeypatch):
+    from vks_api import document_navigation as navigation
+
+    raw = ('<script type="application/json" id="source-data">{"a":{"path":"手册.md"}}</script>'
+           '<script>' + 'x' * (8 * 1024 * 1024) + '</script>').encode()
+    expected = navigation.handbook_navigation(raw, prefix="")
+    monkeypatch.setattr(navigation, "handbook_navigation", lambda *a, **kw: pytest.fail("inline fallback"))
+    assert navigation._legacy_directory(raw, prefix="") == expected

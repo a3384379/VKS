@@ -231,8 +231,12 @@ class PrototypeScanService:
             "diagnostics_restricted": not valid,
         }
 
-    def status(self, actor, pid, aid):
-        with self.service.db() as s:
+    def status(self, actor, pid, aid, *, session=None):
+        from contextlib import nullcontext
+
+        from .reading import ReadingService
+
+        with nullcontext(session) if session is not None else ReadingService(self.service).db() as s:
             self.service.require(s, actor, pid)
             # Author and requested analysis are filtered before any stored label/count.
             row = s.scalar(
@@ -246,7 +250,7 @@ class PrototypeScanService:
                 .limit(1)
             )
             if not row:
-                current = self._manifest(actor, pid, aid)
+                current = self._manifest(actor, pid, aid, session=s)
                 return {
                     "run": None,
                     "stored_progress": {
