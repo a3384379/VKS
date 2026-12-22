@@ -765,7 +765,7 @@ function SourcePanel({
   }
   async function delegate() {
     const prompt = source.paired
-      ? "Windows 连接成功后才会替换此来源的浏览器配对，保留原计划和历史。确认切换？"
+      ? "Windows 连接成功后才会替换此来源的浏览器配对，保留原计划和历史。生成一次性配对码？"
       : "仅授权所选文件。同步发生冲突时，来源文件将覆盖对应草稿内容。确认配对？";
     if (!window.confirm(prompt)) return;
     const result = await post<{ code: string; origin: string }>("pair-code", {
@@ -895,17 +895,18 @@ function SourcePanel({
               <strong>Windows 常驻采集</strong>
               <button className="ms-primary" disabled={busy || savingTime || !!editTiming}
                 onClick={() => void run(delegate)}>
-                {source.paired ? "切换到 Windows 采集器" : "生成配对码"}
+                生成 Windows 配对码
               </button>
               {installer && <a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位）</a>}
             </div>
             <p>{source.paired
-              ? "点击切换生成配对码。首次连接成功前，浏览器继续按原计划同步。"
+              ? "已安装采集器？生成配对码后，在采集器中选择「添加文件」。连接成功前，浏览器继续按原计划同步。"
               : "在采集器中选择「添加文件」，粘贴配对码并选择本机 HTML 文件。"}</p>
           </section>
         )}
         {tab !== "manual" && secret && !state.resident && (
           <div className="ms-resident">
+            <strong>Windows 一次性配对码</strong>
             <p>{source.paired && <>请选择原文件 {state.label}。</>}请在 5 分钟内使用，核对客户端显示的地址为 {collectorOrigin}。不要把配对码发给他人。</p>
             <div className="ms-row">
               <input type="password" readOnly autoComplete="off" aria-label="Windows 一次性配对码"
