@@ -54,3 +54,11 @@ VKS_COLLECTOR_ONLY=1 VKS_RESIDENT_SYNC=1 VKS_STUDIO_PORT=5193 VKS_SITES_GATEWAY_
 ## Windows 单文件免安装版
 
 将 VKS-Collector-Portable-x64.exe 放在当前用户可长期保留的目录，退出旧采集器后双击运行。无需安装 Python 或复制旧版 _internal 目录。程序每次启动在系统临时目录展开内置运行库，退出后清理。设备凭据仍由原 Windows 用户的 DPAPI 保护，不随 EXE 迁移。使用同一账户时保留原有连接，无需先解绑。若已开启登录自启，切换版本或移动 EXE 后需取消再勾选一次，以更新快捷方式。企业设备若限制临时目录运行，请联系管理员核查。
+
+## 独立 Sites 设备入口
+
+没有自有域名时，可用独立的公开 Worker 承载固定 HTTPS 地址。原 Studio Site 仍然仅所有者可见。将 `deploy/sites/collector-worker.mjs` 作为独立 Worker 的入口，禁止复制 Studio 静态文件、MCP 绑定或站点密钥。仅允许五个设备 POST 路径，拒绝浏览器来源与会话，忽略边缘服务的 __cf_bm，禁止转发 Cookie 和重定向。
+
+- 在 Mac 网关启用 VKS_RESIDENT_SYNC=1，设置 VKS_COLLECTOR_PROOF_FILE 指向独立的私有文件，内含随机 32 字节的小写十六进制表示。只将该值配置到设备 Worker 的 RELAY_KEY 机密。网关的证明路径只回答随机挑战，不读取业务数据。
+- 将两条到该网关的 HTTPS 隧道地址设置为设备 Worker 的 PRIMARY、STANDBY 机密。发送凭据前并行核验两条通道的主机名及随机挑战签名，仅向一个通过核验的通道发出写请求。没有通过核验的通道时返回 503，交由设备按原有断网恢复逻辑处理。
+- Studio 的 VKS_COLLECTOR_ORIGIN 填独立 Worker 固定地址。临时隧道地址变化后需更新 Worker 对应机密并重新发布。两条同时变化时，更新前会暂时离线，已配对设备不用改地址。平台的单请求大小限制仍适用。

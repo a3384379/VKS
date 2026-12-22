@@ -1,5 +1,5 @@
 import { createServer as createTLS } from "node:https";
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { constants, openSync, readFileSync, fstatSync, closeSync } from "node:fs";
 import { createServer, request as requestLocal } from "node:http";
 import { createInterface } from "node:readline";
@@ -59,10 +59,19 @@ function fail(response, status, message) {
 
 let pairWindow = 0, pairCount = 0;
 const {VKS_COLLECTOR_TLS_CERT: cert, VKS_COLLECTOR_TLS_KEY: key} = process.env;
+const proofFile = process.env.VKS_COLLECTOR_PROOF_FILE;
+const proofKey = proofFile ? readFileSync(proofFile, "utf8").trim() : "";
+if (proofFile && !/^[a-f0-9]{64}$/.test(proofKey)) throw Error("Invalid collector proof key");
 const server = collectorOnly && (cert || key)
   ? createTLS({cert: readFileSync(cert), key: readFileSync(key), minVersion: "TLSv1.2"})
   : createServer();
 server.on("request", (request, response) => {
+  if (proofKey && process.env.VKS_RESIDENT_SYNC === "1" && request.method === "GET" &&
+      /^\/collector-proof\/[a-f0-9-]{36}$/.test(request.url)) {
+    const signature = createHmac("sha256", proofKey)
+      .update(request.headers.host + "/" + request.url.split("/").pop()).digest("hex");
+    return response.writeHead(204, {"x-vks-proof": signature, "cache-control": "no-store"}).end();
+  }
   // Only an explicitly enabled, exact device route may bypass the Sites envelope.
   // Device authentication and lease checks happen in Studio. Never forward browser
   // cookies, Sites credentials, MCP identity or arbitrary proxy headers here.
