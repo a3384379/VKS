@@ -177,9 +177,12 @@ class VersionService:
 
     def _named(self, s, pid, release_id):
         release = s.get(Release, release_id, options=(defer(Release.manifest_json),))
+        facts = s.info.get("vks_graph_read_facts")
+        batched = facts and facts.project == pid and release_id in facts.releases
         if (
             release is None or release.project_id != pid or release.release_no.startswith("embed-dependency-")
-            or s.get(MaterialTrash, (pid, "purged_version", release_id)) is not None
+            or (release_id in facts.purged if batched else
+                s.get(MaterialTrash, (pid, "purged_version", release_id)) is not None)
         ):
             raise _missing()
         if release.storage_format == "state_root":

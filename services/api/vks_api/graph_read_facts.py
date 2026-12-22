@@ -88,6 +88,60 @@ class GraphReadFacts:
         self.new_members = set()
         self.new_outlines = {}
         self.new_evidence = set()
+        self.releases = {}
+        self.purged = set()
+        self.revisions = {}
+        self.witnesses = {}
+
+    def prefetch_tree(self, service, s, actor_id, root):
+        # The last overview contributes hashes only. Re-read the catalogue in
+        # this transaction and let the object store verify each requested blob.
+        from sqlalchemy import select
+        from .object_store import ObjectCatalog
+
+        previous, keys = getattr(service, "_graph_tree_hint", (None, ()))
+        if previous == (actor_id, self.project, root) and keys:
+            s.info["vks_graph_catalog"] = {row.hash: row for row in s.scalars(
+                select(ObjectCatalog).where(ObjectCatalog.hash.in_(keys), ObjectCatalog.stored_size <= 65536)
+            )}
+
+    def prepare_history(self, s, release_ids):
+        """Retain the exact ORM rows used by baseline, _named and _commit.
+        Purge status is valid only inside this read transaction.
+        """
+        from sqlalchemy import and_, select
+        from sqlalchemy.orm import defer
+
+        from .materials import MaterialTrash
+        from .models import Release
+        from .versioning.models import ProjectCommit, RetentionRoot
+
+        stmt = (select(Release, ProjectCommit, RetentionRoot, MaterialTrash.target_id)
+                .outerjoin(ProjectCommit, ProjectCommit.id == Release.commit_id)
+                .outerjoin(RetentionRoot, and_(RetentionRoot.kind == "commit", RetentionRoot.owner_id == ProjectCommit.id))
+                .outerjoin(MaterialTrash, and_(MaterialTrash.kind == "purged_version",
+                                              MaterialTrash.project_id == Release.project_id,
+                                              MaterialTrash.target_id == Release.id))
+                .where(Release.project_id == self.project, Release.id.in_(
+                    select(text("value")).select_from(text("json_each(:ids)"))))
+                .options(defer(Release.manifest_json)))
+        roots = set()
+        for release, commit, retention, purged in s.execute(stmt, {"ids": canonical(sorted(release_ids))}):
+            self.releases[release.id] = (release, commit, retention)
+            if purged:
+                self.purged.add(release.id)
+            if release.storage_format == "state_root":
+                roots.add(release.root_hash)
+        # Bound speculative memory. Missing pairs still go through _select,
+        # which checks the index and then resolves the actual tree.
+        if roots:
+            for root, entity, revision in s.execute(text("""
+                SELECT root, entity, revision FROM graph_read_selection
+                WHERE project=:project AND root IN (SELECT value FROM json_each(:roots))
+                LIMIT 50000
+            """), {"project": self.project, "roots": canonical(sorted(roots))}):
+                self.selections.setdefault(root, {})[entity] = revision
+        return roots
 
     def _select(self, s, root, entity_ids, resolve):
         requested = list(dict.fromkeys(entity_ids))

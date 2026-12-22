@@ -32,6 +32,7 @@ from .business_graphs import (
     review_evidence,
     selected_gap_status,
     stale_gap_inputs,
+    supplement_refs,
 )
 from .graph_progress_evidence import live_revisions, project_evidence
 from .graph_proofs import contradictory, proof_keys, proof_map, visible_proof
@@ -180,7 +181,7 @@ def workspace_checks(graphs, s, actor, pid, rid, keys):
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
                  summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
-                 invalidation_sink=None, include_checklist=True):
+                 invalidation_sink=None, include_checklist=True, include_assessments=True):
     if directory and (not summary or construction):
         from .service import DomainError
 
@@ -191,13 +192,16 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             workspace = s.get(StudioWorkspace, pid)
             if release or not workspace or workspace.analysis_set_id != aid or analysis.state == "frozen":
                 raise missing()
-        choices, _ = graphs.reading.selections(s, analysis, release)
-        current_ids = set(choices.values()) if aid else None
         from .versioning.graphs import graph_read_root, graph_revision, graph_workspace
         from .versioning.state_tree import StateTree
 
         tree = StateTree(graphs.links.service.objects, s)
         root = graph_read_root(s, pid, release_id, aid)
+        index = s.info.get("vks_graph_read_facts")
+        batch = bool(index and index.project == pid and s.info.get("vks_read_only")
+                     and (summary or scene_sink is not None))
+        if batch and root and graph_keys is None:
+            index.prefetch_tree(graphs.links.service, s, actor.id, root)
         managed = graph_workspace(tree, pid, root)
         pinned = {}
         if managed:
@@ -209,7 +213,25 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 pinned = {key: values[ref] for key, ref in refs.items()}
         payloads = {record["payload_hash"] for record in pinned.values()}
         outlines = {}
-        index = s.info.get("vks_graph_read_facts") if summary else None
+        # A scoped lookup of a frozen graph needs the menu roots and the
+        # precise cited revisions, not every entity in the historical project.
+        # Construction compares against the entire target selection.
+        scoped_release = bool(index and managed and graph_keys is not None and not construction
+                              and getattr(release, "graph_read", False))
+        if scoped_release:
+            service = graphs.links.service
+            choices = release.selections_for(tree, package_root_ids(service, s, pid))
+            scoped_release = bool(selected_roots(service, s, pid, choices))
+        if not scoped_release:
+            choices, _ = graphs.reading.selections(s, analysis, release)
+        if batch and pinned:
+            s.info["vks_read_batch"] = True
+            roots = index.prepare_history(s, {record["release_id"] for record in pinned.values()})
+            packages = package_root_ids(graphs.links.service, s, pid)
+            selections = [choices, *(index.selections.get(key, {}) for key in roots)]
+            graphs.reading.revision_rows(s, (selected[eid] for selected in selections
+                                             for eid in packages if selected.get(eid)))
+        current_ids = set(choices.values()) if aid else None
         full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
                                            for scope in ("source:read", "trace:read"))
         if index and summary:
@@ -239,7 +261,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return graphs.reading.selections(s, *saved_baseline(rid))[0]
 
         def snapshot_choices(rid, saved, entity_ids):
-            if rid != release_id and getattr(saved, "graph_read", False):
+            if (rid != release_id or scoped_release) and getattr(saved, "graph_read", False):
                 return saved.selections_for(tree, entity_ids)
             facts = s.info.get("vks_graph_read_facts")
             if facts and saved and saved.storage_format == "legacy_manifest":
@@ -359,7 +381,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def verify_evidence(rid, refs):
             refs = tuple(refs)
             _, saved = saved_baseline(rid)
-            if rid != release_id and getattr(saved, "graph_read", False):
+            if (rid != release_id or scoped_release) and getattr(saved, "graph_read", False):
                 revisions = graphs.reading.revision_rows(
                     s, (str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)),
                     metadata_only=True,
@@ -383,6 +405,20 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         @cache
         def source_ids():
             return {str(key) for doc, section, _ in unique_references for key in (doc, section)}
+
+        if batch and full_source_access and pinned and aid:
+            from .graph_review_sources import required_inputs
+            from .graph_progress_evidence import prepare_reviews
+
+            inputs = []
+            for plan in plans:
+                if plan.key in pinned:
+                    record = pinned[plan.key]
+                    required = required_inputs(record)
+                    proposal, _ = files(record["release_id"], plan.key)
+                    inputs.extend(ref for ref in proposal.graph.evidence if ref.key in required)
+                    inputs.extend(supplement_refs(record))
+            prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids())
 
         @cache
         def current_sources():
@@ -572,9 +608,13 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             if gaps and not summary:
                 display_evidence[plan.key] = projection.gap_evidence(by_chapter=False)
             if managed and projection and gaps:
-                evidence = review_evidence(graphs, s, actor, pid, choices, pinned[plan.key], projection.evidence)
-
                 record = pinned[plan.key]
+                if scoped_release:
+                    evidence = projection.evidence
+                    if extra := supplement_refs(record):
+                        evidence = evidence | verify_evidence(release_id, extra)
+                else:
+                    evidence = review_evidence(graphs, s, actor, pid, choices, record, projection.evidence)
                 if current_ids is not None:
                     from .graph_review_sources import proof_evidence
 
@@ -702,6 +742,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 visible_count += len(gaps)
                 if visible_count >= issue_limit:
                     break
+        if batch and managed and graph_keys is None:
+            graphs.links.service._graph_tree_hint = ((actor.id, pid, root), tree.read_keys())
         if directory:
             return GraphDirectory(
                 versioned=True if managed else None, analysis_set_id=aid, release_id=release_id,
@@ -713,7 +755,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             from .knowledge_assessments import project_assessment_states
 
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
-            if not summary:
+            if not summary and include_assessments:
                 project_assessment_states(graphs.previews.service, s, actor, pid, targets)
         for gap, status, detail in reviewed:
             gap.status = status
@@ -723,7 +765,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             gap.status = "已核实"
             if not summary:
                 gap.auto_updated = True
-        if not summary:
+        if not summary and include_assessments:
             from .knowledge_assessments import project_legacy_states
 
             # Apply once, after supplement, review and proof precedence has

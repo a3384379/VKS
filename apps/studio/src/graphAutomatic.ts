@@ -71,10 +71,11 @@ export function useGraphAutomatic(
   requestedRun = "",
   account = "",
   navigation?: GraphResult<GraphGapOverview>,
+  includeReceipt = false,
 ) {
   const path = enabled && project && analysis ? `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic` : "";
   const scope = path && `${account}:${path}:${analysis}:${requestedRun}`;
-  const compact = !!navigation && !requestedRun;
+  const compact = !!navigation && !requestedRun && !includeReceipt;
   const [checkpoint, setCheckpoint] = useState<{ scope: string; snapshot: string }>();
   const [run, setRun] = useState<{ scope: string; value: GraphAutoRun }>();
   const [startedAnalysis, setStartedAnalysis] = useState<{ scope: string; id: string }>();
@@ -177,11 +178,14 @@ export function useGraphAutomatic(
         headers: compact && !id ? { Prefer: "return=minimal" } : undefined,
       }).then(({ data: value, meta }) => {
         if (request.signal.aborted) return;
-        if (compact && !id && typeof meta.graph_snapshot === "string") {
+        if (compact && !id && !value?.id && typeof meta.graph_snapshot === "string") {
           setCheckpoint({ scope, snapshot: meta.graph_snapshot });
           return;
         }
         receive(value, true, typeof meta.graph_updates_sequence === "number" ? meta.graph_updates_sequence : undefined);
+        if (includeReceipt && !id && typeof meta.graph_snapshot === "string") {
+          setCheckpoint({ scope, snapshot: meta.graph_snapshot });
+        }
         setFailure(undefined);
         if (active && pollingPaused.current && graphRunActive(value ?? undefined)) setPollRetry((retry) => retry + 1);
       }).catch(() => {});
@@ -194,7 +198,7 @@ export function useGraphAutomatic(
     };
   // Scope includes the request identity. The current callback is read through a ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, compact]);
+  }, [scope, compact, includeReceipt]);
 
   useEffect(() => {
     if (!path || !latestRunId || !graphRunActive(current)) return;

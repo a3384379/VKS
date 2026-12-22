@@ -229,7 +229,7 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             overview_pattern = "**/business-graphs/gaps/overview?*"
 
             def delay_gap_overview(route):
-                if "summary=true" in route.request.url:
+                if "construction=true" not in route.request.url:
                     route.continue_()
                 else:
                     pending.append(route)
@@ -237,7 +237,7 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             page.route(overview_pattern, delay_gap_overview)
             try:
                 with page.expect_request(
-                    lambda request: "/gaps/overview?" in request.url and "summary=true" not in request.url
+                    lambda request: "/gaps/overview?" in request.url and "summary=true" in request.url and "construction=true" in request.url
                 ):
                     adoption.get_by_role("button", name="接入并保存记录", exact=True).click()
                 expect(adoption).to_have_count(0)

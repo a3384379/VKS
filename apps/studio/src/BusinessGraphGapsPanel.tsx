@@ -3,12 +3,12 @@ import { GapEvidenceList } from "./GapEvidenceList";
 import { GraphReviewDetails } from "./GraphReviewDetails";
 import { api, mutation } from "../../web/src/api";
 import { GraphGapComparison } from "./GraphGapComparison";
-import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow } from "./GraphInspection";
+import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow, type InspectionCache } from "./GraphInspection";
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, Clipboard, Download, Eye, Search, Upload, X } from "lucide-react";
 import {
-  graphOverviewPath,
+  graphOverviewPath, graphReads, type GraphResult,
   groupGraphModules,
   useGraphResource,
   type GraphGapItem,
@@ -60,7 +60,8 @@ function closeMenuOnBlur(event: FocusEvent<HTMLDetailsElement>) {
   if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
 }
 
-function GapPromptExport({ overview, project, projectName, onStatus }: {
+function GapPromptExport({ overview, project, projectName, onStatus, prepare }: {
+  prepare?: () => void;
   overview: GraphGapOverview;
   project: string;
   projectName: string;
@@ -68,8 +69,8 @@ function GapPromptExport({ overview, project, projectName, onStatus }: {
 }) {
   const promptDetails = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false);
-  const prompt = useMemo(() => open ? buildBusinessGraphGapPrompt(overview, projectName, project) : "",
-    [open, overview, projectName, project]);
+  const prompt = useMemo(() => open && !prepare ? buildBusinessGraphGapPrompt(overview, projectName, project) : "",
+    [open, overview, projectName, project, prepare]);
 
   async function copyPrompt() {
     if (!prompt) return;
@@ -93,9 +94,9 @@ function GapPromptExport({ overview, project, projectName, onStatus }: {
   }
 
   return <details ref={promptDetails} className="graph-gap-action-menu graph-gap-overview-prompt"
-    onToggle={(event) => setOpen(event.currentTarget.open)} onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
+    onToggle={(event) => { setOpen(event.currentTarget.open); if (event.currentTarget.open) prepare?.(); }} onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
     <summary><Download size={15} aria-hidden="true" /> 导出 <ChevronDown size={14} aria-hidden="true" /></summary>
-    {open && <div className="graph-gap-menu-content">
+    {open && !prepare && <div className="graph-gap-menu-content">
       {overview.versioned && overview.analysis_set_id && overview.modules.some(m =>
         !m.checklist_release_id && m.gaps.some(g => g.status !== "已核实")) &&
         <p>部分问题尚无对应保存版，已从本次清单排除。请先保存当前版本再生成完整清单。</p>}
@@ -119,18 +120,22 @@ function assessmentText(item: NonNullable<GraphGapItem["assessment_state"]>) {
   return `${outcome} · ${validity}`;
 }
 
+function openCount(module: GraphGapModule, gaps = module.gaps) {
+  return module.open_gap_count ?? gaps.filter(g => g.status !== "已核实").length;
+}
+
 function gapsInMode(module: GraphGapModule, mode: Mode, audit?: InspectionRow): GraphGapItem[] | null {
   const gaps = module.gaps.filter(({ status }) => status !== "已核实");
   switch (mode) {
     case "all": return module.gaps;
     case "unavailable": return module.has_graph ? null : [];
-    case "no-gaps": return module.has_graph && !gaps.length && audit?.complete ? [] : null;
+    case "no-gaps": return module.has_graph && !openCount(module) && audit?.complete ? [] : null;
     case "missing": return audit?.counts.graph_missing ? gaps : null;
     case "incomplete": return audit?.counts.incomplete_flow ? gaps : null;
     case "review": return audit?.counts.review ? gaps : null;
     case "todo": if (!module.has_graph || (audit && !audit.complete)) return gaps;
   }
-  return gaps.length ? gaps : null;
+  return openCount(module) ? gaps : null;
 }
 
 function searchModules(modules: GraphGapModule[], mode: Mode, query: string, scope?: ReadonlySet<string>, audits?: Map<string, InspectionRow>) {
@@ -193,7 +198,27 @@ function graphPosition(overview: GraphGapOverview, module: GraphGapModule, locat
   };
 }
 
+type Details = {
+  path: string;
+  cache: ReturnType<typeof graphReads<GraphGapOverview>>;
+  onRead?: (sequence: number) => void;
+};
+
+function useModuleDetails(details?: Details, key?: string) {
+  const path = details && key ? `${details.path}&graph_key=${encodeURIComponent(key)}` : "";
+  const [attempt, setAttempt] = useState(0);
+  const result = useGraphResource<GraphGapOverview>(path, attempt, 0, details?.onRead, details?.cache);
+  if (!path) return {};
+  if (result.phase === "ready" && result.data.modules.some(m => m.graph_key === key)) return { data: result.data };
+  return { notice: result.phase === "loading" ? <p role="status">正在读取模块缺口…</p> :
+    <p role="alert">模块缺口暂时无法读取 <button type="button" onClick={() => {
+      details?.cache.ready.delete(path);
+      setAttempt(n => n + 1);
+    }}>重试</button></p> };
+}
+
 function ModuleGaps({
+  details,
   module,
   gaps,
   overview,
@@ -204,6 +229,7 @@ function ModuleGaps({
   audit, onInspect, failed,
   onNavigate,
 }: {
+  details?: Details;
   module: GraphGapModule;
   gaps: GraphGapItem[];
   overview: GraphGapOverview;
@@ -218,14 +244,17 @@ function ModuleGaps({
   const detailsId = useId();
   const [expanded, setExpanded] = useState(false);
   const release = module.source_release_id || module.release_id || overview.release_id || "";
-  const open = module.gaps.filter(({ status }) => status !== "已核实").length;
+  const open = openCount(module);
+  const detail = useModuleDetails(details, expanded ? module.graph_key : undefined);
+  const expandable = details ? open > 0 : gaps.length > 0;
+  const items = detail.data?.modules.find(m => m.graph_key === module.graph_key)?.gaps.filter(g => g.status !== "已核实") ?? gaps;
   return (
     <li className="graph-gap-overview-module">
       <div className="graph-gap-module-row" data-selected={selected || undefined}>
         {onToggle && <input type="checkbox" aria-label={`选择模块：${module.module_label}`}
           checked={selected} disabled={disabled} onChange={onToggle} />}
         <h3>
-          {gaps.length > 0 ? (
+          {expandable ? (
             <button type="button" aria-expanded={expanded} aria-controls={detailsId}
               onClick={() => setExpanded((value) => !value)}>
               <ChevronRight size={16} aria-hidden="true" />
@@ -254,9 +283,10 @@ function ModuleGaps({
           {module.has_graph ? <Eye size={14} aria-hidden="true" /> : <ArrowRight size={14} aria-hidden="true" />}
         </button>
       </div>
-      {gaps.length > 0 && (
+      {expandable && (
         <ul id={detailsId} className="graph-gap-overview-items" hidden={!expanded} role="list">
-          {expanded && gaps.map((gap) => (
+          {detail.notice && <li>{detail.notice}</li>}
+          {expanded && items.map((gap) => (
             <li key={gap.gap_id || gap.key}>
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
@@ -344,6 +374,7 @@ export default function BusinessGraphGapsPanel({
   project,
   projectName,
   scope,
+  summary, refreshSummary, inspectionCache,
   refreshKey = 0,
   assessmentRevision,
   onRead,
@@ -366,6 +397,9 @@ export default function BusinessGraphGapsPanel({
   project: string;
   projectName: string;
   scope: GraphScope;
+  summary?: GraphResult<GraphGapOverview>;
+  refreshSummary?: () => void;
+  inspectionCache?: InspectionCache;
   refreshKey?: number;
   assessmentRevision?: number;
   onRead?: (sequence: number) => void;
@@ -404,25 +438,34 @@ export default function BusinessGraphGapsPanel({
   const [aiTarget, setAiTarget] = useState<string>();
   const [batchRunId, setBatchRunId] = useState<string>();
   const [findingsDisclosure, setFindingsDisclosure] = useState<{ runId: string; open: boolean }>();
-  const response = useGraphResource<GraphGapOverview>(
-    graphOverviewPath(project, scope),
-    retry,
-    `${refreshKey}:${assessmentRevision}`,
-    onRead,
-  );
-  const overview = response.phase === "ready" ? response.data : undefined;
-  const [compare, setCompare] = useState(false);
-  const [editions, setEditions] = useState<GraphGapModule[]>();
-  const [inspectKeys, setInspectKeys] = useState<string[]>();
-  const inspection = useInspection(project, scope, `${refreshKey}:${assessmentRevision}:${retry}:${automatic?.id}:${automatic?.state}`,
-    Boolean(overview) && !graphRunActive(automatic));
-  const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
-  const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
-  const busy = reviewing || workspaceBusy || assessing || savingPreviews || graphRunActive(automatic);
   const findingsRun = automatic?.analyze_only && ["analysis_ready", "preview_ready", "applied", "partial"].includes(automatic.state)
     ? automatic : undefined;
   const currentDisclosure = findingsDisclosure?.runId === findingsRun?.id ? findingsDisclosure : undefined;
   const showFindings = !!findingsRun && (currentDisclosure?.open ?? findingsRun.id === startedAnalysisId);
+  const [compare, setCompare] = useState(false);
+  const [exportRequested, setExportRequested] = useState(false);
+  const path = graphOverviewPath(project, scope);
+  const needsFull = !summary || exportRequested || compare || mode === "all" || !!query.trim() ||
+    showFindings || !!currentDisclosure;
+  const version = `${refreshKey}:${assessmentRevision}:${retry}`;
+  const full = useGraphResource<GraphGapOverview>(needsFull ? path : "", retry, version, onRead, path);
+  const response = summary ?? full;
+  const complete = needsFull && full.phase === "ready";
+  const overview = response.phase === "ready" ? complete ? full.data : response.data : undefined;
+  const cache = useMemo(() => graphReads<GraphGapOverview>(), [path, version, summary]);
+  const details = summary && !complete ? { path, cache, onRead } : undefined;
+  const preview = useModuleDetails(details, gapPreview);
+  function reload() {
+    setRetry(n => n + 1);
+    refreshSummary?.();
+  }
+  const [editions, setEditions] = useState<GraphGapModule[]>();
+  const [inspectKeys, setInspectKeys] = useState<string[]>();
+  const inspection = useInspection(project, scope, `${refreshKey}:${assessmentRevision}:${retry}:${automatic?.id}:${automatic?.state}`,
+    Boolean(overview) && !graphRunActive(automatic), inspectionCache);
+  const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
+  const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
+  const busy = reviewing || workspaceBusy || assessing || savingPreviews || graphRunActive(automatic);
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
   const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules ?? [];
@@ -439,7 +482,7 @@ export default function BusinessGraphGapsPanel({
     if (!overview?.analysis_set_id || reviewing) return;
     const targets = single ? [single.module] : retry
       ? choices.filter(m => retryGaps.has(m.graph_key))
-      : selectedGraphs.filter(m => m.gaps.some(g => g.status !== "已核实"));
+      : selectedGraphs.filter(m => openCount(m) > 0);
     const unfinished = new Map<string, string[]>();
     if (!targets.length) {
       setReviewNotice("所选图谱没有待核实的缺口。");
@@ -472,7 +515,7 @@ export default function BusinessGraphGapsPanel({
     } finally {
       setRetryGaps(unfinished);
       setReviewing(false);
-      setRetry(value => value + 1);
+      reload();
     }
   }
   const allSelected = choices.length > 1 && selected.length === choices.length;
@@ -487,7 +530,7 @@ export default function BusinessGraphGapsPanel({
   const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
   const shownChecks = modules.reduce((total, row) => total + countChecks(inspection.rows?.get(row.module.graph_key)), 0);
   const pendingReview = modules.reduce((total, row) => total + row.gaps.filter(gap => gap.status === "待验证").length, 0);
-  const shownGaps = modules.reduce((total, row) => total + row.gaps.filter(gap => gap.status !== "已核实").length, 0);
+  const shownGaps = modules.reduce((total, row) => total + openCount(row.module, row.gaps), 0);
   useEffect(() => {
     const node = modal.current;
     node?.showModal();
@@ -557,7 +600,7 @@ export default function BusinessGraphGapsPanel({
       {response.phase === "failed" && (
         <div className="graph-gap-overview-note" role="alert">
           图谱资料缺口暂时无法读取
-          <button type="button" onClick={() => setRetry((value) => value + 1)}>重试</button>
+          <button type="button" onClick={reload}>重试</button>
         </div>
       )}
       {overview && (
@@ -585,7 +628,7 @@ export default function BusinessGraphGapsPanel({
                   {dialog ? "在关联管理分析缺口" : "查看当前分析"}
                 </button>}
                 {(overview.gap_count > 0 || overview.available_count < overview.module_count) && (
-                  <GapPromptExport overview={overview} project={project} projectName={projectName} onStatus={setStatus} />
+                  <GapPromptExport prepare={complete ? undefined : () => setExportRequested(true)} overview={overview} project={project} projectName={projectName} onStatus={setStatus} />
                 )}
               </div>
             </div>
@@ -667,9 +710,11 @@ export default function BusinessGraphGapsPanel({
                 {showFindings ? "收起补齐清单" : "查看补齐清单"}
               </button>} />}
           </section>
-          {compare && overview.analysis_set_id && <GraphGapComparison project={project} current={overview}
+          {needsFull && !complete && (full.phase === "loading" ? <p role="status">正在读取全部缺口详情…</p> :
+            <p role="alert">缺口详情暂时无法读取 <button type="button" onClick={reload}>重试</button></p>)}
+          {complete && compare && overview.analysis_set_id && <GraphGapComparison project={project} current={overview}
             key={JSON.stringify([project, overview.analysis_set_id, refreshKey, assessmentRevision])} />}
-          {findingsRun && (showFindings || currentDisclosure) && <div id={findingsId} hidden={!showFindings}>
+          {complete && findingsRun && (showFindings || currentDisclosure) && <div id={findingsId} hidden={!showFindings}>
             {showFindings && <CoverageAnalysis project={project} id={findingsRun.id} labels={labels} busy={busy}
               onGenerate={onGeneratePreviews ? (keys) => void generate(keys) : undefined} />}
             <GraphGapFindingsPanel key={findingsRun.id} project={project} projectName={projectName}
@@ -678,13 +723,13 @@ export default function BusinessGraphGapsPanel({
                 findingsButton.current?.focus();
               }} />
           </div>}
-          <section className="graph-gap-overview-results" aria-label="模块缺口清单">
+          {(complete || (!query.trim() && mode !== "all")) && <section className="graph-gap-overview-results" aria-label="模块缺口清单">
             {(showSelectAll || showResultCount) &&
               <div className="graph-gap-results-header">
                 {showSelectAll && <ScopeCheckbox label="全选当前结果" showLabel
                   keys={visibleKeys} selection={selection} disabled={busy} onToggle={toggleSelection} />}
                 {showResultCount &&
-                  <p role="status">当前显示 {modules.length} 个模块 · {shownGaps - pendingReview} 处待补资料{pendingReview > 0 && ` · ${pendingReview} 处待验证`}{!dialog && shownChecks > shownGaps && ` · ${shownChecks} 项待完善`}</p>}
+                  <p role="status">当前显示 {modules.length} 个模块 · {complete ? `${shownGaps - pendingReview} 处待补资料` : `${shownGaps} 处资料缺口`}{pendingReview > 0 && ` · ${pendingReview} 处待验证`}{!dialog && shownChecks > shownGaps && ` · ${shownChecks} 项待完善`}</p>}
               </div>}
             {!overview.modules.length ? (
               <p role="status">当前范围没有可查看的模块图谱。</p>
@@ -701,14 +746,14 @@ export default function BusinessGraphGapsPanel({
                 filter={query.trim() || filteredModule?.id || ""}
                 positionKey={`gaps:${project}:${new URLSearchParams(scope)}`}
                 renderSummary={(rows) => {
-                  const count = rows.reduce((total, row) => total + row.gaps.filter(({ status }) => status !== "已核实").length, 0);
+                  const count = rows.reduce((total, row) => total + openCount(row.module, row.gaps), 0);
                   const pending = rows.reduce((sum, row) => sum + countChecks(inspection.rows?.get(row.module.graph_key)), 0);
                   return `${rows.length} 个模块 · ${count} 处待补资料${pending ? ` · ${pending} 项待完善` : ""}`;
                 }}
                 renderGroupControl={canSelect ? (group, rows) => <ScopeCheckbox label={`选择分组：${group.label}`}
                   keys={rows.map(({ module }) => module.graph_key)}
                   selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
-                renderRow={({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
+                renderRow={({ module, gaps }) => <ModuleGaps details={details} key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
                   audit={inspection.rows?.get(module.graph_key)} failed={inspection.failed}
                   onInspect={() => setInspectKeys([module.graph_key])}
@@ -717,7 +762,7 @@ export default function BusinessGraphGapsPanel({
                   onToggle={canSelect ? () => toggleSelection([module.graph_key]) : undefined} />}
               />
             )}
-          </section>
+          </section>}
           {editions && overview.analysis_set_id && <GraphEditions project={project} analysis={overview.analysis_set_id}
             modules={editions} close={() => setEditions(undefined)} />}
           {inspectKeys && <InspectionDetails key={inspection.key} project={project} scope={scope} keys={inspectKeys}
@@ -727,14 +772,14 @@ export default function BusinessGraphGapsPanel({
             }} />}
           {gapPreviewModule && <ReferenceDialog title={`${gapPreviewModule.module_label} · 资料缺口预览`}
             className="graph-gap-saved-preview" onClose={() => setGapPreview(undefined)}>
-            <GraphGapFindingsPanel key={gapPreviewModule.graph_key} project={project} projectName={projectName}
-              overview={overview} moduleKey={gapPreviewModule.graph_key} onSource={(target) => {
+            {preview.notice ?? <GraphGapFindingsPanel key={gapPreviewModule.graph_key} project={project} projectName={projectName}
+              overview={preview.data ?? overview} moduleKey={gapPreviewModule.graph_key} onSource={(target) => {
                 setGapPreview(undefined);
                 onNavigate(target);
               }} onLocate={(location) => {
                 setGapPreview(undefined);
                 previewGraph(graphPosition(overview, gapPreviewModule, location), gapPreviewModule.menu);
-              }} />
+              }} />}
           </ReferenceDialog>}
           {aiModule && canSelect && <Suspense fallback={<p role="status">正在读取图谱生成设置…</p>}>
             <ModuleGraphGeneration smart={aiModule.has_graph ? () => {
@@ -743,7 +788,7 @@ export default function BusinessGraphGapsPanel({
             } : undefined} project={project} scope={scope} module={aiModule} onClose={() => setAiTarget(undefined)}
               onSaved={(saved) => {
                 setAiTarget(undefined);
-                setRetry(n => n + 1);
+                reload();
                 setStatus(saved.scenario_key ? "已保存新增场景。" : "已保存图谱。");
               }} />
           </Suspense>}

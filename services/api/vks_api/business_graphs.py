@@ -529,10 +529,10 @@ class BusinessGraphService:
         )
         return (analysis, release, choices, *result) if result else None
 
-    def _load(self, s, actor, pid, release_id, graph_key=None, *, entry_target=None, include_impacts=False, pinned=True):
+    def _load(self, s, actor, pid, release_id, graph_key=None, *, entry_target=None, include_impacts=False, pinned=True, narrow=False):
         selection = self._selected_graphs(s, actor, pid, release_id, None) if pinned else None
         if selection:
-            return self._load_selection(s, actor, pid, selection, graph_key, entry_target=entry_target)
+            return self._load_selection(s, actor, pid, selection, graph_key, entry_target=entry_target, narrow=narrow)
         analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
         choices, _ = self.reading.selections(s, analysis, release)
         loaded = self._project_in_release(
@@ -540,7 +540,7 @@ class BusinessGraphService:
         )
         return (analysis, release, choices, *loaded) if loaded else None
 
-    def _project_in_release(self, s, actor, pid, release, choices, graph_key, *, entry_target=None, include_impacts=False):
+    def _project_in_release(self, s, actor, pid, release, choices, graph_key, *, entry_target=None, include_impacts=False, narrow=False):
         from .business_graph_generation import load_generated_graph
 
         def resolve_page(menu):
@@ -549,11 +549,21 @@ class BusinessGraphService:
                 return page
             return None
 
+        def evidence(refs):
+            # Impact targets belong to this same release but can cite different
+            # chapters. Reuse the package roots and resolve their own evidence.
+            if narrow and getattr(release, "graph_read", False):
+                ids = {str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)}
+                entities = {entity for _, entity in _document_entities(s, pid, ids)}
+                selected = release.selections_for(release.state_tree, entities)
+                return self._evidence(s, actor, pid, selected, refs)
+            return self._evidence(s, actor, pid, choices, refs)
+
         generated = load_generated_graph(self.directory, pid, release, graph_key, session=s, objects=self.links.service.objects)
         return self._project_graph(
             generated,
             lambda: load_saved_graph(self.directory, pid, release, graph_key),
-            lambda refs: self._evidence(s, actor, pid, choices, refs),
+            evidence,
             resolve_page,
             lambda: load_impact_sidecar(self.directory, pid, release, graph_key) if include_impacts else None,
         )
@@ -1048,7 +1058,7 @@ class BusinessGraphService:
                     )
         return result
 
-    def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None, positions=None):
+    def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None, positions=None, narrow=False):
         pages = {}
         packages = None
 
@@ -1057,7 +1067,7 @@ class BusinessGraphService:
             if selection:
                 target = self._load_selection(s, actor, pid, selection, key)
                 return target[4] if target else None
-            target = self._project_in_release(s, actor, pid, release, choices, key)
+            target = self._project_in_release(s, actor, pid, release, choices, key, narrow=narrow)
             return target[1] if target else None
 
         def resolve(ref):
@@ -1150,13 +1160,16 @@ def install_business_graphs(app, service, actor, envelope):
     def business_graph_gap_overview(
         pid: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
-        construction: bool = False, summary: bool = False, directory: bool = False,
+        construction: bool = False, summary: bool = False, directory: bool = False, graph_key: GraphKey | None = None,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
         service = graphs.links.service
 
-        with graphs.reading.db() as s, read_facts(s, str(pid), enabled=summary) as facts:
-            result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, directory=directory, session=s)
+        with graphs.reading.db() as s, read_facts(s, str(pid)) as facts:
+            result = gap_overview(
+                graphs, a, str(pid), rid, aid, construction=construction, summary=summary,
+                directory=directory, session=s, graph_keys={graph_key} if graph_key else None,
+            )
             if rid and result.versioned and not summary:
                 checks = workspace_checks(graphs, s, a, str(pid), rid, {m.graph_key for m in result.modules if m.has_graph})
                 for module in result.modules:
