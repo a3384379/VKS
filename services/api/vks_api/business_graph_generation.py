@@ -19,9 +19,8 @@ from sqlalchemy import select, text
 from packages.private_files import write_private_file
 
 from . import ai_gateway
-from .business_graph_append import append_inputs, append_scenarios
+from .business_graph_append import append_inputs, append_scenarios, check_append_capacity
 from .business_graph_contracts import (
-    MAX_GRAPH_SCENARIOS,
     MAX_SCENE_STEPS,
     BusinessGraphInput,
     GraphDataObjectInput,
@@ -258,12 +257,16 @@ class LegacyGraphArchive(GraphRecord):
 GRAPH_ARCHIVE = TypeAdapter(StoredGraphProposal | LegacyGeneratedGraphArchive | LegacyGraphArchive)
 
 
-def encode_graph_archive(proposal):
+def check_archive_size(title, size):
     from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 
+    if size > MAX_GRAPH_ARCHIVE_BYTES:
+        raise DomainError("VKS_LIMIT_EXCEEDED", f"「{title}」的图谱归档超过保存上限（{MAX_GRAPH_ARCHIVE_BYTES} 字节），请拆分模块", 413)
+
+
+def encode_graph_archive(proposal):
     raw = proposal.model_dump_json(exclude={"added_scenario_keys"}).encode()
-    if len(raw) > MAX_GRAPH_ARCHIVE_BYTES:
-        raise DomainError("VKS_LIMIT_EXCEEDED", f"「{proposal.graph.title}」的图谱归档超过保存上限，请缩小资料范围后重试", 413)
+    check_archive_size(proposal.graph.title, len(raw))
     return raw
 
 
@@ -381,7 +384,7 @@ def load_generated_graph(directory, pid, release, graph_key, *, session=None, ob
     path = graph_revision_path(directory, release.id, graph_key, revision_id) if revision_id else (
         generated_graph_path(directory, release.id, graph_key)
     )
-    record = load_graph_file(path, StoredGraphProposal)
+    record = load_graph_file(path, StoredGraphProposal, archive=True)
     if record and (
         str(record.graph.project_id), str(record.graph.release_id), record.graph.manifest_sha256, record.graph.graph_key
     ) == (pid, release.id, release.manifest_sha256, graph_key) and (not revision_id or record.preview_id == revision_id):
@@ -1058,20 +1061,20 @@ class GraphGenerator:
         if loaded is None:
             raise DomainError("VKS_FORBIDDEN", "当前图谱无法完整读取", 403)
         base = loaded[4].graph
-        if not scoped and len(base.scenarios) >= MAX_GRAPH_SCENARIOS:
-            raise DomainError("VKS_LIMIT_EXCEEDED", "此图谱的业务场景数量已达上限", 413)
         GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True,
                                                      selection=selection if selected else None)
         active = selected or load_generated_graph(
             self.graphs.directory, pid, target.release, key, session=s, objects=self.service.objects,
         )
+        if not scoped:
+            check_append_capacity(base)
         return base, active.inputs if active else base.evidence
 
     def _generation_target(self, s, actor, pid, key, form):
         return self._generation_context(s, actor, pid, key, form)[0]
 
     def _generation_context(self, s, actor, pid, key, form):
-        base = None
+        base, existing_inputs = None, ()
         append = form.operation == "append"
         if append and not form.release_id:
             raise DomainError("VKS_INVALID_INPUT", "请先打开要新增场景的已保存版本", 422)
@@ -1079,15 +1082,15 @@ class GraphGenerator:
         if append:
             if not form.instruction.strip():
                 raise DomainError("VKS_INVALID_INPUT", "请填写要新增的业务场景或流程", 422)
-            base, _ = self._append_base(s, actor, pid, key, target, scoped=bool(form.scene_key))
+            base, existing_inputs = self._append_base(s, actor, pid, key, target, scoped=bool(form.scene_key))
             if form.scene_key:
                 focus(base, form)
-        return target, base
+        return target, base, existing_inputs
 
     def generate(self, actor, pid, key, form, *, execution=None):
         started = time.monotonic()
         with self.graphs.reading.db() as s:
-            target, base = self._generation_context(s, actor, pid, key, form)
+            target, base, existing_inputs = self._generation_context(s, actor, pid, key, form)
             direction = form.instruction.strip()
             query, config, chapters, corpus, fingerprint, supplements = self._prepare(s, actor, pid, key, target)
             if execution:
@@ -1187,6 +1190,13 @@ class GraphGenerator:
                     break
             if body is None:
                 raise DomainError("VKS_INVALID_EVIDENCE", "没有可供生成的相关章节，请补充资料或检查模型输入范围", 422)
+            if base and not form.scene_key:
+                # Append never removes old graph content. Only reject a proven overflow
+                # before reserving a model call, then check the actual result below.
+                minimum = len(base.model_dump_json().encode()) + sum(
+                    len(row.model_dump_json().encode()) for row in append_inputs(existing_inputs, inputs)
+                )
+                check_archive_size(base.title, minimum)
         usage_id = self.assistant.ai.reserve(
             actor, pid, config, estimated_tokens, purpose="association",
             on_reserved=execution.reserved if execution else None,
@@ -1242,7 +1252,7 @@ class GraphGenerator:
                     else:
                         graph, added_keys = append_scenarios(base, graph, preview_id)
                     protect(base, graph)
-                    inputs = append_inputs(existing_inputs, inputs, scoped=bool(form.scene_key))
+                    inputs = append_inputs(existing_inputs, inputs)
                 elif fresh.has_existing_graph:
                     active, _ = self._workspace_proposal(s, pid, fresh.release.id, key)
                     if active:
@@ -1264,7 +1274,7 @@ class GraphGenerator:
                 if execution:
                     execution.persist(s, proposal)
                 else:
-                    self._save_file(self._preview_path(proposal.preview_id), proposal, create_only=True, adjusted_preview=proposal.adjusted)
+                    self._save_file(self._preview_path(proposal.preview_id), proposal, create_only=True)
             self.assistant.ai.settle(usage_id, config, input_tokens, output_tokens, "succeeded")
             return result
         except ai_gateway.ModelNotSent as error:
@@ -1292,15 +1302,18 @@ class GraphGenerator:
         return self.graphs.directory / "previews" / f"{preview_id}.json"
 
     @staticmethod
-    def _save_file(path, proposal, *, create_only=False, adjusted_preview=False):
+    def _save_file(path, proposal, *, create_only=False):
         from .business_graphs import MAX_GRAPH_BYTES
 
-        exclude = None
-        if isinstance(proposal, StoredGraphProposal) and proposal.added_scenario_keys is None:
-            exclude = {"added_scenario_keys"}
-        raw = proposal.model_dump_json(exclude=exclude).encode()
-        if not adjusted_preview and len(raw) > MAX_GRAPH_BYTES:
-            raise DomainError("VKS_LIMIT_EXCEEDED", "图谱资料超过保存上限，请缩小范围后重试", 413)
+        if isinstance(proposal, StoredGraphProposal):
+            raw = encode_graph_archive(proposal)
+            if proposal.added_scenario_keys is not None:
+                # Confirmation metadata is not part of the persisted archive.
+                raw = proposal.model_dump_json().encode()
+        else:
+            raw = proposal.model_dump_json().encode()
+            if len(raw) > MAX_GRAPH_BYTES:
+                raise DomainError("VKS_LIMIT_EXCEEDED", "图谱资料超过保存上限，请缩小范围后重试", 413)
         try:
             path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             write_private_file(path, raw, create_only=create_only)
@@ -1489,7 +1502,7 @@ class GraphGenerator:
             path = graph_revision_path(directory, release.id, proposal.graph.graph_key, proposal.preview_id)
             if not path.exists():
                 self._save_file(path, proposal, create_only=True)
-            elif load_graph_file(path, StoredGraphProposal) != proposal:
+            elif load_graph_file(path, StoredGraphProposal, archive=True) != proposal:
                 raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "无法读取已保留的图谱修订", 503)
         # Readers see the previous set until every immutable record is ready.
         self._save_file(index_path, next_index)

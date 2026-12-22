@@ -90,6 +90,7 @@ export default function BusinessGraphGeneration({
   const background = currentStatus?.execution_mode === "background";
   const needsReplacement = !!preview && !isAppend && (!!appendRelease || preview.has_existing_graph);
   const addedCount = preview?.added_scenario_keys?.length ?? 0;
+  const releaseLabel = (value?: string) => value?.startsWith("graph-source-") ? "图谱资料快照" : value;
   const sourceReleaseNo = preview?.release_no || (isAppend ? readReleaseNo : status?.release_no);
   const inPlaceMutation = !!busy && busy !== "preview";
 
@@ -257,8 +258,8 @@ export default function BusinessGraphGeneration({
           <h2 id="business-graph-generation-title">{focus ? "AI 调整" + (focus.node_key ? "节点" : "场景") : "AI 图谱生成"}</h2>
           {sourceReleaseNo && (
             <p>
-              生成依据 <b>{sourceReleaseNo}</b>
-              {!isAppend && readReleaseNo && sourceReleaseNo !== readReleaseNo && <> · 当前查看 <b>{readReleaseNo}</b></>}
+              生成依据 <b>{releaseLabel(sourceReleaseNo)}</b>
+              {!isAppend && readReleaseNo && sourceReleaseNo !== readReleaseNo && <> · 当前查看 <b>{releaseLabel(readReleaseNo)}</b></>}
             </p>
           )}
           {!initialJob && currentStatus?.can_generate &&
@@ -332,7 +333,7 @@ export default function BusinessGraphGeneration({
           <h3>{preview.title}</h3>
           {jobPreview?.archived && <p role="status">此预览已归档</p>}
           {preview.stale && <p role="status">生成依据已变化。此预览可回读，请以当前版本重新生成后采用。</p>}
-          <p>{preview.release_no} · {focus || preview.adjusted ? "仅调整选定内容" : isAppend
+          <p>{releaseLabel(preview.release_no)} · {focus || preview.adjusted ? "仅调整选定内容" : isAppend
             ? `保留原有 ${preview.scenarios.length - addedCount} 个场景 · 新增 ${addedCount} 个场景`
             : `${preview.scenarios.length} 个业务场景`} · {preview.step_count} 个步骤</p>
           <PreviewScenes
@@ -356,7 +357,7 @@ export default function BusinessGraphGeneration({
           <label>
             <input type="checkbox" checked={replacement} disabled={!!busy}
               onChange={(event) => setReplacement(event.target.checked)} />
-            {preview?.has_existing_graph ? "确认替换此版本的已有图谱" : `确认采用此预览作为 ${preview?.release_no} 的模块图谱`}
+            {preview?.has_existing_graph ? "确认替换此版本的已有图谱" : `确认采用此预览作为 ${releaseLabel(preview?.release_no)} 的模块图谱`}
           </label>
         )}
         <div className="business-graph-generation-actions">
