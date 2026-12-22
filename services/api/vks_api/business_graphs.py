@@ -72,9 +72,10 @@ def unique_object(pairs):
     return value
 
 
-def load_graph_file(path, model, *, preview=False):
+def load_graph_file(path, model, *, preview=False, archive=False):
     try:
-        raw = read_private_file(path, path.lstat().st_size if preview else MAX_GRAPH_BYTES)
+        limit = MAX_GRAPH_ARCHIVE_BYTES if archive else MAX_GRAPH_BYTES
+        raw = read_private_file(path, path.lstat().st_size if preview else limit)
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
         # json.loads accepts lone escaped surrogates and non-JSON numbers.
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")

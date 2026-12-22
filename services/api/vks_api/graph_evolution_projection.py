@@ -7,6 +7,7 @@ from itertools import combinations
 
 from pydantic import ValidationError
 
+from .business_graph_append import check_capacity_error
 from .business_graph_contracts import (
     MAX_GRAPH_DATA_OBJECTS,
     MAX_GRAPH_EFFECTS,
@@ -621,9 +622,7 @@ def project(graph, groups, *, seed=None):
     try:
         return BusinessGraphInput.model_validate(data)
     except ValidationError as error:
-        exceeded = any(item["type"] in ("too_long", "string_too_long") for item in error.errors(include_input=False))
-        if exceeded:
-            raise DomainError("VKS_LIMIT_EXCEEDED", "所选变更超过图谱容量，请减少选中项或拆分场景", 413) from None
+        check_capacity_error(error)
         raise DomainError("VKS_INVALID_INPUT", "所选变更无法组成符合契约的图谱", 422) from None
 
 

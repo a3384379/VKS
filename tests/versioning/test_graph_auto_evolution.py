@@ -2688,19 +2688,18 @@ def test_node_adjustment_uses_compact_proposal(auto, monkeypatch):
     assert len(calls) == 1
 
 
-def test_scoped_sources_preserve_large_graph_and_new_chapters():
+def test_append_sources_preserve_large_graph_and_new_chapters():
     from uuid import uuid4
 
     from vks_api.business_graph_append import append_inputs
     from vks_api.business_graph_contracts import GraphEvidenceInput
-    from vks_api.service import DomainError
-
     rows = [GraphEvidenceInput(key=f"s-{i}", document_revision_id=uuid4(), section_revision_id=uuid4(),
                                content_sha256="a" * 64, claim="原文片段") for i in range(489)]
-    assert len(append_inputs(rows[:-1], rows[:2], scoped=True)) == 488
-    assert len(append_inputs(rows[:-1], rows[-1:], scoped=True)) == 489
-    with pytest.raises(DomainError):
-        append_inputs(rows[:-1], rows[:2])
+    assert len(append_inputs(rows[:-1], rows[:2])) == 488
+    assert len(append_inputs(rows[:-1], rows[-1:])) == 489
+    assert len(append_inputs(rows[:203], rows[203:213])) == 213
+    assert len(append_inputs(rows, [rows[0].model_copy(update={"content_sha256": "b" * 64})])) == 490
+
 
 @pytest.mark.parametrize("auto", ["broken-effect"], indirect=True)
 def test_source_repair_commits_new_graph_and_preserves_saved_history(auto):

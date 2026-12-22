@@ -17,6 +17,9 @@ GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
 GraphGapStatus = Literal["未补资料", "待验证", "待补资料", "已核实"]
 MAX_SCENE_STEPS = 40
 MAX_GRAPH_SCENARIOS = 12
+MAX_GRAPH_MODULES = 60
+MAX_GRAPH_STEPS = 120
+MAX_GRAPH_TRANSITIONS = 240
 MAX_GRAPH_DATA_OBJECTS = 100
 MAX_GRAPH_EFFECTS = 240
 
@@ -464,10 +467,10 @@ class BusinessGraphInput(GraphRecord):
     default_scenario_key: GraphKey
     evidence_keys: RequiredEvidence
     menu: GraphMenuInput
-    modules: list[GraphModule] = Field(min_length=1, max_length=60)
+    modules: list[GraphModule] = Field(min_length=1, max_length=MAX_GRAPH_MODULES)
     scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=MAX_GRAPH_SCENARIOS)
-    steps: list[GraphStep] = Field(min_length=1, max_length=120)
-    transitions: list[GraphTransition] = Field(max_length=240)
+    steps: list[GraphStep] = Field(min_length=1, max_length=MAX_GRAPH_STEPS)
+    transitions: list[GraphTransition] = Field(max_length=MAX_GRAPH_TRANSITIONS)
     data_objects: list[GraphDataObjectInput] = Field(max_length=MAX_GRAPH_DATA_OBJECTS)
     effects: list[GraphEffect] = Field(max_length=MAX_GRAPH_EFFECTS)
     evidence: list[GraphEvidenceInput] = Field(min_length=1)

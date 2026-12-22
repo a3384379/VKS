@@ -165,7 +165,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
         initial = graph["steps"][0]
         route.fulfill(json={"data": {
             "preview_id": "preview-1", "title": "扫码校验预览",
-            "release_id": candidate["id"], "release_no": candidate["release_no"],
+            "release_id": candidate["id"], "release_no": "graph-source-" + candidate["id"],
             "scenarios": [{"key": "first", "label": "初始场景", "main_path": [initial["label"]]}],
             "detail": [{
                 "key": "first", "label": "初始场景", "applicability": "测试当前材料",
@@ -499,6 +499,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             direction.fill("核对退款条件")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_contain_text("缺少已核验的退款规则")
+            expect(dialog).to_contain_text("生成依据 图谱资料快照")
+            expect(dialog).not_to_contain_text("graph-source-")
             generated_views = dialog.get_by_role("group", name="图谱预览视图")
             generated_views.get_by_role("button", name="数据变化", exact=True).click()
             expect(dialog.get_by_text("当前范围暂无可读取的数据变化。", exact=True)).to_be_visible()
