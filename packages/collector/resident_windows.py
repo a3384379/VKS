@@ -69,14 +69,15 @@ def startup(enabled, target):
     if not enabled:
         target.unlink(missing_ok=True)
         return
-    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    frozen = getattr(sys, "frozen", False)
+    pythonw = Path(sys.executable) if frozen else Path(sys.executable).with_name("pythonw.exe")
     start = Path(__file__).absolute().parents[2] / "resident.pyw"
-    if not pythonw.is_file() or not start.is_file():
+    if not pythonw.is_file() or (not frozen and not start.is_file()):
         raise FileNotFoundError("请从解压后的采集器目录启动")
     link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink)
     link.SetPath(str(pythonw))
-    link.SetArguments(subprocess.list2cmdline(["-I", str(start), "--background"]))
-    link.SetWorkingDirectory(str(start.parent))
+    link.SetArguments("--background" if frozen else subprocess.list2cmdline(["-I", str(start), "--background"]))
+    link.SetWorkingDirectory(str(pythonw.parent if frozen else start.parent))
     link.SetDescription(TITLE)
     link.QueryInterface(pythoncom.IID_IPersistFile).Save(str(target), True)
 

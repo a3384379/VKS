@@ -7,9 +7,11 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 from tkinter import filedialog, messagebox, ttk
 
+import httpx
 import pywintypes
 
 from . import resident_windows as windows
+from .pairing import parse_code, redeem
 from .resident import ResidentClient
 from .resident_watch import Watch
 
@@ -111,10 +113,9 @@ class Window:
         dialog.grab_set()
         frame = ttk.Frame(dialog, padding=18)
         frame.pack()
-        origin, code, path = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        code, path = tk.StringVar(), tk.StringVar()
         for label, value in [
-            ("受信任的固定 HTTPS 采集地址", origin),
-            ("Studio 配对信息（含密钥）", code),
+            ("Studio 一次性配对码（5 分钟内有效）", code),
             ("本机 HTML 文件", path),
         ]:
             ttk.Label(frame, text=label).pack(anchor="w", pady=4)
@@ -133,30 +134,70 @@ class Window:
 
         ttk.Button(frame, text="选择文件…", command=choose).pack(anchor="w", pady=7)
         consent = tk.BooleanVar()
-        ttk.Checkbutton(frame, text="我已核对采集地址，并授权将此文件的变化同步到对应草稿", variable=consent).pack(
-            anchor="w"
-        )
+        ttk.Checkbutton(frame, text="我授权将此文件的变化同步到对应草稿", variable=consent).pack(anchor="w")
 
         def save():
             if not consent.get():
                 messagebox.showerror("需要授权", "请先核对并授权此文件。", parent=dialog)
                 return
             try:
-                data = windows.profile(origin.get().strip(), code.get().strip(), Path(path.get()))
-                if self.table.exists(data["source_id"]):
+                text = code.get().strip()
+                origin, sid, _ = parse_code(text)
+                file = Path(path.get())
+                if not file.is_absolute():
+                    raise ValueError
+                if self.table.exists(sid):
                     messagebox.showerror("来源已连接", "请先移除该来源的本机连接。", parent=dialog)
                     return
-                windows.save_profile(self.directory, data)
-                self.start(data)
             except PROFILE_ERRORS:
-                messagebox.showerror(
-                    "未完成连接", "请核对 HTTPS 地址、配对信息、文件名和 Windows 凭据保护。", parent=dialog
-                )
+                messagebox.showerror("信息不完整", "请粘贴从 Studio 复制的完整配对码并选择文件。", parent=dialog)
                 return
-            code.set("")
-            dialog.destroy()
+            if not messagebox.askyesno(
+                "核对连接",
+                f"请确认此地址与 Studio 显示的一致，且来自可信的配对页面。\n{origin}\n\n同步文件：{file.name}\n连接成功后原浏览器将停止采集此来源。",
+                parent=dialog,
+            ):
+                return
+            result = SimpleQueue()
 
-        ttk.Button(frame, text="保存并连接", command=save).pack(anchor="e", pady=8)
+            def prepare():
+                try:
+                    result.put(redeem(text, file))
+                except (httpx.HTTPError, *PROFILE_ERRORS):
+                    result.put(None)
+
+            def finish():
+                try:
+                    data = result.get_nowait()
+                except Empty:
+                    dialog.after(150, finish)
+                    return
+                button.configure(state="normal", text="配对并开始同步")
+                dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+                if not data:
+                    messagebox.showerror(
+                        "配对未完成", "请检查连接、文件名和配对码有效期。原配对未切换。", parent=dialog
+                    )
+                    return
+                try:
+                    windows.save_profile(self.directory, data)
+                    restored = windows.load_profile(self.directory / (sid + ".dpapi"))
+                    if restored != data:
+                        raise ValueError
+                    self.start(restored)
+                except PROFILE_ERRORS:
+                    messagebox.showerror("凭据保存失败", "请核对当前用户的凭据保护和目录权限。", parent=dialog)
+                    return
+                code.set("")
+                dialog.destroy()
+
+            button.configure(state="disabled", text="正在验证文件和配对码…")
+            dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+            Thread(target=prepare, daemon=True).start()
+            dialog.after(150, finish)
+
+        button = ttk.Button(frame, text="配对并开始同步", command=save)
+        button.pack(anchor="e", pady=8)
 
     def exit(self):
         for worker, _ in self.workers.values():

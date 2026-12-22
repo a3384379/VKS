@@ -129,6 +129,11 @@ test("device ingress is opt-in, isolated from Site credentials, and confined to 
         }
         assert.equal((await post(path + "heartbeat", { Cookie: "vks_session=browser" })).status, 401);
         assert.equal((await post(path + "heartbeat", { Authorization: "Bearer browser" })).status, 401);
+        const code = "Bearer vks_pair_" + "a".repeat(48);
+        assert.equal((await post(path + "pair")).status, 401);
+        assert.equal((await post(path + "heartbeat", { Authorization: code })).status, 401);
+        assert.equal((await post(path + "pair", { Authorization: code })).status, 200);
+        assert.equal(received.at(-1).authorization, code);
         for (const action of ["heartbeat", "preview", "upload", "apply"]) {
           const response = await post(path + action, { "X-VKS-Lease": "lease", "X-CSRF-Token": "forged" });
           assert.equal(response.status, 200);
@@ -142,7 +147,7 @@ test("device ingress is opt-in, isolated from Site credentials, and confined to 
         await once(gateway, "exit");
       }
     }
-    assert.equal(received.length, 4);
+    assert.equal(received.length, 5);
   } finally {
     studio.closeAllConnections();
     studio.close();

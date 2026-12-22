@@ -10,6 +10,8 @@ on:
       - 'packages/contracts/*.json'
       - 'deploy/requirements.lock.txt'
       - 'scripts/build_collector_agent.py'
+      - 'scripts/resident_entry.py'
+      - 'deploy/collector.iss'
       - 'tests/collector/**'
       - 'tests/v2/test_collector*.py'
       - '.github/workflows/collector.yaml'
@@ -81,6 +83,66 @@ jobs:
           $agentExit = $LASTEXITCODE
           Pop-Location
           if ($agentExit -ne 0) { exit $agentExit }
+      - name: Build and verify standalone Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PYINSTALLER_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'vks-pyi'
+          python -m venv .pack
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .pack/Scripts/python.exe -m pip install --require-hashes -r deploy/requirements.lock.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .pack/Scripts/python.exe -m pip install pyinstaller==6.19.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .pack/Scripts/python.exe -m PyInstaller --clean --noconfirm --windowed --onedir --name VKS-Collector --paths . --collect-data jsonschema_specifications --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon scripts/resident_entry.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .pack/Scripts/python.exe -m PyInstaller --clean --noconfirm --windowed --onefile --name VKS-Collector-Portable-x64 --paths . --collect-data jsonschema_specifications --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon scripts/resident_entry.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
+          & $compiler deploy/collector.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = (Resolve-Path output/windows/VKS-Collector-Setup-x64.exe).Path
+          $target = Join-Path $env:RUNNER_TEMP 'VKS standalone'
+          $setup = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$target`"" -Wait -PassThru
+          if ($setup.ExitCode) { throw 'Installation failed' }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $app = Start-Process -FilePath "$target\VKS-Collector.exe" -WorkingDirectory $target -ArgumentList '--self-test' -PassThru
+          if (!$app.WaitForExit(60000) -or $app.ExitCode) { throw 'Installed client startup failed' }
+          (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() + '  VKS-Collector-Setup-x64.exe' | Set-Content "$installer.sha256" -Encoding ascii
+      - name: Verify portable EXE without installed Python or adjacent Tcl files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'VKS-Collector-Portable-x64.exe'
+          $folder = Join-Path $env:RUNNER_TEMP '免安装 VKS'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $exe = Join-Path $folder $name
+          Copy-Item "dist/$name" $exe
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($attempt in 1,2) {
+            $app = Start-Process -FilePath $exe -WorkingDirectory $folder -ArgumentList '--self-test' -PassThru
+            if (!$app.WaitForExit(60000) -or $app.ExitCode) { throw "Portable startup $attempt failed" }
+            if (@(Get-ChildItem -Force $folder).Count -ne $attempt) { throw 'Unexpected files next to portable EXE' }
+            # Simulate a damaged prior installation alongside the portable executable.
+            if ($attempt -eq 1) {
+              $bad = New-Item -ItemType Directory -Path "$folder\_internal\_tcl_data" -Force
+              Set-Content "$bad/init.tcl" 'error "unexpected external Tcl runtime"'
+            }
+          }
+          New-Item -ItemType Directory -Path output/portable | Out-Null
+          Copy-Item $exe output/portable/
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() + "  $name" | Set-Content "output/portable/$name.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vks-collector-portable-x64
+          path: output/portable/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vks-collector-setup-x64
+          path: output/windows/*
+          if-no-files-found: error
       # Tests, packaging and isolated startup above remain mandatory. Archiving
       # the verified package may be unavailable when the account storage is full.
       - name: Archive the verified Windows collector package
