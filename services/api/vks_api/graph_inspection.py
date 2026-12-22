@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 from .business_graph_contracts import GraphKey, GraphRecord, GraphWorkspaceCheck
 from .business_graph_generation import GraphGenerationScope
 from .business_graph_overview import gap_overview, workspace_checks
+from .graph_read_facts import read_facts
 from .graph_evolution import GraphEvolution
 from .graph_outcomes import MUTATION, TASK, OutcomeSources, action_step
 
@@ -94,6 +95,7 @@ def citation_updates(graphs, s, scenes, corpus, sources):
     if not stale:
         return {}
     old = {r.id: r for r in graphs.reading.revision_rows(s, {rid for d, c, _ in stale for rid in (d, c)})}
+    graphs.reading.preload_document_bodies(s, (old[c] for _, c, _ in stale if c in old))
     members = {(doc.entity_id, entity.id): (doc, section) for doc, entity, section in sources}
     updates = {}
     for did, sid, claim in stale:
@@ -263,7 +265,7 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
 
     aid = str(form.analysis_set_id) if form.analysis_set_id else None
     rid = str(form.release_id) if form.release_id else None
-    with graphs.reading.db() as s:
+    with graphs.reading.db() as s, read_facts(s, pid):
         s.info["vks_read_batch"] = True
         scenes = {}
         # Resolve downstream targets against all readable menus, even for a single requested source.
@@ -271,7 +273,7 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
         # Inspection never links to the editable checklist. Resolving it can
         # otherwise reopen every historical source snapshot in the project.
         overview = gap_overview(graphs, actor, pid, rid, aid, session=s, scene_sink=scenes,
-                                scene_keys=selected, include_checklist=False)
+                                scene_keys=selected, include_checklist=False, include_assessments=False)
         modules = [m for m in overview.modules if (not selected or m.graph_key in selected)
                    and (not (form.scenario_key or form.step_key) or any(
             (not form.scenario_key or x.key == form.scenario_key)
@@ -283,6 +285,7 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=rid, graph=True)
         choices = graphs.reading.selections(s, analysis, release)[0]
         sources = list(GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False))
+        graphs.reading.preload_document_bodies(s, (section for _, _, section in sources))
         corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
                                 {module.module_label for module in page})
         destinations = [(row.graph_key, row.module_label, scene.key) for row in overview.modules for scene in row.scenarios]

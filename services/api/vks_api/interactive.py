@@ -272,8 +272,25 @@ class InteractiveKnowledgeService:
             from .reading import chunks
 
             kinds = {}
-            for batch in chunks([eid for eid, _ in candidates]):
-                kinds.update(s.execute(select(Entity.id, Entity.type).where(Entity.id.in_(batch))).all())
+            facts = s.info.get("vks_graph_read_facts")
+            if facts and facts.releases and s.info.get("vks_read_only"):
+                from sqlalchemy import text
+
+                for batch in chunks([eid for eid, _ in candidates], 20000):
+                    missing = []
+                    for eid in batch:
+                        entity = s.identity_map.get((Entity, (eid,), None))
+                        if entity is None:
+                            missing.append(eid)
+                        else:
+                            kinds[eid] = entity.type
+                    if missing:
+                        kinds.update(s.execute(text(
+                            "SELECT id, type FROM entity WHERE id IN (SELECT value FROM json_each(:ids))"
+                        ), {"ids": json.dumps(missing)}).all())
+            else:
+                for batch in chunks([eid for eid, _ in candidates]):
+                    kinds.update(s.execute(select(Entity.id, Entity.type).where(Entity.id.in_(batch))).all())
             candidates = [(eid, rid) for eid, rid in candidates if kinds.get(eid) in wanted]
         result = self._visible_rows(s, actor, pid, candidates, metadata_only=metadata_only)
         if key is not None:

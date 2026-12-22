@@ -1565,6 +1565,10 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                     return envelope(request, None, graph_snapshot=snapshot)
             meta = {}
             status = _status(service, s, a, str(pid), row, meta=meta) if row else None
+            # Revalidate a retained management summary even when a different
+            # session changed the workspace without producing a new auto job.
+            if snapshot := graph_snapshot(s, a, str(pid), str(analysis_set_id)):
+                meta["graph_snapshot"] = snapshot
             return envelope(request, status, **meta)
 
     def coverage(s, authorized, pid, identity, module_key=None):

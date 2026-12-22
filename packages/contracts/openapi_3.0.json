@@ -4745,6 +4745,23 @@
               "default": false,
               "title": "Directory"
             }
+          },
+          {
+            "name": "graph_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Graph Key"
+            }
           }
         ],
         "responses": {

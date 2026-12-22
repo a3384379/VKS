@@ -697,7 +697,9 @@ class ReadingService:
             )
         )
         if release_id:
-            release = s.scalar(release_query.where(Release.id == release_id, Release.project_id == pid))
+            facts = s.info.get("vks_graph_read_facts") if graph else None
+            prior = facts.releases.get(release_id) if facts and facts.project == pid else None
+            release = prior[0] if prior else s.scalar(release_query.where(Release.id == release_id, Release.project_id == pid))
             if not release:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
             if release.storage_format == "state_root":
@@ -1063,7 +1065,8 @@ class ReadingService:
             if not missing or len(missing) > 5000:
                 break
             frontier = []
-            for batch in chunks(missing):
+            facts = s.info.get("vks_graph_read_facts")
+            for batch in chunks(missing, 5000 if facts and facts.releases else 500):
                 for artifact in s.scalars(select(Artifact).where(Artifact.id.in_(batch))):
                     retained[(Artifact, artifact.id)] = artifact
                     frontier.append(artifact)
@@ -1079,7 +1082,9 @@ class ReadingService:
         rows = list(known.values())
         batch_projection = s.info.get("vks_read_batch") or s.info.get("vks_completion_batch")
         options = (defer(Revision.inline_content),) if metadata_only else ()
-        for batch in chunks(rid for rid in ids if rid not in known):
+        facts = s.info.get("vks_graph_read_facts")
+        graph_batch = facts and facts.releases and s.info.get("vks_read_only")
+        for batch in chunks((rid for rid in ids if rid not in known), 10000 if graph_batch else 500):
             if batch_projection:
                 # Binding preparation and commit both inspect artifact policy.
                 # Retain the exact joined rows in the current snapshot so every
@@ -1092,6 +1097,11 @@ class ReadingService:
                     .options(*options)
                 )
                 retained = s.info.setdefault("vks_prefetched", {})
+                if graph_batch:
+                    query = query.execution_options(yield_per=64)
+                    if len(batch) > 500:
+                        # Inspection reads chapter content, not the locator JSON.
+                        query = query.options(defer(Revision.locator))
                 for revision, entity, artifact in s.execute(query):
                     rows.append(revision)
                     if entity:

@@ -107,13 +107,17 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
     return accepted
 
 
-def proof_evidence(graphs, s, actor, pid, choices, record, visible):
-    """An unchanged section still belongs to the new document only after membership verification."""
+def required_inputs(record):
     from .graph_proofs import proof_keys, proof_map
 
     required = {k for proof in proof_map(record).values() for k in proof_keys(proof)}
     required.update(k for d in record.get("gap_judgments", {}).values() for k in d["inputs"])
-    subset = {key: visible[key] for key in required if key in visible}
+    return required
+
+
+def proof_evidence(graphs, s, actor, pid, choices, record, visible):
+    """An unchanged section still belongs to the new document only after membership verification."""
+    subset = {key: visible[key] for key in required_inputs(record) if key in visible}
     return visible | aligned_sources(graphs, s, actor, pid, choices, subset, identical_only=True) if subset else visible
 
 

@@ -380,7 +380,7 @@ export function graphDestination(
 
 // Shared only by a mounted graph reader. A foreground click can take
 // ownership of a pending idle read without issuing a second request.
-function graphReads<T>() {
+export function graphReads<T>() {
   const ready = new Map<string, GraphResult<T>>();
   const pending = new Map<string, {
     controller: AbortController;
@@ -438,11 +438,11 @@ export function useGraphResource<T>(
   retry: string | number = 0,
   backgroundRevision: number | string = 0,
   onRead?: (sequence: number) => void,
-  cacheScope?: string,
+  cacheScope?: string | ReturnType<typeof graphReads<T>>,
   adjacent = "",
 ): GraphResult<T> {
   // Paths include graph and revision. Scope and refresh changes evict the whole reader.
-  const cache = useMemo(() => cacheScope ? graphReads<T>() : undefined,
+  const cache = useMemo(() => typeof cacheScope === "string" ? graphReads<T>() : cacheScope,
     [cacheScope, retry, backgroundRevision]);
   const read = useRef(onRead);
   useEffect(() => { read.current = onRead; }, [onRead]);

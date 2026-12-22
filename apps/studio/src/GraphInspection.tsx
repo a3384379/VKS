@@ -41,7 +41,10 @@ async function readReport(project: string, scope: GraphScope, keys: string[], si
   throw new Error("检查结果不完整");
 }
 
-export function useInspection(project: string, scope: GraphScope, version: string, enabled: boolean) {
+type InspectionResult = { key: string; rows?: Map<string, InspectionRow>; failed?: boolean };
+export type InspectionCache = { last?: InspectionResult };
+
+export function useInspection(project: string, scope: GraphScope, version: string, enabled: boolean, cache?: InspectionCache) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled || !("analysis_set_id" in scope)) return;
@@ -49,18 +52,26 @@ export function useInspection(project: string, scope: GraphScope, version: strin
     document.addEventListener("visibilitychange", reload);
     return () => document.removeEventListener("visibilitychange", reload);
   }, [project, enabled, "analysis_set_id" in scope]);
-  const key = JSON.stringify([project, scope, version, attempt]);
-  const [result, setResult] = useState<{ key: string; rows?: Map<string, InspectionRow>; failed?: boolean }>();
+  const key = JSON.stringify([project, scope, version]);
+  const [result, setResult] = useState<InspectionResult | undefined>(() => cache?.last);
   useEffect(() => {
     if (!enabled) return;
+    if (!attempt && cache?.last?.key === key) {
+      setResult(cache.last);
+      return;
+    }
+    if (cache) cache.last = undefined;
     const controller = new AbortController();
     readReport(project, scope, [], controller.signal).then((report) => {
-      if (!controller.signal.aborted) setResult({ key, rows: new Map(report.modules.map(row => [row.graph_key, row])) });
+      if (controller.signal.aborted) return;
+      const next = { key, rows: new Map(report.modules.map(row => [row.graph_key, row])) };
+      if (cache) cache.last = next;
+      setResult(next);
     }).catch(() => {
       if (!controller.signal.aborted) setResult({ key, failed: true });
     });
     return () => controller.abort();
-  }, [key, enabled]);
+  }, [key, enabled, attempt, cache]);
   const active = enabled && result?.key === key ? result : undefined;
   return { rows: active?.rows, failed: active?.failed, refresh: () => setAttempt(n => n + 1), key };
 }

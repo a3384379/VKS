@@ -289,9 +289,13 @@ class ObjectStore:
         output = {}
         for start in range(0, len(keys), 400):
             batch = keys[start : start + 400]
-            rows = {
-                row.hash: row for row in session.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch)))
-            }
+            prepared = session.info.get("vks_graph_catalog", {})
+            rows = {key: prepared[key] for key in batch if key in prepared}
+            missing = [key for key in batch if key not in rows]
+            if missing:
+                rows.update((row.hash, row) for row in session.scalars(
+                    select(ObjectCatalog).where(ObjectCatalog.hash.in_(missing))
+                ))
             for key in batch:
                 raw = b"".join(self.iter_bytes(key, row=rows.get(key), limit=limit))
                 limit -= len(raw)

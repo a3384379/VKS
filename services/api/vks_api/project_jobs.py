@@ -10,6 +10,7 @@ from sqlalchemy.orm import defer
 from .business_graph_overview import gap_overview
 from .business_graphs import BusinessGraphService
 from .graph_preview_jobs import KIND
+from .graph_read_facts import read_facts
 from .integration_models import GraphPreviewCheckpoint
 from .integration_sync import JobPending, bounded_page, cursor_scope, next_cursor
 from .models import Job
@@ -149,11 +150,12 @@ def install_project_jobs(app, service, actor, envelope):
                 keys = {row["graph_key"] for row in page if row.get("graph_key")}
                 if keys:
                     try:
-                        overview = gap_overview(
-                            graphs, a, pid, str(release_id) if release_id else None,
-                            str(analysis_set_id) if analysis_set_id else None, summary=True,
-                            include_supplement_status=False, session=s, graph_keys=keys,
-                        )
+                        with read_facts(s, pid):
+                            overview = gap_overview(
+                                graphs, a, pid, str(release_id) if release_id else None,
+                                str(analysis_set_id) if analysis_set_id else None, summary=True, directory=True,
+                                include_supplement_status=False, session=s, graph_keys=keys,
+                            )
                     except DomainError as error:
                         if error.status not in (403, 404):
                             raise

@@ -191,6 +191,10 @@ class StateTree:
                 self._flush_batch()
         return key
 
+    def read_keys(self):
+        """Bounded prefetch hint only. Never share decoded nodes between sessions."""
+        return tuple(key for key, (_, size) in self._cache.items() if size <= 256 * 1024)[:512]
+
     def _load(self, key):
         if key in self._cache:
             self._cache.move_to_end(key)
@@ -350,15 +354,16 @@ class StateTree:
 
     def records(self, project_id, root, collection):
         """Read scoped records with bounded catalogue queries and exact object verification."""
-        for batch in batched(self.items(project_id, root, collection), 32):
-            values = self.record_values(key for _, key in batch)
+        size = 128 if collection == "graphs" else 32
+        for batch in batched(self.items(project_id, root, collection), size):
+            values = self.record_values((key for _, key in batch), batch_size=size)
             for identity, key in batch:
                 yield identity, values[key]
 
-    def record_values(self, keys):
+    def record_values(self, keys, *, batch_size=32):
         values = {}
         budget = 16 * 1024 * 1024
-        for batch in batched(dict.fromkeys(keys), 32):
+        for batch in batched(dict.fromkeys(keys), batch_size):
             missing = [key for key in batch if key not in self._cache]
             try:
                 payloads = self.store.read_many(self.session, missing, limit=budget)
