@@ -379,6 +379,7 @@ export default function BusinessGraphGapsPanel({
   assessmentRevision,
   onRead,
   assessmentNotice,
+  onLoadReceipt,
   automatic,
   taskRecord = false,
   workspaceBusy = false,
@@ -404,6 +405,7 @@ export default function BusinessGraphGapsPanel({
   assessmentRevision?: number;
   onRead?: (sequence: number) => void;
   assessmentNotice?: string;
+  onLoadReceipt?: () => void;
   automatic?: GraphAutoRun;
   taskRecord?: boolean;
   workspaceBusy?: boolean;
@@ -461,7 +463,9 @@ export default function BusinessGraphGapsPanel({
   }
   const [editions, setEditions] = useState<GraphGapModule[]>();
   const [inspectKeys, setInspectKeys] = useState<string[]>();
-  const inspection = useInspection(project, scope, `${refreshKey}:${assessmentRevision}:${retry}:${automatic?.id}:${automatic?.state}`,
+  // The receipt can arrive after the first inspection. observeRead and
+  // receive invalidate refreshKey when the receipt actually advances data.
+  const inspection = useInspection(project, scope, version,
     Boolean(overview) && !graphRunActive(automatic), inspectionCache);
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
   const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
@@ -700,6 +704,7 @@ export default function BusinessGraphGapsPanel({
             {reviewNotice && <p className="graph-gap-overview-note" role="status">{reviewNotice}</p>}
             {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
             {workspaceBusy && <p role="status">当前工作区有任务正在运行，返回图谱管理可查看进度。</p>}
+            {onLoadReceipt && !assessing && <button type="button" onClick={onLoadReceipt}>查看最近一次图谱更新回执</button>}
             {(automatic || assessing) && <GraphGapAnalysisReceipt taskRecord={taskRecord} overview={overview} run={automatic} submitting={assessing}
               onResolve={onResolve} onNavigate={previewGraph}
               onPreview={onSavePreviews && automatic?.previews?.length

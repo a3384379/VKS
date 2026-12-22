@@ -252,9 +252,25 @@ def authenticate(service, secret, kind=None):
         raise _error("VKS_UNAUTHENTICATED", "请先登录或提供项目访问令牌", 401)
     # Credential checks are reads. Waiting for the mutation lock here made
     # every GET queue behind indexing/association writes despite read-only APIs.
+    # A local owner session can be verified in one atomic joined SELECT.
+    # Other actors need a snapshot across multiple membership queries.
+    if kind == "session" and service.engine.dialect.name == "sqlite":
+        with service.Session() as session:
+            loaded = session.execute(
+                select(UserIdentity, Credential)
+                .join(Credential, Credential.actor_id == UserIdentity.id)
+                .where(UserIdentity.id == service.owner_id, Credential.token_hash == _digest(secret))
+            ).first()
+            if loaded:
+                return _authenticate_credential(service, session, secret, kind, loaded=loaded)
     with ReadingService(service).db() as session:
-        if session.get(UserIdentity, service.owner_id):
-            return _authenticate_credential(service, session, secret, kind)
+        owner_row = session.execute(
+            select(UserIdentity, Credential)
+            .outerjoin(Credential, Credential.token_hash == _digest(secret))
+            .where(UserIdentity.id == service.owner_id)
+        ).first()
+        if owner_row:
+            return _authenticate_credential(service, session, secret, kind, loaded=owner_row)
     # A pre-team database may still need its one-time owner/token migration.
     with service.db() as session:
         ensure_owner(service, session)
@@ -262,10 +278,10 @@ def authenticate(service, secret, kind=None):
         return _authenticate_credential(service, session, secret, kind)
 
 
-def _authenticate_credential(service, session, secret, kind):
+def _authenticate_credential(service, session, secret, kind, *, loaded=None):
     from .service import Actor
 
-    credential = session.scalar(select(Credential).where(Credential.token_hash == _digest(secret)))
+    credential = loaded[1] if loaded else session.scalar(select(Credential).where(Credential.token_hash == _digest(secret)))
     if not credential or credential.revoked or credential.expires_at <= now() or (kind and credential.kind != kind):
         raise _error("VKS_UNAUTHENTICATED", "会话或令牌已失效", 401)
     if credential.kind == "session":
@@ -297,7 +313,7 @@ def project_grants(service, session, actor, project_id):
         from .oauth import project_grants as oauth_project_grants
 
         return oauth_project_grants(service, session, actor, project_id)
-    readonly = bool(session.info.get("vks_read_only"))
+    readonly = bool(session.info.get("vks_read_only") or session.info.get("vks_checking_heartbeat"))
     cache_key = (actor.id, actor.credential_id, actor.human, project_id, actor.scopes)
     cached = session.info.get("vks_auth_grants") if readonly else None
     if cached and cached[0] is session.get_transaction() and cache_key in cached[1]:
@@ -316,7 +332,18 @@ def project_grants(service, session, actor, project_id):
     # BEGIN IMMEDIATE already excludes other SQLite writers. Reuse the actual
     # ORM project row in this transaction; still check the live identity,
     # membership and requested capability on every call below.
-    project = session.get(Project, project_id) if internal_writer else session.scalar(query)
+    if actor.human and (readonly or session.bind.dialect.name == "sqlite") and not internal_writer:
+        # Retain the joined rows while the standard identity and scope checks
+        # run. No decision is reused across transactions.
+        joined = session.execute(
+            select(Project, Member, UserIdentity)
+            .outerjoin(Member, (Member.project_id == Project.id) & (Member.user_id == actor.id))
+            .outerjoin(UserIdentity, UserIdentity.id == actor.id)
+            .where(Project.id == project_id)
+        ).first()
+        project = joined[0] if joined else None
+    else:
+        project = session.get(Project, project_id) if internal_writer else session.scalar(query)
     if not project:
         raise _error("VKS_NOT_FOUND", "未找到对象", 404)
     if actor.human:

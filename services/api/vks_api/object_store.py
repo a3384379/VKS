@@ -287,8 +287,9 @@ class ObjectStore:
         """Fetch catalogue rows in bounded batches and apply a total byte budget."""
         keys = list(dict.fromkeys(_valid(key) for key in keys))
         output = {}
-        for start in range(0, len(keys), 400):
-            batch = keys[start : start + 400]
+        from .reading import lookup_batches
+
+        for batch in lookup_batches(session, keys):
             prepared = session.info.get("vks_graph_catalog", {})
             rows = {key: prepared[key] for key in batch if key in prepared}
             missing = [key for key in batch if key not in rows]

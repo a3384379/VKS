@@ -566,7 +566,7 @@ class GraphSupplements:
         head = s.get(ProjectHead, pid)
         if not head:
             return None
-        tree = StateTree(self.service.objects, s)
+        tree = StateTree.for_read(self.service.objects, s)
         root = s.get(ProjectCommit, head.head_commit_id).root_hash
         marker = tree.find(pid, root, "workspace", GRAPH_WORKSPACE)
         return (tree, tree.record(marker)) if marker else None

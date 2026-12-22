@@ -81,7 +81,7 @@ def _layer_rows(frontier, outgoing):
             roots.append(sources)
 
 
-def traverse(seeds, existing, max_depth, max_new_targets, outgoing, visible_edges, *, checkpoint=lambda: None):
+def traverse(seeds, existing, max_depth, max_new_targets, outgoing, visible_edges, *, checkpoint=lambda: None, prepare_layer=None):
     """Walk breadth-first with a shared scan budget and fair root scheduling.
 
     The adapter reads raw occurrences and then projects a batch against current
@@ -103,6 +103,9 @@ def traverse(seeds, existing, max_depth, max_new_targets, outgoing, visible_edge
     for depth in range(1, max_depth + 1):
         if not frontier:
             break
+        if prepare_layer is not None:
+            checkpoint()
+            prepare_layer({path.edges[-1].target if path.edges else path.root for path in frontier})
         rows = _layer_rows(frontier, outgoing)
         frontier = []
         signatures = set()

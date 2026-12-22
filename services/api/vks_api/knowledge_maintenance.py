@@ -552,8 +552,29 @@ def dispatch_events(service, *, limit=8):
             event.processed = True
 
 
+def prefetch_runs(service, s, actor, pid, rows, *, compact=False):
+    from .knowledge_assessments import prefetch_receipts
+
+    if s.info.get("vks_read_only") and rows:
+        for model, ids in (
+            (Job, {row.job_id for row in rows}),
+            (KnowledgeOriginEvent, {row.event_id for row in rows}),
+        ):
+            s.scalars(select(model).where(model.id.in_(ids))).all()
+        ReadingService(service).revision_rows(s, (
+            rid for row in rows for rid in [*row.checkpoint_json.get("new_revision_ids", []),
+                                            row.checkpoint_json.get("prototype_point")] if rid
+        ), metadata_only=True)
+    if compact:
+        return rows
+    prefetch_receipts(service, s, actor, pid, (
+        aid for row in rows for aid in row.checkpoint_json.get("assessment_ids", [])
+    ))
+    return rows
+
+
 def list_runs(service, actor, pid, *, before=None, limit=20):
-    with ReadingService(service).db() as s:
+    with ReadingService(service).db() as s, read_facts(s, pid):
         service.require(s, actor, pid, "knowledge:edit")
         statement = select(KnowledgeMaintenanceRun).where(
             KnowledgeMaintenanceRun.project_id == pid,
@@ -574,7 +595,7 @@ def list_runs(service, actor, pid, *, before=None, limit=20):
                 KnowledgeMaintenanceRun.id.desc(),
             )
         ).yield_per(30)
-        for row in rows:
+        for row in (item for page in rows.partitions(30) for item in prefetch_runs(service, s, actor, pid, page)):
             try:
                 item = run_projection(service, s, actor, row)
             except DomainError as error:
@@ -590,7 +611,7 @@ def list_runs(service, actor, pid, *, before=None, limit=20):
         }
 
 
-def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, offset=0, limit=30):
+def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, offset=0, limit=30, details=True):
     try:
         with read_facts(s, pid):
             overview = gap_overview(
@@ -602,6 +623,7 @@ def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, gra
                 include_supplement_status=True,
                 session=s,
                 graph_keys={graph_key} if graph_key else None,
+                include_assessments=details, include_checklist=details,
                 issue_limit=None if gap_key else offset + limit,
             )
     except DomainError as error:
@@ -622,11 +644,11 @@ def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, gra
 def issues(service, actor, pid, form, *, offset=0, limit=30):
     from .knowledge_workbench_scope import resolve_scope
 
-    with ReadingService(service).db() as s:
+    with ReadingService(service).db() as s, read_facts(s, pid):
         _, _, scope = resolve_scope(service, s, actor, pid, form)
         listed = list_issues(
             service, s, actor, pid, scope.get("analysis_set_id"), release_id=scope.get("release_id"),
-            offset=offset, limit=limit,
+            offset=offset, limit=limit, details=False,
         )
         assessments = latest_assessments(service, s, actor, pid, ((rid, key, gap.key) for rid, key, gap in listed))
         return [

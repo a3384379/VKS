@@ -510,7 +510,7 @@ export default function Workspace({
   const [editableWorkspace, setEditableWorkspace] = useState<{ key: string; editable: boolean; selection: number }>();
   // These views can start with the authorized identity from materials/open.
   // Never expose a partial catalog to the reader, editor or global search.
-  const compactView = route.view === "integrations" || inGraphLanding || inBusinessGraph ||
+  const compactView = route.view === "versions" || route.view === "integrations" || inGraphLanding || inBusinessGraph ||
     (route.view === "knowledge-workbench" && route.knowledge_tab === "maintenance");
   const draftShell = useMemo(() => !invalid && !route.release && !!route.analysis &&
       editableWorkspace?.key === route.project + ":" + route.analysis && workspaceReady === editableWorkspace.key
@@ -1236,7 +1236,7 @@ export default function Workspace({
     });
     if (epoch === loadEpoch.current) return { c, b };
   }, [prefix, scope, openFixedVersion, readBindings]);
-  const waitingForIndex = managedDraft && !management && !editing && !picking && referenceSearch !== generation;
+  const waitingForIndex = managedDraft && !management?.legacy && !editing && !picking && !knowledge && referenceSearch !== generation;
   const expandCatalog = !deferGraphCatalog && catalog?.prototype_only && !waitingForIndex &&
     (!inPrototype || knowledge || editing || picking || referenceSearch === generation) ? catalog : undefined;
   useEffect(() => {
@@ -3090,7 +3090,7 @@ export default function Workspace({
       analysisSetId: route.release ? undefined : route.analysis,
       releaseId: route.release || undefined,
       selectionVersion: catalog?.selection_version,
-      documents: catalog?.documents || [],
+      documents: (catalog?.prototype_only && management?.index?.reference_documents) || catalog?.documents || [],
       previewDocumentLinks: true,
       checkAttachment: attachmentAvailability.check,
       onDocument: (document, fragment, signal) => {
@@ -3135,10 +3135,10 @@ export default function Workspace({
       onAttachment: (link) => {
         if (isCurrent(generation)) setAttachmentPreview({ generation, link });
       },
-      // The prototype-only projection will be replaced by the document
-      // catalog. Wait for its cache before resolving Markdown definitions.
-      loadDocument: catalog?.prototype_only && onManagement ? undefined : async (revision, signal) => {
+      loadDocument: async (revision, signal) => {
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        const source = management?.index?.reference_sources?.[revision];
+        if (typeof source === "string") return source;
         const document = await documentCache.load(revision);
         return (
           document.content ??
@@ -3157,6 +3157,8 @@ export default function Workspace({
       attachmentAvailability,
       linkPreviewOpen,
       viewDoc,
+      management?.index?.reference_documents,
+      management?.index?.reference_sources,
       documentCache,
       generation,
       isCurrent,
@@ -4998,7 +5000,7 @@ export default function Workspace({
               onStorage={() => navigate({ view: "storage" })}
               onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), analysis: "", view: "materials" })}
               position={history.state?.vksMaterialsPosition}
-              selectionVersion={catalog?.selection_version}
+              selectionVersion={catalog?.selection_version ?? draftShell?.selection_version}
               onHistory={({ id, kind, name, focus, position }) => openObjectHistory(
                 kind === "prototype" ? "prototypes" : "document_packages", id, name, focus,
                 { vksMaterialsPosition: position },
@@ -5078,6 +5080,7 @@ export default function Workspace({
                   assessmentRevision={graphAssessmentRevision}
                   onRead={graphAuto.observeRead}
                   automatic={graphReceipt.run}
+                  onLoadReceipt={graphReceipt.loadReceipt}
                   taskRecord={!!taskId}
                   startedAnalysisId={graphReceipt.startedAnalysisId}
                   assessmentNotice={graphReceipt.error}
@@ -5138,6 +5141,7 @@ export default function Workspace({
                   analysis={catalog.analysis_set_id}
                   accountId={accountId || ""}
                   visible={onManagement}
+                  initialScan={useIndex ? management?.index?.scan : undefined}
                   initialStatus={useIndex ? management?.index?.batch ?? null : undefined}
                   editable={!!catalog.editable && !route.release}
                   associationBlocked={associationBlocked}

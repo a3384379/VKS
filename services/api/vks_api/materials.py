@@ -229,7 +229,9 @@ def readable(service, s, actor, pid, row):
         return retained[cache_key]
     if complete:
         found = set()
-        for batch in chunks(members):
+        from .reading import lookup_batches
+
+        for batch in lookup_batches(s, members):
             # Fetch by exact primary keys, then reject other-project members.
             # The project predicate otherwise selects a repeated project scan
             # on SQLite for every member batch.

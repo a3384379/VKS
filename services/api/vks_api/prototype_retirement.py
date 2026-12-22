@@ -333,6 +333,14 @@ def project_cleanup(service, s, actor, run, compact):
     records = run.checkpoint_json.get("cleanup", [])
     if not records:
         return {}
+    # Pin all related rows for this transaction, but evaluate every grant
+    # through the original predicate, including absent and foreign revisions.
+    if s.info.get("vks_read_only"):
+        from .reading import ReadingService
+
+        ReadingService(service).revision_rows(
+            s, {rid for record in records for rid in record["revisions"]}, metadata_only=True,
+        )
     if any(not _visible(service, s, actor, run.project_id, x["revisions"]) for x in records):
         from .knowledge_maintenance import _missing
 

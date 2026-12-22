@@ -47,6 +47,10 @@ type Job = {
   };
 };
 export type BatchStatus = Status;
+export type ScanStatus = {
+  run: ScanRun | null;
+  stored_progress?: { pages_total: number; pages_captured: number; pages_failed: number; controls: number };
+};
 type Status = {
   analysis_set_id: string;
   selection_version: number;
@@ -116,6 +120,7 @@ export function BatchAssociations({
   associationBlocked = "",
   refreshVersion,
   initialStatus,
+  initialScan,
 }: {
   project: string;
   analysis: string;
@@ -127,6 +132,7 @@ export function BatchAssociations({
   associationBlocked?: string;
   refreshVersion?: number;
   initialStatus?: Status | null;
+  initialScan?: ScanStatus;
 }) {
   const base = `/api/v3/projects/${project}/associations/batch`;
   const scanBase = `/api/v3/projects/${project}/associations/scans`;
@@ -233,18 +239,11 @@ export function BatchAssociations({
     },
     [base, analysis, queueChanged],
   );
+  const consumedScan = useRef<ScanStatus | undefined>(undefined);
   const loadScan = useCallback(
-    async (signal?: AbortSignal, n = epoch.current) => {
+    async (signal?: AbortSignal, n = epoch.current, initial?: ScanStatus) => {
       const serial = ++scanSerial.current;
-      const result = await api<{
-        run: ScanRun | null;
-        stored_progress?: {
-          pages_total: number;
-          pages_captured: number;
-          pages_failed: number;
-          controls: number;
-        };
-      }>(`${scanBase}?analysis_set_id=${analysis}`, { signal });
+      const result = initial ?? await api<ScanStatus>(`${scanBase}?analysis_set_id=${analysis}`, { signal });
       if (
         n !== epoch.current ||
         signal?.aborted ||
@@ -299,11 +298,13 @@ export function BatchAssociations({
     if (initialStatus !== null) void load(controller.signal, epoch.current, initialStatus).catch((error) => {
       if (!controller.signal.aborted) setError(error.message);
     });
-    if (initialStatus !== null) void loadScan(controller.signal).catch((error) => {
+    const seed = consumedScan.current === initialScan ? undefined : initialScan;
+    consumedScan.current = initialScan;
+    if (initialStatus !== null) void loadScan(controller.signal, epoch.current, seed).catch((error) => {
       if (!controller.signal.aborted) setError(error.message);
     });
     return () => controller.abort();
-  }, [visible, load, loadScan, refreshVersion, initialStatus]);
+  }, [visible, load, loadScan, refreshVersion, initialStatus, initialScan]);
   useEffect(() => {
     if (
       !scanSession &&

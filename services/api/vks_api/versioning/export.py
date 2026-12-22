@@ -249,7 +249,7 @@ def graph_release_projection(service, s, actor, pid, release):
         return cached[release.id]
     commit = versions._commit(s, pid, release.commit_id)
     compiled = _graph_commit_projection(
-        service, StateTree(service.objects, s), commit, release.id, release.release_no, release.created_at,
+        service, StateTree.for_read(service.objects, s), commit, release.id, release.release_no, release.created_at,
     )
     cached[release.id] = compiled
     return compiled

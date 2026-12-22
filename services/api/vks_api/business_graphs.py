@@ -396,7 +396,15 @@ def _graph_read_sequence(service, s, actor, pid):
 
 
 def _document_entities(s, pid, ids):
-    for batch in chunks(dict.fromkeys(ids)):
+    from .reading import lookup_batches
+
+    facts = s.info.get("vks_graph_read_facts")
+    missing = set(ids)
+    if facts and facts.project == pid:
+        for rid in missing.intersection(facts.revisions):
+            yield rid, facts.revisions[rid].entity_id
+            missing.remove(rid)
+    for batch in lookup_batches(s, missing):
         yield from s.execute(select(Revision.id, Revision.entity_id).where(
             Revision.project_id == pid, Revision.id.in_(batch),
         ))
@@ -471,11 +479,11 @@ class BusinessGraphService:
                 )
         return visible
 
-    def _selected_graphs(self, s, actor, pid, release_id, aid):
+    def _selected_graphs(self, s, actor, pid, release_id, aid, *, tree=None):
         from .versioning.graphs import graph_read_root, graph_workspace
         from .versioning.state_tree import StateTree
 
-        tree = StateTree(self.links.service.objects, s)
+        tree = tree or StateTree.for_read(self.links.service.objects, s)
         root = graph_read_root(s, pid, release_id, aid)
         if not graph_workspace(tree, pid, root):
             return None
@@ -718,13 +726,20 @@ class BusinessGraphService:
 
     def versions(self, actor, pid):
         from .business_graph_generation import load_active_graph_revisions
+        from .graph_read_facts import read_facts
+        from .versioning.state_tree import StateTree
 
-        with self.reading.db() as s:
+        with self.reading.db() as s, read_facts(s, pid) as facts:
             self.links.service.require(s, actor, pid)
             registered = {item.graph_key for item in self._registry(pid)}
             versions = []
-            for rid in self._workspace_releases(s, pid):
-                selection = self._selected_graphs(s, actor, pid, rid, None)
+            releases = self._workspace_releases(s, pid)
+            tree = StateTree.for_read(self.links.service.objects, s)
+            if facts:
+                roots = facts.prepare_history(s, releases, selections=False)
+                tree.prefetch_collections(pid, roots, {"workspace", "graphs"})
+            for rid in releases:
+                selection = self._selected_graphs(s, actor, pid, rid, None, tree=tree)
                 if selection:
                     tree, root = selection
                     if any(self._load_selection(s, actor, pid, selection, key)
