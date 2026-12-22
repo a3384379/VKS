@@ -6696,6 +6696,25 @@
         }
       }
     },
+    "/api/v3/collector-installer": {
+      "get": {
+        "summary": "Download Installer",
+        "operationId": "download_installer_api_v3_collector_installer_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/materials/sync/pair-code": {
       "post": {
         "summary": "Issue Code",

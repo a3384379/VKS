@@ -1,3 +1,4 @@
+import { createServer as createTLS } from "node:https";
 import { timingSafeEqual } from "node:crypto";
 import { constants, openSync, readFileSync, fstatSync, closeSync } from "node:fs";
 import { createServer, request as requestLocal } from "node:http";
@@ -6,22 +7,24 @@ import { pipeline } from "node:stream";
 import { createGzip } from "node:zlib";
 import { internalMcpPath, isPrototypeContent, isStudioApi, isStudioAsset, siteMcpPath } from "./worker.mjs";
 
-let secret = process.env.VKS_SITES_GATEWAY_TOKEN;
-if (!secret) {
+const collectorOnly = process.env.VKS_COLLECTOR_ONLY === "1";
+if (collectorOnly && process.env.VKS_RESIDENT_SYNC !== "1") throw new Error("常驻采集入口未启用");
+let secret = collectorOnly ? "" : process.env.VKS_SITES_GATEWAY_TOKEN;
+if (!collectorOnly && !secret) {
   const input = createInterface({ input: process.stdin, terminal: false });
   const { value: line } = await input[Symbol.asyncIterator]().next();
   input.close();
   secret = line?.trim() || "";
 }
 const token = Buffer.from(secret);
-if (token.length < 32) throw new Error("VKS Sites 网关凭据至少需要 32 个字节");
+if (!collectorOnly && token.length < 32) throw new Error("VKS Sites 网关凭据至少需要 32 个字节");
 
 const origins = new Set(
   (process.env.VKS_SITES_ORIGINS || "").split(",").map((origin) => origin.trim()).filter(Boolean),
 );
-if (origins.size === 0) throw new Error("请在 VKS_SITES_ORIGINS 中登记 Sites 来源");
+if (!collectorOnly && origins.size === 0) throw new Error("请在 VKS_SITES_ORIGINS 中登记 Sites 来源");
 const studioPort = Number(process.env.VKS_STUDIO_PORT || 5193);
-const gatewayPort = Number(process.env.VKS_SITES_GATEWAY_PORT || 5294);
+const gatewayPort = Number(process.env.VKS_SITES_GATEWAY_PORT || (collectorOnly ? 5295 : 5294));
 const localOrigin = "http://127.0.0.1:" + studioPort;
 const forwarded = ["accept", "content-length", "content-type", "cookie", "idempotency-key", "if-match", "range", "x-csrf-token", "x-document-version", "x-vks-graph-window", "x-vks-model-access"];
 const responseHeaders = ["accept-ranges", "cache-control", "content-disposition", "content-length", "content-range", "content-security-policy", "content-type", "referrer-policy", "set-cookie", "x-content-sha256", "x-content-type-options", "x-frame-options", "x-request-id", "x-vks-file-size", "x-vks-instance-id"];
@@ -55,12 +58,17 @@ function fail(response, status, message) {
 }
 
 let pairWindow = 0, pairCount = 0;
-createServer((request, response) => {
+const {VKS_COLLECTOR_TLS_CERT: cert, VKS_COLLECTOR_TLS_KEY: key} = process.env;
+const server = collectorOnly && (cert || key)
+  ? createTLS({cert: readFileSync(cert), key: readFileSync(key), minVersion: "TLSv1.2"})
+  : createServer();
+server.on("request", (request, response) => {
   // Only an explicitly enabled, exact device route may bypass the Sites envelope.
   // Device authentication and lease checks happen in Studio. Never forward browser
   // cookies, Sites credentials, MCP identity or arbitrary proxy headers here.
   const device = process.env.VKS_RESIDENT_SYNC === "1" && request.method === "POST" &&
     /^\/api\/v3\/collector\/[a-f0-9-]{36}\/(pair|heartbeat|preview|upload|apply)$/.test(request.url);
+  if (collectorOnly && !device) return fail(response, 404, "仅允许采集请求");
   if (device) {
     const pairing = request.url.endsWith("/pair");
     const authorization = pairing ? /^Bearer vks_pair_[a-f0-9]{48}$/ : /^Bearer vks_device_[a-f0-9]{64}$/;
@@ -168,5 +176,5 @@ createServer((request, response) => {
   });
   request.pipe(upstream);
 }).listen(gatewayPort, "127.0.0.1", function () {
-  console.log("VKS Sites Mac gateway · http://127.0.0.1:" + this.address().port);
+  console.log("VKS gateway · " + (collectorOnly && cert ? "https" : "http") + "://127.0.0.1:" + this.address().port);
 });

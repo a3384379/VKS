@@ -1,7 +1,7 @@
-import json
-
+import httpx
 from playwright.sync_api import expect, sync_playwright
 
+from packages.collector.pairing import redeem
 from packages.collector.resident_watch import Watch
 from tests.interactive import test_materials, test_resident_sync
 from tests.interactive.test_native_documents import source_handbook
@@ -12,6 +12,8 @@ materials = test_materials.materials
 
 
 def test_resident_pairing_stays_separate_from_browser_grants(materials, tmp_path, monkeypatch):
+    monkeypatch.setenv("VKS_RESIDENT_SYNC", "1")
+    monkeypatch.setenv("VKS_COLLECTOR_ORIGIN", "https://device.example.test")
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     item = test_materials.stage(service, owner, manager, pid, aid, "documents", source_handbook(), filename="book.html")
@@ -32,26 +34,31 @@ def test_resident_pairing_stays_separate_from_browser_grants(materials, tmp_path
         panel.get_by_text("保存来源").click()
         panel.get_by_text("自动同步", exact=True).click()
         panel.locator("summary").filter(has_text="Windows 常驻采集").click()
-        panel.get_by_label("Windows 来源文件名").fill("book.html")
         page.once("dialog", lambda d: d.accept())
-        panel.get_by_role("button", name="生成配对信息").click()
-        field = panel.get_by_label("Windows 配对信息")
+        panel.get_by_role("button", name="生成配对码").click()
+        field = panel.get_by_label("Windows 一次性配对码")
         expect(field).to_be_visible()
-        info = json.loads(field.input_value())
-        assert info["label"] == "book.html" and info["kind"] == "handbook" and info["token"].startswith("vks_device_")
+        code = field.input_value()
+        assert code.startswith("VKS1|device.example.test|") and "vks_device_" not in code
         assert not page.evaluate(
-            "token=>JSON.stringify(localStorage).includes(token)||JSON.stringify(sessionStorage).includes(token)",
-            info["token"],
+            "token=>JSON.stringify(localStorage).includes(token)||JSON.stringify(sessionStorage).includes(token)", code
         )
         panel.get_by_role("button", name="完成", exact=True).click()
         expect(field).to_have_count(0)
-        expect(panel.get_by_text("book.html · 等待 Windows 客户端连接")).to_be_visible()
+        path = tmp_path / "book.html"
+        path.write_bytes(source_handbook())
+        transport = httpx.MockTransport(
+            lambda r: web.post(r.url.path, headers={**r.headers, "host": "testserver"}, content=r.content)
+        )
+        info = redeem(code, path, reader=lambda p, _: p.read_bytes(), transport=transport)
+        client = test_resident_sync.connect(web, info["source_id"], info["token"])
+        client.heartbeat()
+        panel.get_by_role("button", name="设备与记录", exact=True).click()
+        panel.get_by_role("button", name="自动同步", exact=True).click()
         expect(panel.get_by_role("heading", name="Windows 常驻采集")).to_be_visible()
         expect(panel.get_by_role("button", name="选择 HTML 手册")).to_have_count(0)
         expect(panel.get_by_label("检查方式")).to_have_value("daily")
         # Simulate an offline reader update without any Markdown changes.
-        client = test_resident_sync.connect(web, info["source_id"], info["token"])
-        path = tmp_path / "book.html"
         watch = Watch(client, path, "handbook", tmp_path / "device", lambda _: None, reader=lambda p, _: p.read_bytes())
         monkeypatch.setattr(watch.stop_batch, "wait", lambda _: False)
         try:

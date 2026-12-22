@@ -4,9 +4,10 @@ import os
 import re
 import secrets
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Request, Response
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
@@ -117,7 +118,7 @@ def authenticate(s, sid, request, *, heartbeat=False):
         )
         state.setdefault("scan", False)
         if not pending["previous"]:
-            state.update(confirmed=False, scan=True)
+            state.update(confirmed=False, scan=row.settings.get("schedule") != "manual")
         row.state = state
     if not row or not secrets.compare_digest(row.device, sha(secret)):
         raise denied
@@ -184,7 +185,37 @@ def store_upload(service, sid, request, digest, raw):
         return {"artifact_id": artifact}
 
 
+def installer_available():
+    return bool(
+        os.getenv("VKS_COLLECTOR_INSTALLER") and re.fullmatch("[a-f0-9]{64}", os.getenv("VKS_COLLECTOR_SHA256", ""))
+    )
+
+
 def install_resident_sync(app, service, actor, envelope):
+    @app.get(
+        "/api/v3/collector-installer",
+        response_class=Response,
+        responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}},
+    )
+    def download_installer(a: Annotated[Actor, Depends(actor)]):
+        if not a.human or not installer_available():
+            raise DomainError("VKS_NOT_FOUND", "尚未提供 Windows 安装包。", 404)
+        path = Path(os.environ["VKS_COLLECTOR_INSTALLER"])
+        if not path.is_absolute() or path.is_symlink() or not path.is_file() or path.stat().st_size > 128 * 1024 * 1024:
+            raise DomainError("VKS_NOT_FOUND", "安装包不可用。", 404)
+        raw = path.read_bytes()
+        digest = sha(raw)
+        require(raw.startswith(b"MZ") and digest == os.environ["VKS_COLLECTOR_SHA256"], "安装包校验失败。")
+        return Response(
+            raw,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="VKS-Collector-Setup-x64.exe"',
+                "Cache-Control": "no-store",
+                "X-Content-SHA256": digest,
+            },
+        )
+
     @app.post("/api/v3/projects/{pid}/materials/sync/pair-code", response_model=Envelope)
     def issue_code(pid: str, form: PairRequest, request: Request, a: Annotated[Actor, Depends(actor)]):
         if not a.human:
@@ -231,7 +262,7 @@ def install_resident_sync(app, service, actor, envelope):
             pending = row.state.get("_handoff", {}) if row else {}
             if (
                 not pending
-                or not secrets.compare_digest(pending.get("digest", ""), sha(auth[16:]))
+                or not secrets.compare_digest(pending.get("digest", ""), sha(auth.removeprefix("Bearer vks_pair_")))
                 or not can_transfer(row, pending)
             ):
                 raise denied

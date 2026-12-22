@@ -85,7 +85,7 @@ function changeSummary(record: Source["history"][number], prototype: boolean) {
 
 type Kind = "documents" | "prototype";
 type Target = { id: string; revision_id: string; name: string; count: number; kind: Kind; format: string };
-type Overview = { draft: string; packages: Target[]; sources: Source[] };
+type Overview = { installer?: boolean; draft: string; packages: Target[]; sources: Source[] };
 const htmlOnly = (p: Target) => p.kind === "prototype" || p.format === "html-document";
 type Change = {
   path: string;
@@ -492,6 +492,7 @@ export function MaterialSync({
               })
             }
             {...{ project, base, analysis, source, target, reload, onSaved }}
+            installer={data.installer}
             draft={data.draft}
             controls={(locked) => (
               <div className="ms-row">
@@ -535,6 +536,7 @@ export function MaterialSync({
 }
 
 function SourcePanel({
+  installer,
   project,
   analysis,
   source,
@@ -545,6 +547,7 @@ function SourcePanel({
   onSaved,
   controls,
 }: {
+  installer?: boolean;
   project: string;
   analysis: string;
   source: Source;
@@ -556,11 +559,11 @@ function SourcePanel({
   controls: (locked: boolean) => React.ReactNode;
 }) {
   const [tab, setTab] = useState<"manual" | "device" | "history">("device");
-  const [residentLabel, setResidentLabel] = useState("");
+  const [collectorOrigin, setCollectorOrigin] = useState("");
   const [secret, setSecret] = useState("");
   useEffect(() => {
     if (!secret) return;
-    const timer = window.setTimeout(() => setSecret(""), 120000);
+    const timer = window.setTimeout(() => setSecret(""), 300000);
     return () => window.clearTimeout(timer);
   }, [secret]);
   const [batch, setBatch] = useState<Batch>();
@@ -574,7 +577,12 @@ function SourcePanel({
   const [working, setBusy] = useState(false);
   const { manager, jobs } = useDirectories();
   const local = jobs[source.id];
-  const job = local?.grant.project === project && local.grant.analysis === analysis ? local : undefined;
+  useEffect(() => {
+    if (!source.state.resident) return;
+    setSecret("");
+    if (local?.grant.project === project && local.grant.analysis === analysis) manager.forget(local.grant);
+  }, [source.state.resident, local, manager, project, analysis]);
+  const job = !source.state.resident && local?.grant.project === project && local.grant.analysis === analysis ? local : undefined;
   const device = job?.grant.device || "";
   const next = job?.next || 0;
   const paused = job?.phase === "paused" || (source.paired && !!source.state.paused);
@@ -756,15 +764,15 @@ function SourcePanel({
     }
   }
   async function delegate() {
-    const label = residentLabel.trim();
-    if (!/^[^\\/:*?"<>|]+\.html?$/i.test(label) || label.startsWith(".") || label.startsWith("~"))
-      throw new Error("请填写文件名和 HTML 后缀，不含目录。");
-    if (!window.confirm("只授权此来源的 Windows 客户端。同步发生冲突时，来源文件将覆盖对应草稿内容。确认配对？")) return;
-    const kind = prototype ? "prototype" : "handbook";
-    const result = await post<{source_id: string; token: string}>("resident", {label, kind, source_wins: true});
-    setSecret(JSON.stringify({source_id: result.source_id, token: result.token, kind, label}));
-    setResidentLabel("");
-    await reload();
+    const prompt = source.paired
+      ? "Windows 连接成功后才会替换此来源的浏览器配对，保留原计划和历史。确认切换？"
+      : "仅授权所选文件。同步发生冲突时，来源文件将覆盖对应草稿内容。确认配对？";
+    if (!window.confirm(prompt)) return;
+    const result = await post<{ code: string; origin: string }>("pair-code", {
+      source_wins: true, transfer: source.paired,
+    });
+    setCollectorOrigin(result.origin);
+    setSecret(result.code);
   }
   async function bind(fileMode = single) {
     if (!timingForm.current?.reportValidity()) return;
@@ -1068,35 +1076,33 @@ function SourcePanel({
                   </a>
                 </div>
               )}
-              {!source.paired && !job && !secret && (
+              {!state.resident && !paused && !secret &&
+                (!source.paired || (state.source_wins && (state.handbook || state.prototype))) && (
                 <details className="ms-resident">
                   <summary>Windows 常驻采集</summary>
-                  <p>需要已启用的固定 HTTPS 采集地址。先在资料电脑
-                    <a href="/api/v2/collector-agent" download>下载采集器</a>，解压后运行 start-resident.cmd。
-                    仅同步指定的 HTML 文件，沿用已保存的时间计划。</p>
-                  <div className="ms-row">
-                    <input aria-label="Windows 来源文件名" value={residentLabel} maxLength={64}
-                      placeholder={prototype ? "原型.html" : "手册.html"}
-                      onChange={e => setResidentLabel(e.target.value)} />
-                    <button disabled={busy || savingTime || !!editTiming || !residentLabel.trim()}
-                      onClick={() => void run(delegate)}>生成配对信息</button>
-                  </div>
+                  {installer && <a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位，含运行环境）</a>}
+                  <p>安装 VKS-Collector-Setup-x64.exe 后，选择「添加文件」，粘贴一次性配对码并选择本机 HTML 文件。</p>
+                  {source.paired && <p>请选取原文件 {state.label}。首次连接成功前，浏览器继续按原计划同步。</p>}
+                  <button disabled={busy || savingTime || !!editTiming}
+                    onClick={() => void run(delegate)}>
+                    {source.paired ? "切换到 Windows 采集器" : "生成配对码"}
+                  </button>
                 </details>
               )}
-              {secret && (
+              {secret && !state.resident && (
                 <div className="ms-resident">
-                  <p>请粘贴到 Windows 采集器，完成后清除剪贴板。密钥仅显示一次，2 分钟后隐藏。遗失后需解绑重配。</p>
+                  <p>请在 5 分钟内使用，核对客户端显示的地址为 {collectorOrigin}。不要把配对码发给他人。</p>
                   <div className="ms-row">
-                    <input type="password" readOnly autoComplete="off" aria-label="Windows 配对信息"
+                    <input type="password" readOnly autoComplete="off" aria-label="Windows 一次性配对码"
                       value={secret} onFocus={e => e.currentTarget.select()} />
                     <button onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(secret);
-                        tell("已复制配对信息。");
+                        tell("已复制配对码。");
                       } catch {
-                        fail("请选中配对信息并手动复制。");
+                        fail("请选中配对码并手动复制。");
                       }
-                    }}>复制配对信息</button>
+                    }}>复制配对码</button>
                     <button onClick={() => setSecret("")}>完成</button>
                   </div>
                 </div>

@@ -239,7 +239,10 @@ class MaterialSync:
         return row
 
     def listing(self):
+        from .resident_sync import installer_available
+
         return {
+            "installer": installer_available(),
             "draft": self.analysis.name,
             "packages": [dict(id=k, name=r.name, revision_id=r.id, kind=r.metadata_json[ROOT]["kind"],
                               format=r.metadata_json[ROOT]["format"], count=r.metadata_json[ROOT].get("document_count", 0))
