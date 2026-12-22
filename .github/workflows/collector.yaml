@@ -96,6 +96,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .pack/Scripts/python.exe -m PyInstaller --clean --noconfirm --windowed --onedir --name VKS-Collector --paths . --collect-data jsonschema_specifications --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon scripts/resident_entry.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .pack/Scripts/python.exe -m PyInstaller --clean --noconfirm --windowed --onefile --name VKS-Collector-Portable-x64 --paths . --collect-data jsonschema_specifications --hidden-import win32com.shell.shell --hidden-import win32com.shell.shellcon scripts/resident_entry.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
           & $compiler deploy/collector.iss
@@ -108,6 +110,34 @@ jobs:
           $app = Start-Process -FilePath "$target\VKS-Collector.exe" -WorkingDirectory $target -ArgumentList '--self-test' -PassThru
           if (!$app.WaitForExit(60000) -or $app.ExitCode) { throw 'Installed client startup failed' }
           (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() + '  VKS-Collector-Setup-x64.exe' | Set-Content "$installer.sha256" -Encoding ascii
+      - name: Verify portable EXE without installed Python or adjacent Tcl files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'VKS-Collector-Portable-x64.exe'
+          $folder = Join-Path $env:RUNNER_TEMP '免安装 VKS'
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          $exe = Join-Path $folder $name
+          Copy-Item "dist/$name" $exe
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($attempt in 1,2) {
+            $app = Start-Process -FilePath $exe -WorkingDirectory $folder -ArgumentList '--self-test' -PassThru
+            if (!$app.WaitForExit(60000) -or $app.ExitCode) { throw "Portable startup $attempt failed" }
+            if (@(Get-ChildItem -Force $folder).Count -ne $attempt) { throw 'Unexpected files next to portable EXE' }
+            # Simulate a damaged prior installation alongside the portable executable.
+            if ($attempt -eq 1) {
+              $bad = New-Item -ItemType Directory -Path "$folder\_internal\_tcl_data" -Force
+              Set-Content "$bad/init.tcl" 'error "unexpected external Tcl runtime"'
+            }
+          }
+          New-Item -ItemType Directory -Path output/portable | Out-Null
+          Copy-Item $exe output/portable/
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() + "  $name" | Set-Content "output/portable/$name.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vks-collector-portable-x64
+          path: output/portable/*
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: vks-collector-setup-x64

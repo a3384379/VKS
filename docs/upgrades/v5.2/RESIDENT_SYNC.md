@@ -50,3 +50,7 @@ VKS_COLLECTOR_ONLY=1 VKS_RESIDENT_SYNC=1 VKS_STUDIO_PORT=5193 VKS_SITES_GATEWAY_
 - 设备接口、权限、按来源互斥、重复提交、租约过期接管、账号退出、暂停解绑、旧配对失效、草稿并发修改及维护事件联动见 `tests/interactive/test_resident_sync.py`。
 - 网关隔离、请求头过滤和默认关闭见 `deploy/sites/mac-gateway.test.mjs`。HTTP 契约见 `packages/contracts/openapi_3.0.json`。
 - 本机隔离实例经临时公网 HTTPS 隧道完成合成文件验证，跨过 120 秒租约，重复应用只产生一条资料变更事件，解绑后返回 401。多日续期采用模拟时间。跨机器长期在线、Windows 重启、真实企业网络及多日稳定性仍须单独验收。
+
+## Windows 单文件免安装版
+
+将 VKS-Collector-Portable-x64.exe 放在当前用户可长期保留的目录，退出旧采集器后双击运行。无需安装 Python 或复制旧版 _internal 目录。程序每次启动在系统临时目录展开内置运行库，退出后清理。设备凭据仍由原 Windows 用户的 DPAPI 保护，不随 EXE 迁移。使用同一账户时保留原有连接，无需先解绑。若已开启登录自启，切换版本或移动 EXE 后需取消再勾选一次，以更新快捷方式。企业设备若限制临时目录运行，请联系管理员核查。
