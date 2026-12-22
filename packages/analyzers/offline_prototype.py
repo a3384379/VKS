@@ -98,7 +98,31 @@ def _inflate(text, *, handbook=False):
     return bytes(result)
 
 
-def _handbook(data, meta):
+def handbook_toc(raw, paths, *, placement=None):
+    from bs4 import BeautifulSoup, SoupStrainer
+
+    soup = BeautifulSoup(raw.decode("utf-8-sig"), "html.parser", parse_only=SoupStrainer("nav"))
+    categories, ordered, seen = [], [], set()
+    if placement is not None and soup.select_one("nav.toc") is not None:
+        placement.update({path: {"group": 0} for path in paths.values()})
+    for number, group in enumerate(soup.select("nav.toc .toc-group[data-name]"), 1):
+        name = " ".join(str(group.get("data-name", "")).split())[:160]
+        members = []
+        for entry in group.select(".toc-doc[data-doc]"):
+            path = paths.get(entry.get("data-doc"))
+            if path and path not in seen:
+                seen.add(path)
+                ordered.append(path)
+                members.append(path)
+                if placement is not None and name:
+                    placement[path] = {"group": number, "category": name}
+        if name and members:
+            categories.append({"name": name, "paths": members, "flat": True})
+    ordered.extend(path for path in paths.values() if path not in seen)
+    return {"order": ordered, "categories": categories}
+
+
+def _handbook(data, meta, *, paths=None):
     if (
         meta.get("format") != "fh-gzip-html-1"
         or len(data) != meta.get("bytes")
@@ -109,7 +133,7 @@ def _handbook(data, meta):
     docs = _json(scripts.get("source-data", "").encode())
     if not 1 <= len(docs) <= 4999:
         _fail("VKS_BUNDLE_TOO_LARGE", "离线手册文档数量超出支持范围")
-    for row in docs.values():
+    for key, row in docs.items():
         checkpoint()
         if not isinstance(row, dict):
             _fail("VKS_REFERENCE_INVALID", "离线手册原文索引无效")
@@ -119,6 +143,8 @@ def _handbook(data, meta):
         content = _base64(row.get("base64"), MAX_FILE_BYTES)
         if sha256(content).hexdigest() != row.get("sha256"):
             _fail("VKS_HASH_MISMATCH", "离线手册内的原文摘要不一致")
+        if paths is not None:
+            paths[key] = f"handbook/{path}"
         yield f"handbook/{path}", content
 
 

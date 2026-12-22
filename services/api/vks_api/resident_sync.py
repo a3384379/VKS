@@ -135,6 +135,7 @@ def install_resident_sync(app, service, actor, envelope):
         with service.db() as s:
             sync = MaterialSync(service, s, a, pid, form.analysis_set_id)
             row = sync.source(form.source_id)
+            require(not row.device and not (row.pairing and row.expires > now()), "来源已配对或正在连接，请先核对原设备。")
             require(not row.state.get("paused"), "请先恢复同步。")
             scope = {"source_id": row.id, "analysis_set_id": row.analysis_id}
             code = sync.command(SyncCommand(**scope, action="pair"))["code"]
@@ -152,7 +153,7 @@ def install_resident_sync(app, service, actor, envelope):
                 )
             )
             expires = future(IDLE_SECONDS)
-            row.state = {**row.state, "resident": True, "_resident": {"expires": expires}}
+            row.state = {**row.state, "resident": True, "seen": "", "_resident": {"expires": expires}}
             service.audit(s, a, pid, "material.resident.connect", row.id)
             return envelope(request, {"source_id": row.id, "token": secret, "expires": expires})
 
@@ -174,14 +175,14 @@ def install_resident_sync(app, service, actor, envelope):
             row.state = {**row.state, "_resident": grant}
             status = {
                 k: row.state[k]
-                for k in ("scan", "checked", "scheduled_at", "handbook", "prototype", "request_original", "label")
+                for k in ("scan", "checked", "confirmed", "scheduled_at", "handbook", "prototype", "request_original", "label")
                 if k in row.state
             }
             return envelope(
                 request,
                 {
                     **status,
-                    "settings": row.settings,
+                    "settings": {**row.settings, "html_mb": sync.html_limit(row, sync.packages[row.package_id])},
                     "paused": False,
                     "lease": grant["lease"],
                     "until": grant["until"],

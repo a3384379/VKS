@@ -57,6 +57,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location $packageRoot
           & "$packageRoot/.venv/Scripts/python.exe" -c "from pathlib import Path; import tkinter as tk; import packages.collector.agent_gui as gui; assert Path(gui.__file__).resolve().is_relative_to(Path.cwd()); root = tk.Tk(); root.withdraw(); app = gui.CollectorWindow(root, directory=Path('.vks/collector')); app.root.update_idletasks(); app.root.update(); assert not app.consent.get() and not app.schedule.get(); app.close(); print('PACKAGED_AGENT_STARTUP_OK')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          from pathlib import Path
+          import sys, tkinter as tk
+          sys.path.insert(0, str(Path.cwd()))
+          from packages.collector import resident_gui as gui, resident_windows as windows
+          assert Path(gui.__file__).resolve().is_relative_to(Path.cwd())
+          assert Path("resident.pyw").is_file() and Path("start-resident.cmd").is_file()
+          root = tk.Tk()
+          root.withdraw()
+          link = Path.cwd() / "startup-test.lnk"
+          app = gui.Window(root, Path.cwd(), link)
+          root.update()
+          assert not app.auto.get() and not app.workers
+          windows.startup(True, link)
+          assert link.is_file()
+          windows.startup(False, link)
+          assert not link.exists()
+          app.exit()
+          print("PACKAGED_RESIDENT_STARTUP_OK")
+          '@ | & "$packageRoot/.venv/Scripts/python.exe" -I -
           $agentExit = $LASTEXITCODE
           Pop-Location
           if ($agentExit -ne 0) { exit $agentExit }
