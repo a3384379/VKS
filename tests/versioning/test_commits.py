@@ -154,6 +154,11 @@ def test_v1_roots_remain_readable_and_compare_to_new_layout(project, monkeypatch
             "relation-1": None,
             "absent": None,
         }
+        ids = ["relation-0", "relation-1", "absent", "relation-222"]
+        requests = {root: ids for root in (old, new, updated)}
+        assert StateTree(service.objects, s).find_across(pid, "relations", requests) == {
+            root: {key: tree.find(pid, root, "relations", key) for key in ids} for root in requests
+        }
         assert list(tree.compare(pid, updated, new)) == [
             Change("relations", "relation-0", modified, entries["relation-0"]),
             Change("relations", "relation-1", None, entries["relation-1"]),
@@ -222,3 +227,24 @@ def test_packed_dependencies_are_idempotent_and_require_registered_children(proj
         StateTree(service.objects, s).put_record("无原文", dependencies=["a" * 64])
     with service.db() as s:
         assert set(dependency_edges(s)) == {(first, child)}
+
+
+def test_read_snapshot_batches_trie_levels_in_original_order(project, monkeypatch):
+    from sqlalchemy import event
+    from vks_api.reading import ReadingService
+
+    service, _, pid, _ = project
+    monkeypatch.setattr(state_tree, "BUCKET_LIMIT", 320)
+    with service.db() as session:
+        tree = StateTree(service.objects, session)
+        entries = {str(i): tree.put_record({"ordinal": i}) for i in range(400)}
+        root = tree.update(pid, None, {"entities": entries})
+        expected = list(tree.records(pid, root, "entities"))
+
+    with ReadingService(service).db() as session:
+        statements = []
+        event.listen(session.connection(), "before_cursor_execute", lambda *args: statements.append(args[2]))
+        actual = list(StateTree(service.objects, session).records(pid, root, "entities"))
+        assert actual == expected
+        assert len(actual) == 400
+        assert len(statements) < 12

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../web/src/api";
 import type { ReviewTarget } from "./AssociationReview";
-import type { BatchStatus } from "./BatchAssociations";
+import type { BatchStatus, ScanStatus } from "./BatchAssociations";
 import type { Binding, Catalog } from "./Workspace";
 
 export type PendingRow = {
@@ -22,6 +22,10 @@ type Page<T> = {
   next_offset: number | null;
   total: number;
   batch: BatchStatus;
+  scan?: ScanStatus;
+  reference_documents?: Catalog["documents"];
+  reference_sources?: Record<string, string>;
+  directories?: Record<string, import("./BindingsManager").DirectoryPage[]>;
 };
 
 export type AssociationIndex<T> = Page<T> & {
@@ -38,7 +42,7 @@ async function readIndex(
   const scope =
     "analysis_set_id=" + encodeURIComponent(catalog.analysis_set_id);
   const path = `${base}/associations/management?${scope}`;
-  const first = await api<Page<Binding>>(path, { signal });
+  const first = await api<Page<Binding>>(path, { signal, headers: { Prefer: "include-scan" } });
   if (first.selection_version !== catalog.selection_version) {
     throw new Error("资料版本已更新，请重新加载关联清单。");
   }

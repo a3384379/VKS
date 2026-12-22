@@ -8,8 +8,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .business_graph_append import scene_label
-from .business_graph_contracts import MAX_GRAPH_SCENARIOS
+from .business_graph_append import remaining_capacity, scene_label
 from .graph_evolution_contracts import DraftScenarioStep, GraphScenarioChange, Passage, ScenarioOutline
 
 MENU_SUFFIX = re.compile(r"(?:台账|管理|中心|列表|明细|工作台|记录|配置|详情)$")
@@ -373,9 +372,7 @@ class ScenarioSources:
             return scene_label(SUFFIX.sub("", label)).removeprefix(scene_label(stem))
 
         existing = {identity(scene.label): scene for scene in graph.scenarios}
-        remaining = MAX_GRAPH_SCENARIOS - len(graph.scenarios)
-        nodes = 120 - len(graph.steps)
-        links = 240 - len(graph.transitions)
+        remaining, nodes, links = remaining_capacity(graph)
         for short, (name, anchor) in actions.items():
             label = stem + short if stem != menu and (len(short) == 2 or any(stem + short in title for _, _, title in pages)) else name
             current = existing.get(identity(label))
@@ -404,7 +401,7 @@ class ScenarioSources:
             outline = [*flow.steps, *flow.branches]
             edges = len(outline) - 1 + sum(item.resume_at is not None for item in flow.branches)
             if not remaining or len(outline) > nodes or edges > links:
-                row["reason"] = "图谱容量不足，请分批或拆分模块"
+                row["reason"] = f"图谱剩余容量不足（场景 {remaining}、步骤 {nodes}、连线 {links}），请拆分模块"
                 continue
             result.changes.append(GraphScenarioChange(kind="scenario", source=anchor, scene=ScenarioOutline(
                 label=label, applicability=f"{menu} · {label}", steps=outline,

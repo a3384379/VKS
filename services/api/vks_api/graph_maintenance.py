@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from .business_graph_append import scene_label
+from .business_graph_append import append_scenarios, check_capacity_error, evidence_identity, scene_label
 from .business_graph_contracts import BusinessGraphInput, GraphKey, GraphLabel, GraphRecord, GraphText, Lettering
 from .service import DomainError
 
@@ -107,8 +107,9 @@ class Maintenance(GraphRecord):
 def validate(graph):
     try:
         return BusinessGraphInput.model_validate(graph.model_dump())
-    except ValidationError:
-        raise DomainError("VKS_INVALID_INPUT", "调整后的场景存在无效引用或超过图谱容量", 422) from None
+    except ValidationError as error:
+        check_capacity_error(error)
+        raise DomainError("VKS_INVALID_INPUT", "调整后的场景存在无效引用", 422) from None
 
 
 def protect(before, after):
@@ -161,8 +162,6 @@ def display_title(value):
 
 
 def adjust(base, draft, form, namespace):
-    from .business_graph_append import append_scenarios
-
     scene = focus(base, form)
     require(len(draft.scenarios) == 1, "定向调整只能生成一个场景")
     require(draft.scenarios[0].key == scene.key, "模型未保留指定场景编号，请重新生成")
@@ -174,10 +173,11 @@ def adjust(base, draft, form, namespace):
         source = draft.steps[0]
         require(source.key == current.key, "模型未返回指定节点，请重新调整")
         refs = {}
+        proofs = {}
+        for item in graph.evidence:
+            proofs.setdefault(evidence_identity(item), item.key)
         for i, row in enumerate(draft.evidence):
-            existing = next((e.key for e in graph.evidence if e.document_revision_id == row.document_revision_id
-                             and e.section_revision_id == row.section_revision_id and e.claim == row.claim
-                             and e.content_sha256 == row.content_sha256), None)
+            existing = proofs.get(evidence_identity(row))
             if existing:
                 refs[row.key] = existing
                 if existing not in current.evidence_keys:
@@ -185,6 +185,7 @@ def adjust(base, draft, form, namespace):
                 continue
             key = f"fact-{namespace.hex}-{i}"
             refs[row.key] = key
+            proofs[evidence_identity(row)] = key
             graph.evidence.append(row.model_copy(update={"key": key}))
             current.evidence_keys.append(key)
         current.action = source.action

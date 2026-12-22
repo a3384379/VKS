@@ -329,7 +329,7 @@ class GraphAuthoring:
 
         history = self.graphs.directory / "authored" / str(result.release_id) / result.graph_key / f"{result.graph_version}.json"
         if history.exists():
-            recorded = load_graph_file(history, StoredGraphProposal)
+            recorded = load_graph_file(history, StoredGraphProposal, archive=True)
             if recorded is None or recorded.graph != proposal.graph:
                 raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "无法读取已保留的图谱修订", 503)
         else:

@@ -26,6 +26,16 @@ def install_sqlite(connection):
 def live_revisions(s, pid, ids):
     if not ids:
         return {}
+    facts = s.info.get("vks_graph_read_facts")
+    cached = facts.revisions if facts and facts.project == pid and s.info.get("vks_read_only") else {}
+    ids = set(ids)
+    missing = ids - cached.keys()
+    if missing:
+        cached.update(_live_rows(s, pid, missing))
+    return {key: cached[key] for key in ids if key in cached}
+
+
+def _live_rows(s, pid, ids):
     return {row.id: row for row in s.execute(text("""
         SELECT r.id, r.entity_id, e.type AS kind, r.name, r.content_sha256 AS digest,
                json_extract(r.metadata_json, '$.status') AS status
@@ -38,12 +48,22 @@ def live_revisions(s, pid, ids):
     """), {"project": pid, "ids": canonical(sorted(ids))})}
 
 
+def membership(s, pid, documents, facts):
+    cache = facts.witnesses if facts and facts.project == pid and s.info.get("vks_read_only") else {}
+    missing = documents - cache.keys()
+    if missing:
+        cache.update((key, set()) for key in missing)
+        for doc, section in s.execute(text("""
+            SELECT document, section FROM graph_read_evidence
+            WHERE project=:project AND document IN (SELECT value FROM json_each(:ids))
+        """), {"project": pid, "ids": canonical(sorted(missing))}):
+            cache[doc].add(section)
+    return cache
+
+
 def project_evidence(graphs, s, actor, pid, refs, rows, facts):
     documents = {str(ref.document_revision_id) for ref in refs.values()}
-    witnesses = set(s.execute(text("""
-        SELECT document, section FROM graph_read_evidence
-        WHERE project=:project AND document IN (SELECT value FROM json_each(:ids))
-    """), {"project": pid, "ids": canonical(sorted(documents))}).tuples())
+    witnesses = membership(s, pid, documents, facts)
     resolved = {}
     unindexed = {}
     for identity, ref in refs.items():
@@ -52,7 +72,7 @@ def project_evidence(graphs, s, actor, pid, refs, rows, facts):
         if (doc is None or sec is None or doc.kind != "document" or sec.kind != "section"
                 or doc.status == "removed" or sec.status == "removed" or sec.digest != ref.content_sha256):
             continue
-        if (did, sid) in witnesses:
+        if sid in witnesses[did]:
             resolved[identity] = (doc.entity_id, sec.entity_id, GraphEvidence(
                 key=ref.key, label=sec.name, document_label=doc.name, claim=ref.claim,
                 document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
@@ -73,3 +93,25 @@ def project_evidence(graphs, s, actor, pid, refs, rows, facts):
             facts.new_evidence.add((did, sid))
             resolved[identity] = (rows[did].entity_id, rows[sid].entity_id, evidence)
     return resolved
+
+
+def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids):
+    """Prime raw inputs only. Alignment still checks identity, scope, membership and text."""
+    from .graph_material import graph_evidence
+
+    ids = {str(key) for ref in inputs for key in (ref.document_revision_id, ref.section_revision_id)}
+    original = live_revisions(s, pid, ids | source_ids)
+    current = live_revisions(s, pid, {choices[row.entity_id] for row in original.values() if row.entity_id in choices})
+    rows = original | current
+    membership(s, pid, {key for key, row in rows.items() if row.kind == "document"}, facts)
+    targets = {choices.get(original[key].entity_id) for key in ids if key in original}
+    revisions = graphs.reading.revision_rows(s, (ids | targets) & rows.keys())
+    # Supplemental evidence is grouped by block, so alignment can need
+    # siblings that are not direct graph citations.
+    siblings = set()
+    for row in revisions:
+        if graph_evidence(row) and isinstance(keys := row.metadata_json.get("section_revision_ids"), list):
+            siblings.update(key for key in keys if isinstance(key, str))
+    members = graphs.reading.revision_rows(s, live_revisions(s, pid, siblings))
+    bodies = [r for r in revisions if rows[r.id].kind == "section" or graph_evidence(r)]
+    graphs.reading.preload_document_bodies(s, members + bodies)

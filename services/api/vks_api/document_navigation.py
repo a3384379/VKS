@@ -1,16 +1,19 @@
 """Source-ordered document navigation projected only from authorized selections."""
 
 import json
+import os
 import posixpath
+import subprocess
+import sys
 from collections import OrderedDict
 from hashlib import sha256
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from sqlalchemy import select
 
 from packages.analyzers.cancellation import cancellation_scope
-from packages.analyzers.offline_prototype import HANDBOOK, _inflate, _scripts, handbook_toc
-from packages.analyzers.vks_ingest import BundleError, safe_path
+from packages.analyzers.handbook_directory import handbook_navigation
+from packages.analyzers.vks_ingest import BundleError
 
 from .exports import allow_artifact, read_original
 from .knowledge import SourceSnapshot
@@ -23,29 +26,27 @@ def _id(namespace, *parts):
     return "nav-" + sha256(raw).hexdigest()[:24]
 
 
-def handbook_navigation(raw, *, prefix="handbook/"):
-    """Read a supported handbook's declared TOC as data; execute nothing."""
-    envelope = _scripts(raw, {HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"})
-    if HANDBOOK in envelope:
-        raw = _inflate(envelope[HANDBOOK], handbook=True)
-        meta = json.loads(envelope.get("fh-pack-meta", "{}"))
-        if (
-            meta.get("format") != "fh-gzip-html-1"
-            or meta.get("bytes") != len(raw)
-            or meta.get("sha256") != sha256(raw).hexdigest()
-        ):
-            raise ValueError("Invalid handbook envelope")
-    source = _scripts(raw, {"source-data": "application/json"}).get("source-data")
-    if not source:
-        return {"order": [], "categories": []}
-    documents = json.loads(source)
-    if not isinstance(documents, dict) or len(documents) > 5000:
-        raise ValueError("Invalid handbook document directory")
-    paths = {}
-    for key, document in documents.items():
-        if isinstance(document, dict) and isinstance(document.get("path"), str):
-            paths[key] = prefix + safe_path(document["path"])
-    return handbook_toc(raw, paths)
+def _legacy_directory(raw, *, prefix="handbook/"):
+    # Only old artifacts without an indexed TOC require this cold read. Keep
+    # expanded HTML and parser arenas out of the long-lived API interpreter.
+    if len(raw) < 8 * 1024 * 1024 or getattr(sys, "frozen", False):
+        return handbook_navigation(raw) if prefix == "handbook/" else handbook_navigation(raw, prefix=prefix)
+    root = Path(__file__).resolve().parents[3]
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-B", "-c",
+             "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
+             "runpy.run_module('packages.analyzers.handbook_directory',run_name='__main__')",
+             str(root), prefix],
+            env={key: os.environ[key] for key in ("SYSTEMROOT", "TMPDIR", "TEMP", "TMP") if key in os.environ},
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True,
+        )
+    except subprocess.SubprocessError as exc:
+        raise ValueError("Invalid or timed out handbook directory") from exc
+    except OSError:
+        # Embedded interpreters may not support starting a separate process.
+        return handbook_navigation(raw, prefix=prefix)
+    return json.loads(completed.stdout)
 
 
 def _cached(service, artifact, loader):
@@ -81,9 +82,9 @@ def _source_plan(service, s, package, metadata):
         return plan
     art = s.get(Artifact, package.artifact_id)
     if metadata.get("format") == "charge-handbook":
-        return _cached(service, art, handbook_navigation)
+        return _cached(service, art, _legacy_directory)
     if metadata.get("format") == "standalone-handbook":
-        return _cached(service, art, lambda raw: handbook_navigation(raw, prefix=""))
+        return _cached(service, art, lambda raw: _legacy_directory(raw, prefix=""))
     inputs = []
     for aid in art.metadata_json.get("prototype_input_artifact_ids", []):
         source = s.get(Artifact, aid)
@@ -295,7 +296,7 @@ def build_navigation(service, s, actor, pid, choices, revision_ids, *, capabilit
                     )
                     if allowed and (capabilities is None or allow_artifact(original, capabilities, s)):
                         try:
-                            plan = _cached(service, original, handbook_navigation)
+                            plan = _cached(service, original, _legacy_directory)
                             if dependencies is not None:
                                 dependencies.setdefault("artifact_ids", set()).add(original.id)
                         except (OSError, ValueError, TypeError, KeyError, BundleError):

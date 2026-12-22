@@ -43,6 +43,11 @@ def ensure_sqlite_query_indexes(connection):
         retention = next(index for index in Base.metadata.tables["integration_request"].indexes
                          if index.name == "ix_integration_request_retention")
         retention.create(connection, checkfirst=True)
+    for table in ("document_reference_index", "evidence"):
+        if table in tables:
+            for index in Base.metadata.tables[table].indexes:
+                if index.name in {"ix_reference_out_page", "ix_reference_in_page", "ix_evidence_scope_id"}:
+                    index.create(connection, checkfirst=True)
     created = False
     for table, (name, _columns) in INDEXES.items():
         if table not in tables:

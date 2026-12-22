@@ -1327,3 +1327,114 @@ def test_scoped_generation_only_adopts_target(pilot, monkeypatch, node):
     save = web.post(endpoint + "/confirm", json={**scope, "preview_id": preview["preview_id"]}, headers=headers)
     assert save.is_success, save.text
     assert web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"] == original
+
+
+@pytest.mark.parametrize("pilot", [("\n".join(
+    f"# Public sample {i}\n\nBilling sample number {i}." for i in range(202)
+), "public.md")], indirect=True)
+def test_large_append_checkpoint_and_confirm_keep_prior_graph(pilot, monkeypatch):
+    from vks_api.business_graph_generation import StoredGraphProposal, encode_graph_archive
+    from vks_api.graph_preview_jobs import GraphPreviewCheckpoint
+    from vks_api.jobs import execute_job
+
+    service, web, scope = pilot["service"], pilot["web"], pilot["scope"]
+    raw = pilot["raw"]
+    public = raw["evidence"][0]
+    chapters = InteractiveKnowledgeService(service).document(
+        pilot["owner"], raw["project_id"], public["document_revision_id"], **scope,
+    )["sections"]
+    with service.db() as s:
+        for i in range(345):
+            section = s.get(Revision, chapters[1 + i % 201]["revision_id"])
+            raw["evidence"].append(dict(public, key=f"prior-{i}", section_revision_id=section.id,
+                                        content_sha256=section.content_sha256, claim=f"{i}" + "计费" * 340))
+    private_json(pilot["path"], raw)
+    original = pilot["path"].read_bytes()
+    assert len(original) < business_graphs.MAX_GRAPH_BYTES
+    headers = configure_graph_model(pilot)
+    endpoint = f"{pilot['prefix']}/example/generation"
+    form = {**scope, "operation": "append", "instruction": "新增月卡类计费出账的场景"}
+    calls = []
+
+    def model(_config, body):
+        calls.append(len(json.loads(body["input"][1]["content"])["sources"]))
+        return graph_model_response(body)
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    with monkeypatch.context() as change:
+        change.setattr(business_graphs, "MAX_GRAPH_ARCHIVE_BYTES", business_graphs.MAX_GRAPH_BYTES)
+        blocked = web.post(endpoint, json=form, headers=headers)
+        assert blocked.status_code == 413 and "图谱归档" in blocked.json()["error"]["message"]
+        assert not calls
+    accepted = web.post(endpoint + "/jobs", json=form, headers={**headers, "Idempotency-Key": "large"})
+    assert accepted.status_code == 202, accepted.text
+    job_id = accepted.json()["data"]["job_id"]
+    execute_job(service, job_id)
+    task = web.get(f"/api/v1/jobs/{job_id}").json()["data"]
+    assert task["state"] == "succeeded", task
+    assert len(calls) == 1 and 0 < calls[0] <= 10
+    with service.db() as s:
+        proposal = StoredGraphProposal.model_validate(s.get(GraphPreviewCheckpoint, job_id).proposal)
+    assert len(proposal.inputs) == 203
+    assert proposal.graph.evidence[:347] == BusinessGraphInput.model_validate(raw).evidence
+    assert len(encode_graph_archive(proposal)) > business_graphs.MAX_GRAPH_BYTES
+    assert web.get(f"{endpoint}/previews/{job_id}").is_success
+    saved = web.post(endpoint + "/confirm", json={**scope, "preview_id": job_id}, headers=headers)
+    assert saved.is_success, saved.text
+    current = web.get(f"{pilot['prefix']}/example", params=scope).json()["data"]
+    assert len(current["scenarios"]) == 3 and current["default_scenario_key"] == "normal"
+    assert pilot["path"].read_bytes() == original
+
+
+def test_append_reuses_only_identical_evidence_and_remaps_new_references(pilot):
+    from vks_api.business_graph_append import append_scenarios
+
+    base = BusinessGraphInput.model_validate(pilot["raw"])
+    draft = base.model_copy(deep=True)
+    for scene in draft.scenarios:
+        scene.label += " additional"
+    source = base.evidence[0]
+    draft.evidence.extend([
+        source.model_copy(update={"key": "alias"}),
+        source.model_copy(update={"key": "different", "claim": "A separate fact"}),
+    ])
+    draft.steps[0].evidence_keys = ["public", "alias", "different"]
+    draft.gaps[0].evidence_keys = ["public", "alias"]
+    merged, _ = append_scenarios(base, draft, uuid4())
+    assert merged.evidence == [*base.evidence, draft.evidence[-1]]
+    assert merged.steps[len(base.steps)].evidence_keys == ["public", "different"]
+    assert merged.gaps[len(base.gaps)].evidence_keys == ["public"]
+    assert merged.steps[:len(base.steps)] == base.steps
+
+
+def test_append_capacity_checked_before_job_and_after_model(pilot, monkeypatch):
+    from vks_api.business_graph_contracts import MAX_GRAPH_STEPS
+
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    endpoint = f"{pilot['prefix']}/example/generation"
+    form = {**scope, "operation": "append", "instruction": "new"}
+    raw = pilot["raw"]
+    raw["steps"].extend(dict(raw["steps"][0], key=f"retained-{i}")
+                        for i in range(MAX_GRAPH_STEPS - len(raw["steps"])))
+    private_json(pilot["path"], raw)
+    monkeypatch.setattr(ai_gateway, "request_model", lambda *_: pytest.fail("model called"))
+    result = web.post(endpoint + "/jobs", json=form, headers={**headers, "Idempotency-Key": "full"})
+    assert result.status_code == 413 and "步骤" in result.json()["error"]["message"]
+
+    raw["steps"].pop()
+    private_json(pilot["path"], raw)
+
+    def model(_config, body):
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        draft = json.loads(output["text"])
+        draft["scenarios"].append(dict(draft["scenarios"][0], key="second", label="Second", start_step="next"))
+        draft["steps"].append(dict(draft["steps"][0], key="next"))
+        output["text"] = json.dumps(draft)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    result = web.post(endpoint, json=form, headers=headers)
+    assert result.status_code == 413, result.text
+    assert "步骤" in result.json()["error"]["message"]

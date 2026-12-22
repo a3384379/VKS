@@ -66,6 +66,16 @@ class StateTree:
         self._pending_edges = None
         self._evidence_chunks = OrderedDict()
 
+    @classmethod
+    def for_read(cls, store, session):
+        """Use one bounded verified object cache inside the current read snapshot."""
+        if not session.info.get("vks_read_only"):
+            return cls(store, session)
+        trees = session.info.setdefault("vks_read_trees", {})
+        if store not in trees:
+            trees[store] = cls(store, session)
+        return trees[store]
+
     def put_record(self, value, *, dependencies=()):
         dependencies = sorted(set(dependencies))
         return self._put({"format": "vks.record.v1", "value": value, "dependencies": dependencies}, dependencies)
@@ -190,6 +200,10 @@ class StateTree:
             if len(self._pending_inline) >= 200 or len(self._pending_edges) >= 3000:
                 self._flush_batch()
         return key
+
+    def read_keys(self):
+        """Bounded prefetch hint only. Never share decoded nodes between sessions."""
+        return tuple(key for key, (_, size) in self._cache.items() if size <= 256 * 1024)[:512]
 
     def _load(self, key):
         if key in self._cache:
@@ -348,17 +362,54 @@ class StateTree:
         if ref is not None:
             yield from self._entries(ref, 0)
 
-    def records(self, project_id, root, collection):
-        """Read scoped records with bounded catalogue queries and exact object verification."""
-        for batch in batched(self.items(project_id, root, collection), 32):
-            values = self.record_values(key for _, key in batch)
+    def prefetch_collections(self, project_id, roots, names):
+        """Prefetch shared trie heads for a bounded group of historical roots."""
+        for group in batched(roots, 512):
+            self.prefetch_objects(group)
+            heads = {ref.hash for root in group for name, ref in self._collections(project_id, root).items()
+                     if name in names}
+            self.prefetch_objects(heads)
+
+    def _entity_records(self, ref):
+        """Read a complete snapshot in trie order without one round trip per branch."""
+        level = [((), ref)]
+        buckets = {}
+        depth = 0
+        while level:
+            children = []
+            for group in batched(level, 2048):
+                self._prefetch_nodes(node for _, node in group)
+                for path, node in group:
+                    kind, content = self._node(node, depth)
+                    if kind == "bucket":
+                        buckets[path] = content
+                    else:
+                        children.extend((path + (key,), NodeRef(*value)) for key, value in content.items())
+            level = children
+            depth += 1
+        entries = (pair for path in sorted(buckets) for pair in buckets[path])
+        for batch in batched(entries, 2048):
+            values = self.record_values((key for _, key in batch), batch_size=2048)
             for identity, key in batch:
                 yield identity, values[key]
 
-    def record_values(self, keys):
+    def records(self, project_id, root, collection):
+        """Read scoped records with bounded catalogue queries and exact object verification."""
+        if collection == "entities" and self.session.info.get("vks_read_only"):
+            ref = self._collections(project_id, root).get(collection)
+            if ref and ref.members <= 60000:
+                yield from self._entity_records(ref)
+                return
+        size = 128 if collection == "graphs" else 32
+        for batch in batched(self.items(project_id, root, collection), size):
+            values = self.record_values((key for _, key in batch), batch_size=size)
+            for identity, key in batch:
+                yield identity, values[key]
+
+    def record_values(self, keys, *, batch_size=32):
         values = {}
         budget = 16 * 1024 * 1024
-        for batch in batched(dict.fromkeys(keys), 32):
+        for batch in batched(dict.fromkeys(keys), batch_size):
             missing = [key for key in batch if key not in self._cache]
             try:
                 payloads = self.store.read_many(self.session, missing, limit=budget)
@@ -400,18 +451,26 @@ class StateTree:
         return None
 
     def find_many(self, project_id, root, collection, identities):
-        schema, collections = self._root(project_id, root)
-        width = 2 if schema == LEGACY_FORMAT else 1
-        output = dict.fromkeys(identities)
+        return self.find_across(project_id, collection, {root: identities})[root]
 
-        first = collections.get(collection)
-        pending = [(first, output)] if output and first else []
+    def find_across(self, project_id, collection, requests):
+        """Resolve exact paths in several immutable snapshots in depth order."""
+        result = {}
+        pending = []
+        if len(requests) > 1:
+            self.prefetch_objects(key for key in requests if key)
+        for root, identities in requests.items():
+            schema, collections = self._root(project_id, root)
+            output = result[root] = dict.fromkeys(identities)
+            first = collections.get(collection)
+            if output and first:
+                pending.append((first, output, output, 2 if schema == LEGACY_FORMAT else 1))
         depth = 0
         while pending:
             children = []
-            for batch in batched(pending, 32):
-                self._prefetch_nodes(ref for ref, _ in batch)
-                for ref, remaining in batch:
+            for batch in batched(pending, 512):
+                self._prefetch_nodes(ref for ref, *_ in batch)
+                for ref, remaining, output, width in batch:
                     kind, content = self._node(ref, depth)
                     if kind == "bucket":
                         rows = dict(content)
@@ -419,13 +478,13 @@ class StateTree:
                             output[identity] = rows.get(identity)
                     else:
                         children.extend(
-                            (NodeRef(*content[prefix]), group)
+                            (NodeRef(*content[prefix]), group, output, width)
                             for prefix, group in _groups(remaining, depth, width).items()
                             if prefix in content
                         )
             pending = children
             depth += 1
-        return output
+        return result
 
     def _warm_changes(self, before, after, checkpoint):
         """Batch changed trie paths by depth. Keep comparison order and verified reads untouched."""

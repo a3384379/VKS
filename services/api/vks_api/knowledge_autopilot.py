@@ -55,7 +55,12 @@ def background_ready(service, s, actor, pid):
 
 
 def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False, grouped=False, task_id=None):
-    with (service.db() if form else ReadingService(service).db()) as s:
+    from .graph_read_facts import read_facts
+    from .knowledge_maintenance import prefetch_runs
+
+    with (service.db() if form else ReadingService(service).db()) as s, read_facts(
+        s, pid, enabled=not form and not compact
+    ):
         service.require(s, actor, pid, "knowledge:edit")
         analysis = s.get(Analysis, aid, with_for_update=bool(form))
         if not analysis or analysis.project_id != pid or analysis.state == "frozen":
@@ -156,6 +161,7 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
             )
         limit = 8 if compact else 30
         rows = list(s.scalars(statement.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit + 1)))
+        prefetch_runs(service, s, actor, pid, rows[:limit], compact=compact)
         for row in rows[:limit]:
             try:
                 item = run_projection(service, s, actor, row, compact=compact)

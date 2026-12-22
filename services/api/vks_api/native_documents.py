@@ -148,7 +148,9 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
             ):
                 return False
     chapters = {}
-    for batch in chunks(members):
+    from .reading import lookup_batches
+
+    for batch in lookup_batches(s, members):
         query = (
             select(
                 Revision.id,
@@ -195,9 +197,45 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
     return True
 
 
+def prepare_packages(service, s, actor, pid, choices, packages):
+    """Validate the union once. A failed union falls back to per-package checks."""
+    from .materials import ROOT
+    from .reading import ReadingService, lookup_batches
+
+    if not s.info.get("vks_read_only") or len(packages) < 2:
+        return set()
+    permissions = ReadingService(service).permissions(s, actor, pid)
+    if not all(permissions):
+        return set()
+    groups = {p.id: tuple(p.metadata_json[ROOT].get("members", [])) for p in packages if p.project_id == pid}
+    members = {key for group in groups.values() for key in group}
+    if len(members) > 60000:
+        return set()
+    found = {}
+    for batch in lookup_batches(s, members):
+        for rid, owner, eid, project, kind in s.execute(
+            select(Revision.id, Revision.project_id, Revision.entity_id, Entity.project_id, Entity.type)
+            .outerjoin(Entity, Revision.entity_id == Entity.id).where(Revision.id.in_(batch))
+        ):
+            if owner == pid:
+                found[rid] = eid if project == pid and kind == "document" else None
+    readable = s.info.setdefault("material_readable", {})
+    documents = set()
+    allowed = set()
+    for package, ids in groups.items():
+        valid = all(rid in found for rid in ids)
+        readable[actor.id, actor.scopes, pid, package] = valid
+        if valid:
+            documents.update(found[rid] for rid in ids if found[rid])
+            allowed.add(package)
+    if _complete_mapped_selection(s, pid, choices, documents, permissions=permissions):
+        return allowed
+    return set()
+
+
 def package_documents(s, pid, package):
     from .materials import ROOT
-    from .reading import chunks
+    from .reading import lookup_batches
 
     members = package.metadata_json[ROOT].get("members", [])
     cached = None
@@ -213,7 +251,8 @@ def package_documents(s, pid, package):
         if key in cached:
             return list(cached[key])
     output = []
-    for batch in chunks(members):
+
+    for batch in lookup_batches(s, members):
         # Anchor on exact revision IDs. Combining project_id and this IN clause
         # makes SQLite choose a repeated full-project index scan. Ownership and
         # kind are still checked before any identity is returned to the caller.

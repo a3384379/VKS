@@ -202,6 +202,10 @@ class DocumentReferenceIndex(Base):
             "target_document_revision_id",
             "target_section_revision_id",
         ),
+        Index("ix_reference_out_page", "analysis_set_id", "source_document_revision_id",
+              "source_section_revision_id", "reference_id"),
+        Index("ix_reference_in_page", "analysis_set_id", "target_document_revision_id",
+              "target_section_revision_id", "reference_id"),
         Index("ix_document_reference_selector", "analysis_set_id", "selector_sha256"),
     )
 
@@ -224,6 +228,7 @@ class DocumentReferenceIndex(Base):
 
 class Evidence(Identified, Base):
     __tablename__ = "evidence"
+    __table_args__ = (Index("ix_evidence_scope_id", "project_id", "analysis_set_id", "id"),)
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     analysis_set_id: Mapped[str] = mapped_column(ForeignKey("analysis_set.id"), index=True)
     artifact_id: Mapped[str] = mapped_column(ForeignKey("artifact.id"))

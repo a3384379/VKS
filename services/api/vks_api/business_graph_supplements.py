@@ -566,7 +566,7 @@ class GraphSupplements:
         head = s.get(ProjectHead, pid)
         if not head:
             return None
-        tree = StateTree(self.service.objects, s)
+        tree = StateTree.for_read(self.service.objects, s)
         root = s.get(ProjectCommit, head.head_commit_id).root_hash
         marker = tree.find(pid, root, "workspace", GRAPH_WORKSPACE)
         return (tree, tree.record(marker)) if marker else None
@@ -605,11 +605,14 @@ class GraphSupplements:
         return GraphSupplementStore(project_id=pid, links=[])
 
     def _graph(self, s, actor, pid, release_id, key, *, contexts=False):
-        loaded = self.graphs._load(s, actor, pid, str(release_id), key, include_impacts=True)
+        narrow = bool(s.info.get("vks_graph_read_facts") and s.info.get("vks_read_only"))
+        loaded = self.graphs._load(s, actor, pid, str(release_id), key, include_impacts=True, narrow=narrow)
         if loaded is None:
             return None
         analysis, release, choices, _, projection = loaded
-        _, resolve_impact = self.graphs.reference_resolvers(s, actor, pid, analysis, release, choices)
+        _, resolve_impact = self.graphs.reference_resolvers(
+            s, actor, pid, analysis, release, choices, narrow=narrow,
+        )
         gaps = {gap.key: gap for gap in project_gaps(projection, resolve_impact)}
         if contexts:
             from .business_graphs import graph_gap_key

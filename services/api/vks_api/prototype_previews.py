@@ -1,5 +1,6 @@
 """Release-scoped prototype references and explicitly captured preview derivatives."""
 
+from contextlib import nullcontext
 from base64 import b64encode
 from dataclasses import dataclass
 from io import BytesIO
@@ -359,8 +360,8 @@ class PrototypePreviews:
         row, position = min(menus, key=lambda pair: (pair[1]["menu_group"]["order"], pair[1]["menu_order"]))
         return {**row.page, "menu_group": position["menu_group"]["label"]}
 
-    def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit, *, directory=False, query=""):
-        with self.reader.reading.db() as s:
+    def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit, *, directory=False, query="", session=None):
+        with nullcontext(session) if session is not None else self.reader.reading.db() as s:
             _, release, choices, _ = self.reader.scope(s, actor, pid, aid, rid, snapshot=True, prototype_only=True)
             found = [
                 row

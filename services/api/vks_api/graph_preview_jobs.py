@@ -7,8 +7,8 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from .business_graph_generation import GraphGenerationRequest, GraphGenerator, StoredGraphProposal
-from .business_graphs import MAX_GRAPH_BYTES, BusinessGraphService, missing
+from .business_graph_generation import GraphGenerationRequest, GraphGenerator, StoredGraphProposal, encode_graph_archive
+from .business_graphs import BusinessGraphService, missing
 from .chatgpt_plan import current_selection
 from .integration_models import GraphPreviewCheckpoint
 from .integration_requests import REQUEST
@@ -139,9 +139,8 @@ class Execution:
             job.stage, job.updated_at = "GRAPH_MODEL", now()
 
     def persist(self, s, proposal):
+        encode_graph_archive(proposal)
         data = proposal.model_dump(mode="json")
-        if not proposal.adjusted and len(canonical(data).encode()) > MAX_GRAPH_BYTES:
-            raise DomainError("VKS_LIMIT_EXCEEDED", "图谱预览超过保存上限", 413)
         s.add(GraphPreviewCheckpoint(job_id=self.job_id, proposal=data))
 
     def prepare(self, principal):

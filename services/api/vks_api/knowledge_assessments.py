@@ -280,6 +280,48 @@ def submit_assessment(service, actor, pid, form, key):
         return _project_receipt(service, s, actor, pid, result["assessment_id"])
 
 
+def prefetch_receipts(service, s, actor, pid, ids, *, check_quotes=False):
+    """Warm this snapshot only. Each projection still authorizes all inputs."""
+    from .graph_read_facts import active
+    from .object_store import ObjectCatalog
+    from .reading import ReadingService, lookup_batches
+
+    if not s.info.get("vks_read_only") or not service._can(s, actor, pid, "knowledge:read"):
+        return
+    facts = active(s, pid)
+    for batch in lookup_batches(s, set(ids)):
+        artifacts = s.scalars(select(Artifact).where(
+            Artifact.project_id == pid, Artifact.kind == ASSESSMENT_KIND, Artifact.id.in_(batch)
+        )).all()
+        if not artifacts:
+            continue
+        s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(
+            {a.object_key for a in artifacts}
+        ))).all()
+        revisions, releases, quotes = set(), set(), set()
+        for artifact in artifacts:
+            try:
+                record = _stored_receipt(service, s, actor, pid, artifact.id)
+                revisions.update(_receipt_revisions(record))
+                releases.add(record["graph_release_id"])
+                if check_quotes:
+                    quotes.update(ref.get("section_revision_id") or ref["document_revision_id"]
+                                  for ref in record["used_evidence"] if ref.get("source_span"))
+            except (DomainError, KeyError, TypeError):
+                # Only surface errors for receipts actually projected.
+                continue
+        reading = ReadingService(service)
+        rows = reading.revision_rows(s, revisions, metadata_only=True)
+        if check_quotes:
+            from .documents import DocumentService
+
+            visible = [row for row in rows if row.project_id == pid and service._visible_revision(s, actor, pid, row)]
+            DocumentService.prefetch_section_members(s, ((s.get(Entity, row.entity_id), row) for row in visible))
+            reading.preload_document_bodies(s, (row for row in visible if row.id in quotes))
+        if facts and (missing := releases - facts.releases.keys()):
+            facts.prepare_history(s, missing, selections=False)
+
+
 def _stored_receipt(service, s, actor, pid, assessment_id):
     service.require(s, actor, pid, "knowledge:read")
     artifact = s.get(Artifact, assessment_id)
@@ -335,13 +377,17 @@ def _authorize_receipt_inputs(service, s, actor, pid, record):
             _, release, _ = resolve_scope(service, s, actor, pid, {"release_id": rid})
             if release.manifest_sha256 != baseline["manifest_sha256"]:
                 raise _missing()
-    ids = {
+    ids = _receipt_revisions(record)
+    return tuple(_readable_revision(service, s, actor, pid, rid) for rid in sorted(ids))
+
+
+def _receipt_revisions(record):
+    return {
         rid
         for item in [*record["supporting"], *record["used_evidence"]]
         for rid in (item["document_revision_id"], item.get("section_revision_id"))
         if rid
     }
-    return tuple(_readable_revision(service, s, actor, pid, rid) for rid in sorted(ids))
 
 
 def _receipt_question(service, s, actor, pid, record):
@@ -453,6 +499,10 @@ def latest_assessments(service, s, actor, pid, subjects):
             if before:
                 query = query.where(position < before)
             rows = s.execute(query.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(64)).all()
+            if facts := s.info.get("vks_graph_read_facts"):
+                if facts.project == pid:
+                    facts.prepare_graphs(service, s, {(row[2], row[3]) for row in rows})
+            prefetch_receipts(service, s, actor, pid, (row[0] for row in rows), check_quotes=True)
             for rid, _, release_id, graph_key, gap_key in rows:
                 key = (release_id, graph_key, gap_key)
                 if key in pending:

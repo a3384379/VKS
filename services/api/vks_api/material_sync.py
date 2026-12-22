@@ -213,18 +213,37 @@ def unchanged_portal_routes(before, after):
 
 
 class MaterialSync:
-    def __init__(self, service, s, actor, pid, aid):
+    def __init__(self, service, s, actor, pid, aid, *, heartbeat_source=None):
         self.service, self.s, self.actor, self.pid = service, s, actor, pid
         self.manager = MaterialService(service)
+        self.heartbeat_row = None
+        if heartbeat_source and s.bind.dialect.name == "sqlite":
+            # BEGIN IMMEDIATE protects this short validation phase. Never
+            # carry cached authorization into the subsequent state update.
+            s.info["vks_checking_heartbeat"] = True
+            try:
+                self._heartbeat_scope(heartbeat_source, aid)
+            finally:
+                s.info.pop("vks_checking_heartbeat", None)
+                s.info.pop("vks_auth_grants", None)
+            return
         self.analysis = self.manager._draft(s, actor, pid, aid)
         service.require(s, actor, pid, "source:import")
         service.require(s, actor, pid, "source:read")
         self.manager._complete_access(s, actor, pid, self.analysis)
         self.context = workspace_context(service, s, self.analysis)
         require(self.context.is_current, "请打开本项目的当前工作草稿。")
+        package_id = None
+        if heartbeat_source is not None:
+            package_id = s.scalar(select(SyncSource.package_id).where(
+                SyncSource.id == heartbeat_source, SyncSource.project_id == pid,
+                SyncSource.owner_id == actor.id, SyncSource.analysis_id == aid,
+            ))
+            if not package_id:
+                raise missing()
         excluded = graph_package_ids(s, pid)
         self.packages = {
-            r.entity_id: r for r in roots(s, pid, aid)
+            r.entity_id: r for r in roots(s, pid, aid, package_id=package_id)
             if r.entity_id not in excluded and syncable(r.metadata_json[ROOT])
             and readable(service, s, actor, pid, r)
         }
@@ -232,7 +251,39 @@ class MaterialSync:
             SyncSource.owner_id == actor.id, SyncSource.project_id == pid, SyncSource.analysis_id == aid,
         )
 
+    def _heartbeat_scope(self, sid, aid):
+        from .materials import StudioWorkspace
+        from .models import Analysis
+
+        service, s, actor, pid = self.service, self.s, self.actor, self.pid
+        for scope in ("knowledge:edit", "source:import", "source:read"):
+            service.require(s, actor, pid, scope)
+        result = s.execute(
+            select(Analysis, StudioWorkspace, SyncSource)
+            .outerjoin(StudioWorkspace, StudioWorkspace.project_id == Analysis.project_id)
+            .outerjoin(SyncSource, (SyncSource.id == sid) & (SyncSource.project_id == pid)
+                       & (SyncSource.analysis_id == Analysis.id) & (SyncSource.owner_id == actor.id))
+            .where(Analysis.id == aid, Analysis.project_id == pid)
+        ).first()
+        if not result:
+            raise missing()
+        self.analysis, workspace, row = result
+        if self.analysis.state == "frozen":
+            raise DomainError("VKS_STATE_CONFLICT", "此版本已保存，请从版本记录恢复为可编辑工作区", 409)
+        self.manager._complete_access(s, actor, pid, self.analysis)
+        require(workspace and workspace.analysis_set_id == aid, "请打开本项目的当前工作草稿。")
+        if not row or not row.package_id or row.package_id in graph_package_ids(s, pid):
+            raise missing()
+        packages = roots(s, pid, aid, package_id=row.package_id)
+        if not any(syncable(r.metadata_json[ROOT]) and readable(service, s, actor, pid, r) for r in packages):
+            raise missing()
+        self.heartbeat_row = row
+
     def source(self, sid):
+        if self.heartbeat_row is not None:
+            if self.heartbeat_row.id != sid:
+                raise missing()
+            return self.heartbeat_row
         row = self.s.scalar(self.sources.where(SyncSource.id == sid).with_for_update())
         if not row or row.package_id not in self.packages:
             raise missing()
@@ -827,7 +878,9 @@ def install_material_sync(app, service, actor, envelope):
     @app.post(prefix + "/command", response_model=PrototypeEnvelope[dict])
     def sync_source_command(pid: str, form: SyncCommand, a: ActorDep, request: Request):
         with service.db() as s:
-            return envelope(request, MaterialSync(service, s, a, pid, form.analysis_set_id).command(form))
+            source = form.source_id if form.action == "heartbeat" else None
+            sync = MaterialSync(service, s, a, pid, form.analysis_set_id, heartbeat_source=source)
+            return envelope(request, sync.command(form))
 
     @app.post(prefix + "/preview", response_model=PrototypeEnvelope[dict])
     def preview_file_sync(pid: str, form: SyncManifest, a: ActorDep, request: Request):

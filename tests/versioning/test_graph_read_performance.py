@@ -14,6 +14,78 @@ pilot = graphs.pilot
 auto = graphs.auto
 
 
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_management_query_budget_and_unbatched_equivalence(auto, monkeypatch):
+    from sqlalchemy import event
+    from vks_api import graph_inspection
+    from vks_api.business_graph_overview import gap_overview
+    from vks_api.business_graphs import BusinessGraphService, _graph_read_sequence, graph_snapshot
+    from vks_api.graph_read_facts import read_facts
+
+    case, pid, aid, *_ = auto
+    service, actor = case["service"], case["owner"]
+    reader = BusinessGraphService(service)
+    form = graph_inspection.InspectionInput(analysis_set_id=aid, summary=True, limit=100)
+
+    def overview(enabled):
+        with reader.reading.db() as s, read_facts(s, pid, enabled=enabled):
+            result = gap_overview(reader, actor, pid, None, aid, summary=True, construction=True, session=s)
+            _graph_read_sequence(service, s, actor, pid)
+            if result.can_analyze:
+                graph_snapshot(s, actor, pid, aid)
+            return result
+
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement.split()[0])
+
+    event.listen(service.engine, "before_cursor_execute", observe)
+    try:
+        summary = overview(True)
+        report = graph_inspection.inspect_graphs(reader, actor, pid, form)
+    finally:
+        event.remove(service.engine, "before_cursor_execute", observe)
+    assert len(statements) <= 100
+    assert summary == overview(False)
+    monkeypatch.setattr(graph_inspection, "read_facts", lambda s, pid: read_facts(s, pid, enabled=False))
+    assert report == graph_inspection.inspect_graphs(reader, actor, pid, form)
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_prefetched_management_history_rechecks_purge_and_retention(auto):
+    from vks_api.materials import MaterialTrash
+    from vks_api.models import Release
+    from vks_api.versioning.models import RetentionRoot
+
+    from vks_api.graph_read_facts import read_facts
+    from vks_api.service import DomainError
+
+    case, pid, _, _, _, _, frozen = auto
+    rid = frozen["release_id"]
+    service = case["service"]
+    reading = ReadingService(service)
+
+    def baseline():
+        with reading.db() as s, read_facts(s, pid) as facts:
+            facts.prepare_history(s, {rid})
+            return reading.baseline(s, case["owner"], pid, release_id=rid, graph=True)[1]
+
+    assert baseline().id == rid
+    with service.Session.begin() as s:
+        s.add(MaterialTrash(project_id=pid, kind="purged_version", target_id=rid, deleted_by=case["owner"].id))
+    with pytest.raises(DomainError) as error:
+        baseline()
+    assert error.value.status == 404
+    with service.Session.begin() as s:
+        s.delete(s.get(MaterialTrash, (pid, "purged_version", rid)))
+        release = s.get(Release, rid)
+        s.delete(s.get(RetentionRoot, ("commit", release.commit_id)))
+    with pytest.raises(DomainError) as error:
+        baseline()
+    assert error.value.code == "VKS_CONTENT_PRUNED"
+
+
 def test_canvas_status_omits_history_only_for_matching_draft_after_authorization(auto, monkeypatch):
     fixture, _, aid, base, _, _, _ = auto
     web, service = fixture["web"], fixture["service"]
@@ -22,6 +94,8 @@ def test_canvas_status_omits_history_only_for_matching_draft_after_authorization
     minimal = {"Prefer": "return=minimal"}
     identity = graphs.import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
     assert graphs.data(web.get(path, headers=minimal))["state"] == "queued"
+    brief = {"Prefer": "return=receipt-summary"}
+    assert graphs.data(web.get(path, headers=brief))["state"] == "queued"
     before = web.get(summary).json()["meta"]["graph_snapshot"]
     service.process_job(identity)
     after = web.get(summary).json()["meta"]["graph_snapshot"]
@@ -34,8 +108,37 @@ def test_canvas_status_omits_history_only_for_matching_draft_after_authorization
         pytest.fail("stable canvas should not replay completed automatic updates")
 
     monkeypatch.setattr(graph_auto_evolution, "_status", no_history)
+    assert web.get(path, headers={**brief, **fixture["limited"]}).status_code == 403
+    receipt = web.get(path, headers=brief).json()
+    assert receipt["data"] is None and receipt["meta"]["graph_receipt_available"] is True
+    assert receipt["meta"]["graph_snapshot"] == after
     compact = web.get(path, headers=minimal).json()
     assert compact["data"] is None and compact["meta"]["graph_snapshot"] == after
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_management_summary_and_detail_match_authorized_full_overview(auto):
+    fixture, _, aid, _, _, _, frozen = auto
+    web = fixture["web"]
+    path = fixture["prefix"] + "/gaps/overview"
+    for scope in ({"analysis_set_id": aid}, {"release_id": frozen["release_id"]}):
+        for headers in ({}, fixture["full"], fixture["limited"]):
+            if headers and "analysis_set_id" in scope:
+                assert web.get(path, params={**scope, "graph_key": "example"}, headers=headers).status_code == 403
+                continue
+            def read(**params):
+                return graphs.data(web.get(path, params={**scope, **params}, headers=headers))
+
+            overview = read()
+            summary = read(summary=True, construction=True)
+            assert summary["gap_count"] == overview["gap_count"]
+            assert not read(graph_key="absent")["modules"]
+            for module in overview["modules"]:
+                key = module["graph_key"]
+                row = next(m for m in summary["modules"] if m["graph_key"] == key)
+                assert not row["gaps"]
+                assert row["open_gap_count"] == sum(g["status"] != "已核实" for g in module["gaps"])
+                assert read(graph_key=key)["modules"] == [module]
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
@@ -68,6 +171,65 @@ def test_scoped_maintenance_and_summary_reuse_facts_and_recheck_visibility(auto,
         assert expected == list_issues(service, s, fixture["owner"], pid, aid, graph_key=key, gap_key=gap.key)
         assert not list_issues(service, s, fixture["owner"], pid, aid, offset=1)
         assert "vks_graph_read_facts" not in s.info
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_management_reuses_summary_and_reads_expanded_module_once(auto, tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    fixture, pid, aid, *_ = auto
+    with (
+        native_studio(fixture["web"].app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page()
+        reads = []
+        inspections = []
+
+        def track(request):
+            if "/gaps/overview?" in request.url:
+                reads.append(parse_qs(urlsplit(request.url).query))
+            if request.url.endswith("/business-graphs/inspection"):
+                inspections.append(request.url)
+
+        page.on("request", track)
+        page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台").click()
+        tabs = page.get_by_role("navigation", name="图谱管理分类")
+        results = page.get_by_role("region", name="模块缺口清单")
+        expand = results.get_by_role("button", name=fixture["raw"]["menu"]["label"], exact=True)
+        expect(expand).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        assert reads == [{"analysis_set_id": [aid], "summary": ["true"], "construction": ["true"]}]
+        assert len(inspections) == 1
+        for name in ("构建进度", "构建记录", "业务完整性"):
+            button = tabs.get_by_role("button", name=name)
+            button.click()
+            expect(button).to_have_attribute("aria-current", "page")
+        question = results.get_by_text("审批退款超时后如何回查原单？", exact=True)
+        for _ in range(2):
+            expand.click()
+            expect(question).to_be_visible()
+            expand.click()
+            expect(question).to_have_count(0)
+        assert len(inspections) == 1
+        assert reads[1:] == [{"analysis_set_id": [aid], "graph_key": ["example"]}]
+
+        # An edit in another session invalidates the retained page even when
+        # no automatic graph job writes to a module.
+        tabs.get_by_role("button", name="构建记录").click()
+        identity = graphs.import_document(auto, "# 退款核对\n\n审批退款时核对原单。\n")
+        fixture["service"].process_job(identity)
+        with page.expect_response(lambda r: "/gaps/overview?" in r.url and "summary=true" in r.url):
+            tabs.get_by_role("button", name="业务完整性").click()
+        expect(expand).to_be_visible()
 
 
 def test_canvas_deduplicates_history_and_revalidates_on_new_version(auto, tmp_path, monkeypatch):

@@ -913,7 +913,7 @@ def test_equivalent_data_writes_attach_evidence_to_one_effect(auto, operation, p
     assert {row["claim"] for row in current["evidence"] if row["key"] in saved["evidence_keys"]} == {first, second, third}
 
 
-def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto):
+def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto, monkeypatch):
     from sqlalchemy import event
     from vks_api.graph_preview_jobs import KIND
 
@@ -962,6 +962,17 @@ def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto):
     restored = web.get(path, params={**scope, "include_latest_builds": False}).json()
     assert restored["meta"]["build_revision"] != archived_revision
     assert restored["data"][0]["id"] == job_id
+
+    # A records page resolves only the authorized labels for this page.
+    from vks_api import business_graph_overview
+
+    def no_gaps(*args, **kwargs):
+        pytest.fail("build records must not project gap details")
+
+    monkeypatch.setattr(business_graph_overview, "project_gaps", no_gaps)
+    records = web.get(path, params={**scope, "build_summary": False}).json()
+    assert records["meta"]["graph_labels"] == {"example": pilot["raw"]["menu"]["label"]}
+    assert records["data"][0]["id"] == job_id
 
 
 def test_indirect_data_change_is_reviewable_and_cannot_be_published(auto):
@@ -1114,10 +1125,10 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(progress.get_by_role("heading", name="近期图谱任务")).to_be_visible()
             expect(progress.get_by_text("正在读取图谱范围…", exact=True)).to_be_visible()
             assert len(overview_routes) == 1
-            assert not recent_requests
-            with page.expect_response(lambda response: bool(recent_pattern.search(response.url))) as recent:
-                overview_routes.pop().continue_()
-            assert recent.value.ok
+            # Recent tasks can render while the directory is still in flight.
+            assert len(recent_requests) == 1
+            assert recent_requests[0].response().ok
+            overview_routes.pop().continue_()
             page.remove_listener("request", track_recent_request)
             page.unroute(overview_pattern)
             build_menu = progress.get_by_role("list", name="构建业务分组")
@@ -1451,7 +1462,7 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             overview_reads = []
 
             def count_overview(request):
-                if "/business-graphs/gaps/overview?" in request.url and "summary=true" not in request.url:
+                if "/business-graphs/gaps/overview?" in request.url:
                     overview_reads.append(request.url)
 
             page.on("request", count_overview)
@@ -1462,6 +1473,7 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
             page.wait_for_load_state("networkidle")
             assert len(overview_reads) == 1
+            assert "summary=true" in overview_reads[0] and "construction=true" in overview_reads[0]
             held = []
 
             def delay_latest(route):
@@ -2688,19 +2700,18 @@ def test_node_adjustment_uses_compact_proposal(auto, monkeypatch):
     assert len(calls) == 1
 
 
-def test_scoped_sources_preserve_large_graph_and_new_chapters():
+def test_append_sources_preserve_large_graph_and_new_chapters():
     from uuid import uuid4
 
     from vks_api.business_graph_append import append_inputs
     from vks_api.business_graph_contracts import GraphEvidenceInput
-    from vks_api.service import DomainError
-
     rows = [GraphEvidenceInput(key=f"s-{i}", document_revision_id=uuid4(), section_revision_id=uuid4(),
                                content_sha256="a" * 64, claim="原文片段") for i in range(489)]
-    assert len(append_inputs(rows[:-1], rows[:2], scoped=True)) == 488
-    assert len(append_inputs(rows[:-1], rows[-1:], scoped=True)) == 489
-    with pytest.raises(DomainError):
-        append_inputs(rows[:-1], rows[:2])
+    assert len(append_inputs(rows[:-1], rows[:2])) == 488
+    assert len(append_inputs(rows[:-1], rows[-1:])) == 489
+    assert len(append_inputs(rows[:203], rows[203:213])) == 213
+    assert len(append_inputs(rows, [rows[0].model_copy(update={"content_sha256": "b" * 64})])) == 490
+
 
 @pytest.mark.parametrize("auto", ["broken-effect"], indirect=True)
 def test_source_repair_commits_new_graph_and_preserves_saved_history(auto):

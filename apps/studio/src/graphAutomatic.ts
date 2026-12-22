@@ -71,10 +71,14 @@ export function useGraphAutomatic(
   requestedRun = "",
   account = "",
   navigation?: GraphResult<GraphGapOverview>,
+  includeReceipt = false,
 ) {
   const path = enabled && project && analysis ? `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic` : "";
   const scope = path && `${account}:${path}:${analysis}:${requestedRun}`;
-  const compact = !!navigation && !requestedRun;
+  const [opened, setOpened] = useState("");
+  const [history, setHistory] = useState("");
+  const summary = !!navigation && !requestedRun && includeReceipt && opened !== scope;
+  const compact = !!navigation && !requestedRun && !includeReceipt;
   const [checkpoint, setCheckpoint] = useState<{ scope: string; snapshot: string }>();
   const [run, setRun] = useState<{ scope: string; value: GraphAutoRun }>();
   const [startedAnalysis, setStartedAnalysis] = useState<{ scope: string; id: string }>();
@@ -171,20 +175,30 @@ export function useGraphAutomatic(
       refreshRequest.current = request;
       const watchRun = active || (!compact && (tracked?.state === "preview_ready" || tracked?.analyze_only));
       const id = requestedRun || (watchRun ? tracked?.id : "");
+      const brief = summary && !tracked && !id;
       const requestPath = id ? `${path}/${id}` : `${path}?analysis_set_id=${encodeURIComponent(analysis)}`;
       void apiPage<GraphAutoRun | null>(requestPath, {
         signal: request.signal, cache: "no-store",
-        headers: compact && !id ? { Prefer: "return=minimal" } : undefined,
+        headers: brief ? { Prefer: "return=receipt-summary" } : compact && !id ? { Prefer: "return=minimal" } : undefined,
       }).then(({ data: value, meta }) => {
         if (request.signal.aborted) return;
-        if (compact && !id && typeof meta.graph_snapshot === "string") {
+        if ((compact || brief) && !id && !value?.id && typeof meta.graph_snapshot === "string") {
+          if (brief) setHistory(meta.graph_receipt_available ? scope : "");
           setCheckpoint({ scope, snapshot: meta.graph_snapshot });
           return;
         }
         receive(value, true, typeof meta.graph_updates_sequence === "number" ? meta.graph_updates_sequence : undefined);
+        if (includeReceipt && !id && typeof meta.graph_snapshot === "string") {
+          setCheckpoint({ scope, snapshot: meta.graph_snapshot });
+        }
         setFailure(undefined);
         if (active && pollingPaused.current && graphRunActive(value ?? undefined)) setPollRetry((retry) => retry + 1);
-      }).catch(() => {});
+      }).catch(() => {
+        if (!request.signal.aborted && opened === scope && !tracked) {
+          setFailure({ scope, message: "读取图谱更新回执失败，请重试。" });
+          setOpened("");
+        }
+      });
     };
     refresh();
     window.addEventListener("focus", refresh);
@@ -194,7 +208,7 @@ export function useGraphAutomatic(
     };
   // Scope includes the request identity. The current callback is read through a ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, compact]);
+  }, [scope, compact, includeReceipt, summary]);
 
   useEffect(() => {
     if (!path || !latestRunId || !graphRunActive(current)) return;
@@ -296,7 +310,8 @@ export function useGraphAutomatic(
     }, false, true)
     : Promise.resolve(undefined);
 
-  return { run: current, error: failure?.scope === scope ? failure.message : undefined,
+  const loadReceipt = summary && history === scope && !current ? () => setOpened(scope) : undefined;
+  return { loadReceipt, run: current, error: failure?.scope === scope ? failure.message : undefined,
     startedAnalysisId: startedAnalysis?.scope === scope ? startedAnalysis.id : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
     analyze, startSupplement, startPreviews, resolve, savePreviews, observeRead };

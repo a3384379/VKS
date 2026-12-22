@@ -32,9 +32,10 @@ HANDBOOK_EXPANSION = 2 * MAX_TRANSPORT_BYTES
 
 
 class _ScriptData(HTMLParser):
-    def __init__(self, wanted):
+    def __init__(self, wanted, large_scripts=None):
         super().__init__(convert_charrefs=False)
         self.wanted = wanted
+        self.large_scripts = large_scripts
         self.active = None
         self.records = {}
 
@@ -53,6 +54,8 @@ class _ScriptData(HTMLParser):
         self.records[key] = []
 
     def handle_data(self, data):
+        if self.large_scripts is not None and self.cdata_elem == "script" and len(data) >= 1024 * 1024:
+            self.large_scripts.append(data)
         if self.active:
             self.records[self.active].append(data)
 
@@ -61,10 +64,19 @@ class _ScriptData(HTMLParser):
             self.active = None
 
 
-def _scripts(raw, wanted):
-    parser = _ScriptData(wanted)
+def _scripts(raw, wanted, *, large_scripts=None):
+    parser = _ScriptData(wanted, large_scripts)
     try:
-        parser.feed(raw.decode("utf-8-sig"))
+        # Split only at ASCII boundaries. HTMLParser retains its state across
+        # feeds, even when a candidate closing tag occurs in another context.
+        # Avoid widening the whole handbook to the widest character in it.
+        start = 0
+        if large_scripts is not None:
+            for match in re.finditer(br"</script\s*>", raw, re.I):
+                if match.end() - start >= 262144:
+                    parser.feed(raw[start:match.end()].decode("utf-8" if start else "utf-8-sig"))
+                    start = match.end()
+        parser.feed(raw[start:].decode("utf-8" if start else "utf-8-sig"))
         parser.close()
     except UnicodeError:
         _fail("VKS_ENCODING_INVALID", "离线包必须使用 UTF-8")
@@ -85,17 +97,17 @@ def _base64(text, limit):
 def _inflate(text, *, handbook=False):
     budget = HANDBOOK_EXPANSION if handbook else MAX_INFLATED
     raw = _base64(text, MAX_TRANSPORT_BYTES if handbook else MAX_INFLATED)
-    result = bytearray()
+    result = BytesIO()
     try:
         with gzip.GzipFile(fileobj=BytesIO(raw)) as source:
             while chunk := source.read(1024 * 1024):
                 checkpoint()
-                if len(result) + len(chunk) > budget:
+                if result.tell() + len(chunk) > budget:
                     _fail("VKS_BUNDLE_TOO_LARGE", f"离线包解压后超过 {budget // 1048576} MiB")
-                result.extend(chunk)
+                result.write(chunk)
     except (OSError, EOFError, zlib.error):
         _fail("VKS_INVALID_ARCHIVE", "离线包 gzip 数据损坏")
-    return bytes(result)
+    return result.getvalue()
 
 
 def handbook_toc(raw, paths, *, placement=None):

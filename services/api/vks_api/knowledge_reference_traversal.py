@@ -109,6 +109,7 @@ def related_paths(
     within_view=None,
 ):
     """Return paths using one index generation and one global budget."""
+    prepare_layer = None
     if release:
         extension, _, maps = _release_extension(service, s, release)
         if extension is None:
@@ -147,21 +148,60 @@ def related_paths(
             _draft_embed_selectors(s, analysis.id, readable_revisions, check) if direction != "outgoing" else None
         )
 
+        prepared = {}
+
+        def prepare_layer(nodes):
+            # Keep the original round robin and permission checks. Only cache
+            # complete, bounded sets of raw occurrences for the current layer.
+            prepared.clear()
+            if len(nodes) < 2:
+                return
+            index = DocumentReferenceIndex
+            for travel in (("incoming", "outgoing") if direction == "both" else (direction,)):
+                incoming = travel == "incoming"
+                doc = index.target_document_revision_id if incoming else index.source_document_revision_id
+                section = index.target_section_revision_id if incoming else index.source_section_revision_id
+                keys = {(did, sid) for did, sid in nodes if sid}
+                if incoming:
+                    keys.update((did, None) for did, sid in nodes if sid)
+                if not keys:
+                    continue
+                check()
+                filters = incoming_filters if incoming else ()
+                condition = section.in_({sid for _, sid in keys if sid})
+                if incoming:
+                    condition = or_(condition, section.is_(None))
+                stmt = select(doc, section, index.payload).where(
+                    index.analysis_set_id == analysis.id, index.reference_id > "", doc.in_({did for did, _ in keys}), condition, *filters,
+                ).order_by(index.reference_id).limit(2049)
+                batch = s.execute(stmt).all()
+                if len(batch) > 2048:
+                    continue
+                for key in keys:
+                    prepared[travel, *key] = []
+                for did, sid, payload in batch:
+                    if (did, sid) in keys:
+                        prepared[travel, did, sid].append(payload["reference"])
+
+        def indexed_rows(did, sid, travel, document_level=False):
+            if (sid or document_level) and (travel, did, sid) in prepared:
+                yield from prepared[travel, did, sid]
+                return
+            for row, _ in _draft_search_occurrences(
+                s, analysis.id, did, sid, check, direction=travel, document_level=document_level,
+                filters=incoming_filters if travel == "incoming" else (),
+            ):
+                yield row
+
         def rows(node, travel):
             did, sid = node
-            indexed = (row for row, _ in _draft_search_occurrences(
-                s, analysis.id, did, sid, check, direction=travel,
-                filters=incoming_filters if travel == "incoming" else (),
-            ))
+            indexed = indexed_rows(did, sid, travel)
             if travel == "outgoing":
                 yield from indexed
             else:
                 streams = deque([indexed])
                 if sid:
-                    streams.append(row for row, _ in _draft_search_occurrences(
-                        s, analysis.id, did, None, check, direction=travel,
-                        document_level=True, filters=incoming_filters,
-                    ))
+                    streams.append(indexed_rows(did, None, travel, document_level=True))
                 streams.append(row for row, _ in _draft_embed_occurrences(
                     s, analysis.id, did, sid, check, incoming_filters, selectors,
                 ))
@@ -246,5 +286,5 @@ def related_paths(
                 reached_node = ("@" + origin["scope_fingerprint"] + ":" + did, sid)
             yield Edge(reached_node, step, leaf=origin is not None, source_range=row["source_range"])
 
-    result = traverse(seeds, existing, depth, slots, occurrences, visible_edges, checkpoint=check)
+    result = traverse(seeds, existing, depth, slots, occurrences, visible_edges, checkpoint=check, prepare_layer=prepare_layer)
     return state, generation, result

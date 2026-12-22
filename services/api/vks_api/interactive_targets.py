@@ -104,7 +104,11 @@ def selected_roots(service, s, pid, choices):
     lock, cache = service.__dict__.setdefault("_interactive_root_facts", (RLock(), OrderedDict()))
     with lock:
         missing = [rid for _eid, rid in wanted if (pid, rid) not in cache]
-        for batch in chunks(missing):
+        for rid in missing:
+            row = s.identity_map.get((Revision, (rid,), None))
+            if row is not None and row.project_id == pid and s.info.get("vks_read_only") and s.info.get("vks_graph_read_facts"):
+                cache[(pid, rid)] = revision_fact(row)
+        for batch in chunks(rid for rid in missing if (pid, rid) not in cache):
             for row in s.scalars(select(Revision).where(Revision.id.in_(batch), Revision.project_id == pid)):
                 cache[(pid, row.id)] = revision_fact(row)
         result = []

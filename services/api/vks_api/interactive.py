@@ -272,8 +272,27 @@ class InteractiveKnowledgeService:
             from .reading import chunks
 
             kinds = {}
-            for batch in chunks([eid for eid, _ in candidates]):
-                kinds.update(s.execute(select(Entity.id, Entity.type).where(Entity.id.in_(batch))).all())
+            facts = s.info.get("vks_graph_read_facts")
+            if facts and facts.releases and s.info.get("vks_read_only"):
+                from sqlalchemy import text
+
+                for batch in chunks([eid for eid, _ in candidates], 20000):
+                    missing = []
+                    for eid in batch:
+                        entity = s.identity_map.get((Entity, (eid,), None))
+                        if entity is None:
+                            missing.append(eid)
+                        else:
+                            kinds[eid] = entity.type
+                    if missing:
+                        kinds.update(s.execute(text(
+                            "SELECT id, type FROM entity WHERE id IN (SELECT value FROM json_each(:ids))"
+                        ), {"ids": json.dumps(missing)}).all())
+            else:
+                from .reading import lookup_batches
+
+                for batch in lookup_batches(s, [eid for eid, _ in candidates]):
+                    kinds.update(s.execute(select(Entity.id, Entity.type).where(Entity.id.in_(batch))).all())
             candidates = [(eid, rid) for eid, rid in candidates if kinds.get(eid) in wanted]
         result = self._visible_rows(s, actor, pid, candidates, metadata_only=metadata_only)
         if key is not None:
@@ -330,7 +349,7 @@ class InteractiveKnowledgeService:
     def _build_packages(self, s, actor, pid, choices, *, kind=None, package_id=None):
         from .interactive_targets import selected_roots
         from .materials import COMPOSITION, ROOT, readable
-        from .native_documents import complete_selection, package_documents
+        from .native_documents import complete_selection, package_documents, prepare_packages
 
         installed = selected_roots(self.service, s, pid, choices)
         legacy_packages = select(Artifact).where(
@@ -349,6 +368,9 @@ class InteractiveKnowledgeService:
         )
         if installed or has_composition:
             result = []
+            verified = prepare_packages(self.service, s, actor, pid, choices, installed) if (
+                not package_id and kind != "prototype"
+            ) else set()
             for row in installed:
                 if package_id is not None and row.artifact_id != package_id:
                     continue
@@ -361,7 +383,7 @@ class InteractiveKnowledgeService:
                 meta = row.metadata_json[ROOT]
                 if not art or art.project_id != pid:
                     continue
-                if meta["kind"] == "documents" and not complete_selection(
+                if meta["kind"] == "documents" and row.id not in verified and not complete_selection(
                     self.service, s, actor, pid, choices, package_documents(s, pid, row)
                 ):
                     continue
@@ -546,6 +568,23 @@ class InteractiveKnowledgeService:
             )
         )
 
+    @staticmethod
+    def document_entries(s, selected, native_locations, modified):
+        return sorted([
+            {
+                "id": e.id,
+                "revision_id": r.id,
+                "name": r.name,
+                "path": r.metadata_json.get("material_path") or s.get(Artifact, r.artifact_id).relative_path,
+                "namespace": r.metadata_json.get("material_package_id") or r.metadata_json.get("logical_source_key")
+                or s.get(Artifact, r.artifact_id).snapshot_id,
+                "package_id": r.metadata_json.get("material_package_id"),
+                "native_package_id": native_locations.get(e.id),
+                "native_index_modified": modified.get(e.id, False),
+            }
+            for e, r in selected if e.type == "document"
+        ], key=lambda item: item["name"])
+
     def catalog(self, actor, pid, aid=None, release_id=None, *, prototype_entry=None, page_ref=None, entry_binding=None):
         with self.reader.reading.db() as s:
             analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
@@ -592,22 +631,6 @@ class InteractiveKnowledgeService:
             storage_format = (
                 "state_root" if getattr(release, "state_root_hash", None) else getattr(release, "storage_format", None)
             )
-            def documents(selected):
-                return sorted([
-                    {
-                        "id": e.id,
-                        "revision_id": r.id,
-                        "name": r.name,
-                        "path": r.metadata_json.get("material_path") or s.get(Artifact, r.artifact_id).relative_path,
-                        "namespace": r.metadata_json.get("material_package_id") or r.metadata_json.get("logical_source_key")
-                        or s.get(Artifact, r.artifact_id).snapshot_id,
-                        "package_id": r.metadata_json.get("material_package_id"),
-                        "native_package_id": native_locations.get(e.id),
-                        "native_index_modified": modified.get(e.id, False),
-                    }
-                    for e, r in selected if e.type == "document"
-                ], key=lambda item: item["name"])
-
             chapters = self._source_chapters(s, actor, pid, choices, rows)
             diagram_count, backfill = document_diagram_total(s, normal, chapters)
             result = {
@@ -632,9 +655,9 @@ class InteractiveKnowledgeService:
                 "navigation": build_navigation(
                     self.service, s, actor, pid, choices, [r.id for e, r in normal if e.type == "document"]
                 ),
-                "documents": documents(normal),
+                "documents": self.document_entries(s, normal, native_locations, modified),
                 "diagram_count": diagram_count,
-                "graph_documents": documents(evidence),
+                "graph_documents": self.document_entries(s, evidence, native_locations, modified),
             }
         remember_document_counts(self.service, backfill)
         return result
@@ -931,7 +954,7 @@ class InteractiveKnowledgeService:
         return self._project_bindings(s, actor, pid, choices, [*anchors, *citations])
 
     def _project_bindings(self, s, actor, pid, choices, relations, *, metadata_only=False):
-        from .reading import chunks, preload_relation_policies
+        from .reading import lookup_batches, preload_relation_policies
 
         if not any(edge["relation_type"] == "has_business_point" for edge in relations):
             return []
@@ -950,7 +973,7 @@ class InteractiveKnowledgeService:
         evidence = []
         retained = s.info.setdefault("vks_prefetched", {})
         evidence.extend(retained[(Evidence, eid)] for eid in evidence_ids if (Evidence, eid) in retained)
-        for batch in chunks(eid for eid in evidence_ids if (Evidence, eid) not in retained):
+        for batch in lookup_batches(s, (eid for eid in evidence_ids if (Evidence, eid) not in retained)):
             evidence.extend(s.scalars(select(Evidence).where(Evidence.id.in_(batch))))
         retained.update({(Evidence, row.id): row for row in evidence})
         self.reader.reading.preload(s, evidence=evidence)
