@@ -888,6 +888,40 @@ function SourcePanel({
               </button>
             ))}
         </nav>
+        {tab !== "manual" && !state.resident && !paused && !secret &&
+          (!source.paired || (state.source_wins && (state.handbook || state.prototype))) && (
+          <section className="ms-resident" aria-label="Windows 常驻采集">
+            <div className="ms-row">
+              <strong>Windows 常驻采集</strong>
+              <button className="ms-primary" disabled={busy || savingTime || !!editTiming}
+                onClick={() => void run(delegate)}>
+                {source.paired ? "切换到 Windows 采集器" : "生成配对码"}
+              </button>
+              {installer && <a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位）</a>}
+            </div>
+            <p>{source.paired
+              ? "点击切换生成配对码。首次连接成功前，浏览器继续按原计划同步。"
+              : "在采集器中选择「添加文件」，粘贴配对码并选择本机 HTML 文件。"}</p>
+          </section>
+        )}
+        {tab !== "manual" && secret && !state.resident && (
+          <div className="ms-resident">
+            <p>{source.paired && <>请选择原文件 {state.label}。</>}请在 5 分钟内使用，核对客户端显示的地址为 {collectorOrigin}。不要把配对码发给他人。</p>
+            <div className="ms-row">
+              <input type="password" readOnly autoComplete="off" aria-label="Windows 一次性配对码"
+                value={secret} onFocus={e => e.currentTarget.select()} />
+              <button onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(secret);
+                  tell("已复制配对码。");
+                } catch {
+                  fail("请选中配对码并手动复制。");
+                }
+              }}>复制配对码</button>
+              <button onClick={() => setSecret("")}>完成</button>
+            </div>
+          </div>
+        )}
         {tab === "manual" && (
           <div className="ms-welcome">
             <FileUp size={26} />
@@ -1074,37 +1108,6 @@ function SourcePanel({
                   <a href={window.location.href} target="_blank" rel="noopener noreferrer">
                     在独立标签页打开
                   </a>
-                </div>
-              )}
-              {!state.resident && !paused && !secret &&
-                (!source.paired || (state.source_wins && (state.handbook || state.prototype))) && (
-                <details className="ms-resident">
-                  <summary>Windows 常驻采集</summary>
-                  {installer && <a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位，含运行环境）</a>}
-                  <p>安装 VKS-Collector-Setup-x64.exe 后，选择「添加文件」，粘贴一次性配对码并选择本机 HTML 文件。</p>
-                  {source.paired && <p>请选取原文件 {state.label}。首次连接成功前，浏览器继续按原计划同步。</p>}
-                  <button disabled={busy || savingTime || !!editTiming}
-                    onClick={() => void run(delegate)}>
-                    {source.paired ? "切换到 Windows 采集器" : "生成配对码"}
-                  </button>
-                </details>
-              )}
-              {secret && !state.resident && (
-                <div className="ms-resident">
-                  <p>请在 5 分钟内使用，核对客户端显示的地址为 {collectorOrigin}。不要把配对码发给他人。</p>
-                  <div className="ms-row">
-                    <input type="password" readOnly autoComplete="off" aria-label="Windows 一次性配对码"
-                      value={secret} onFocus={e => e.currentTarget.select()} />
-                    <button onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(secret);
-                        tell("已复制配对码。");
-                      } catch {
-                        fail("请选中配对码并手动复制。");
-                      }
-                    }}>复制配对码</button>
-                    <button onClick={() => setSecret("")}>完成</button>
-                  </div>
                 </div>
               )}
               {(info || job?.info) && (
