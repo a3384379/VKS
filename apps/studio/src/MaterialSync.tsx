@@ -559,6 +559,7 @@ function SourcePanel({
   controls: (locked: boolean) => React.ReactNode;
 }) {
   const [tab, setTab] = useState<"manual" | "device" | "history">("device");
+  const [downloadFor, setDownloadFor] = useState<"windows" | "mac" | null>(null);
   const [collectorOrigin, setCollectorOrigin] = useState("");
   const [secret, setSecret] = useState("");
   useEffect(() => {
@@ -771,6 +772,7 @@ function SourcePanel({
     const result = await post<{ code: string; origin: string }>("pair-code", {
       source_wins: true, transfer: source.paired,
     });
+    setDownloadFor(null);
     setCollectorOrigin(result.origin);
     setSecret(result.code);
   }
@@ -877,6 +879,7 @@ function SourcePanel({
                   if (id !== tab) {
                     if (!device) clear();
                     setTab(id);
+                    setDownloadFor(null);
                     setSecret("");
                     tell("");
                     fail("");
@@ -890,18 +893,34 @@ function SourcePanel({
         </nav>
         {tab !== "manual" && !state.resident && !paused && !secret &&
           (!source.paired || (state.source_wins && (state.handbook || state.prototype))) && (
-          <section className="ms-resident" aria-label="Windows 常驻采集">
+          <section className="ms-resident" aria-label="常驻采集">
             <div className="ms-row">
-              <strong>Windows 常驻采集</strong>
+              <strong>常驻采集</strong>
               <button className="ms-primary" disabled={busy || savingTime || !!editTiming}
                 onClick={() => void run(delegate)}>
-                生成 Windows 配对码
+                生成配对码
               </button>
-              {installer && <a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位）</a>}
+              <button aria-expanded={!!downloadFor} onClick={() => setDownloadFor(downloadFor ? null : "windows")}>
+                下载采集器
+              </button>
             </div>
             <p>{source.paired
-              ? "已安装采集器？生成配对码后，在采集器中选择「添加文件」。连接成功前，浏览器继续按原计划同步。"
-              : "在采集器中选择「添加文件」，粘贴配对码并选择本机 HTML 文件。"}</p>
+              ? "在 Windows 采集器中点「添加文件」并粘贴配对码。连接成功前，浏览器继续按原计划同步。"
+              : "在 Windows 采集器中选择「添加文件」，粘贴配对码并选择本机 HTML 文件。"}</p>
+            {downloadFor && (
+              <div className="ms-download">
+                <div className="ms-row" role="group" aria-label="采集电脑的操作系统">
+                  <span>选择采集电脑的系统</span>
+                  <button aria-pressed={downloadFor === "windows"} onClick={() => setDownloadFor("windows")}>Windows</button>
+                  <button aria-pressed={downloadFor === "mac"} onClick={() => setDownloadFor("mac")}>macOS</button>
+                </div>
+                {downloadFor === "mac" ? (
+                  <p>macOS 暂无常驻安装包。请在 Mac 的 Chrome 或 Edge 中打开「自动同步」，选择本机 HTML 文件并保持页面打开，无需配对码。</p>
+                ) : installer ? (
+                  <p><a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位）</a> · 无需安装 Python</p>
+                ) : <p>当前 Studio 尚未提供 Windows 安装包。</p>}
+              </div>
+            )}
           </section>
         )}
         {tab !== "manual" && secret && !state.resident && (

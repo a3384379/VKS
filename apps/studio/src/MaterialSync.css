@@ -340,3 +340,14 @@
 .material-sync .ms-resident p + .ms-row { margin-top: 10px; }
 .material-sync .ms-resident input { flex: 1 1 180px; min-width: 0; }
 .material-sync .ms-resident a { margin-inline: 4px; }
+
+.material-sync .ms-download {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--vks-line);
+}
+.material-sync .ms-download button[aria-pressed="true"] {
+  border-color: var(--vks-primary);
+  color: var(--vks-primary);
+  font-weight: 600;
+}
