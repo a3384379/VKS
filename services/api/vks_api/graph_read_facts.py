@@ -1,5 +1,6 @@
 """SQLite indexes for immutable graph source selections and section maps."""
 
+import json
 import logging
 import sqlite3
 from contextlib import contextmanager
@@ -116,31 +117,39 @@ def read_facts(s, project, *, enabled=True, actor=None, aid=None):
             s.info[_STATE] = previous
 
 
+def graph_scope(project, query=None):
+    """Immutable generation keys and the current workspace in one statement."""
+    from sqlalchemy import select, column, true
+    from .materials import StudioWorkspace
+    from .versioning.models import ProjectHead, ProjectCommit
+    from .read_projections import generation_query
+
+    tokens = generation_query(project).subquery()
+    epoch = text("SELECT token FROM graph_read_fact_epoch WHERE id=1").columns(column("token")).subquery()
+    if query is None:
+        query = select(epoch).select_from(epoch)
+    else:
+        query = query.add_columns(epoch).join(epoch, true())
+    return (query.add_columns(tokens, StudioWorkspace, ProjectHead, ProjectCommit)
+            .join(tokens, true())
+            .outerjoin(StudioWorkspace, StudioWorkspace.project_id == project)
+            .outerjoin(ProjectHead, ProjectHead.project_id == StudioWorkspace.project_id)
+            .outerjoin(ProjectCommit, (ProjectCommit.id == ProjectHead.head_commit_id)
+                       & (ProjectCommit.project_id == project)))
+
+
 class GraphReadFacts:
     def __init__(self, s, project, *, actor=None, aid=None):
         self.project = project
         if s.info.get("vks_read_only"):
-            from sqlalchemy import select, column
-            from .materials import StudioWorkspace
-            from .versioning.models import ProjectHead, ProjectCommit
-
-            # Retain the ORM identities used by status and review readers in
-            # this transaction. No permission decision is shared across reads.
-            epoch = text("""
-                SELECT g.token AS graph_token, i.token AS source_token, z.token AS storage_token
-                FROM graph_read_fact_epoch g CROSS JOIN input_epoch i CROSS JOIN storage_read_epoch z
-                WHERE g.id=1 AND i.id=1 AND z.id=1
-            """).columns(*(column(name) for name in ("graph_token", "source_token", "storage_token"))).subquery()
+            from .read_projections import remember_generation
             from .reading import prime_read_scope
 
-            self.token, source, storage, workspace, head, commit = prime_read_scope(
-                s, actor, project, aid, query=select(epoch, StudioWorkspace, ProjectHead, ProjectCommit).select_from(epoch)
-                .outerjoin(StudioWorkspace, StudioWorkspace.project_id == project)
-                .outerjoin(ProjectHead, ProjectHead.project_id == StudioWorkspace.project_id)
-                .outerjoin(ProjectCommit, (ProjectCommit.id == ProjectHead.head_commit_id)
-                           & (ProjectCommit.project_id == project))
-            )
-            s.info["vks_source_token"] = source
+            scope = s.info.get("vks_graph_scope", {}).get((project, aid))
+            if scope is None:
+                scope = prime_read_scope(s, actor, project, aid, query=graph_scope(project))
+            self.token, material, storage, integrity, source, workspace, head, commit = scope
+            remember_generation(s, project, (material, storage, integrity, source))
             if workspace:
                 s.info.setdefault("vks_workspace_graph_roots", {})[project, workspace.analysis_set_id] = (
                     commit.root_hash if commit else None
@@ -163,6 +172,7 @@ class GraphReadFacts:
         self.purged = set()
         self.revisions = {}
         self.witnesses = {}
+        self.complete_roots = set()
 
     def remember_tree(self, service, actor_id, root, tree, *, directory=False):
         # Only immutable source facts; never retain ORM objects, grants or a rendered node.
@@ -225,23 +235,46 @@ class GraphReadFacts:
         known = requested & self.releases.keys()
         roots = {row.root_hash for rid in known if (row := self.releases[rid][0]).storage_format == "state_root"}
         missing = requested - known
+        # Fetch small proof sets alongside their immutable roots. A partial
+        # set is only a hint: _select still resolves every missing identity.
+        if selections and 0 < len(missing) <= 48:
+            from sqlalchemy import literal_column
+
+            stmt = stmt.add_columns(literal_column("""(
+                SELECT json_group_array(json_array(entity, revision)) FROM (
+                    SELECT entity, revision FROM graph_read_selection
+                    WHERE project=knowledge_release.project_id AND root=knowledge_release.root_hash
+                    LIMIT 1024
+                )
+            )"""))
         rows = s.execute(stmt, {"ids": canonical(sorted(missing))}) if missing else ()
-        for release, commit, retention, purged in rows:
+        for release, commit, retention, purged, *proof in rows:
             self.releases[release.id] = (release, commit, retention)
             if purged:
                 self.purged.add(release.id)
             if release.storage_format == "state_root":
                 roots.add(release.root_hash)
+                if proof:
+                    root = release.root_hash
+                    entries = json.loads(proof[0])
+                    self.selections.setdefault(root, {}).update(entries)
+                    self.prefetched_roots.add(root)
+                    if len(entries) < 1024:
+                        self.complete_roots.add(root)
         # Bound speculative memory. Missing pairs still go through _select,
         # which checks the index and then resolves the actual tree.
         if selections and (pending := roots - self.prefetched_roots):
             self.prefetched_roots.update(pending)
+            loaded = 0
             for root, entity, revision in s.execute(text("""
                 SELECT root, entity, revision FROM graph_read_selection
                 WHERE project=:project AND root IN (SELECT value FROM json_each(:roots))
                 LIMIT 50000
             """), {"project": self.project, "roots": canonical(sorted(pending))}):
                 self.selections.setdefault(root, {})[entity] = revision
+                loaded += 1
+            if loaded < 50000:
+                self.complete_roots.update(pending)
         return roots
 
     def prepare_graphs(self, service, s, pairs):
@@ -312,7 +345,7 @@ class GraphReadFacts:
         requested = list(dict.fromkeys(entity_ids))
         cache = self.selections.setdefault(root, {})
         missing = [key for key in requested if key not in cache]
-        if missing:
+        if missing and root not in self.complete_roots:
             cache.update(s.execute(text("""
                 SELECT entity, revision FROM graph_read_selection
                 WHERE project=:project AND root=:root AND entity IN (SELECT value FROM json_each(:ids))

@@ -17,6 +17,7 @@ from pydantic import Field, field_validator, model_validator
 from sqlalchemy import ForeignKey, func, or_, select
 from sqlalchemy.orm import Mapped, load_only, mapped_column
 
+from .owner_snapshot import snapshot_read
 from .documents import DocumentService, assert_section_locks, match_sections, parse_sections
 from .knowledge import AnalysisSource, KnowledgeService, SourceSnapshot
 from .material_workspace import (
@@ -304,6 +305,9 @@ def primary(s, pid, choices):
         Entity.project_id == pid, Entity.type == "page", Entity.stable_key == "studio.composition",
     ))
     if eid and (rid := choices.get(eid)):
+        selected = s.info.get("vks_primary_composition")
+        if selected and selected[:2] == (pid, eid):
+            return selected[2].get("primary_package_id")
         composition = s.scalar(select(Revision.metadata_json[COMPOSITION]).where(
             Revision.id == rid, Revision.entity_id == eid, Revision.project_id == pid,
         ))
@@ -2785,6 +2789,7 @@ def install_materials(app, service, actor, envelope):
         return envelope(request, workspace.tasks(a, pid, analysis_set_id))
 
     @app.get(prefix + "/versions", response_model=PrototypeEnvelope[dict])
+    @snapshot_read
     def history(pid: str, analysis_set_id: str, a: ActorDep, request: Request):
         return envelope(request, shared.history(a, pid, analysis_set_id))
 

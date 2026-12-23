@@ -18,6 +18,7 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import load_only
 
+from .owner_snapshot import snapshot_read
 from .diagram_statistics import document_diagram_total, remember_document_counts
 from .document_presentation import PresentationSettings, presentation_for_analysis, presentation_for_release
 from .documents import DocumentService
@@ -658,6 +659,13 @@ class InteractiveKnowledgeService:
             native_locations = catalog_locations(s, pid, choices, normal, packages)
             native_rows = [(entity, row) for entity, row in rows if entity.id in native_locations]
             self.reader.reading.preload_document_bodies(s, [row for _, row in native_rows])
+            if s.info.get("vks_catalog_only"):
+                from .reading import prefetch_artifact_inputs
+
+                prefetch_artifact_inputs(
+                    s, pid, (s.identity_map.get((Artifact, (r.artifact_id,), None)) for _, r in native_rows),
+                    (r.metadata_json.get("original_artifact_id") for _, r in native_rows),
+                )
             modified = {e.id: index_modified(s, pid, r) for e, r in native_rows}
             for package in packages:
                 package["native_index_modified"] = any(
@@ -1159,6 +1167,9 @@ class InteractiveKnowledgeService:
         return self._selected_citation_documents_for_keys(s, actor, pid, choices, section_keys)
 
     def _selected_citation_documents_for_keys(self, s, actor, pid, choices, section_keys, *, mapped_only=False):
+        corpus = s.info.pop("vks_corpus_documents", None)
+        if mapped_only and corpus and pid == corpus[0] and choices == corpus[1]:
+            return self._citation_documents(s, corpus[2], section_keys)
         keys = {key for key in section_keys.values() if isinstance(key, str)}
         ids = self._document_selections(s, pid, choices, keys)
         if mapped_only:
@@ -1319,6 +1330,7 @@ def install_interactive(app, service, actor, envelope):
     ActorDep = Annotated[Actor, Depends(actor)]
 
     @app.get(prefix + "/catalog", response_model=PrototypeEnvelope[InteractiveCatalog])
+    @snapshot_read
     def catalog(
         pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None,
         separate_graph_material: bool = False,

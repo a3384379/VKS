@@ -78,7 +78,7 @@ def package_root_ids(service, s, pid):
         service,
         s,
         ("interactive-root-identities", pid),
-        lambda: tuple(
+        lambda: prepared[1] if (prepared := s.info.get("vks_catalog_roots")) and prepared[0] == pid else tuple(
             s.scalars(
                 select(Entity.id).where(
                     Entity.project_id == pid, Entity.type == "page", Entity.stable_key.startswith("material.")
@@ -113,8 +113,14 @@ def prefetch_menu_roots(service, s, pid, selections):
                      .outerjoin(Entity, Entity.id == Revision.entity_id)
                      .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
                      .where(source.project_id == pid, source.id.in_(batch)))
-            for rid, eid, category, *_ in s.execute(query):
+            from .reading import prefetch_artifact_inputs
+
+            artifacts = []
+            for rid, eid, category, _, _, artifact in s.execute(query):
                 known[rid] = eid, category
+                if artifact:
+                    artifacts.append(artifact)
+            prefetch_artifact_inputs(s, pid, artifacts)
         ids = {rid for rid in ids if rid in known and known[rid][1] == "prototype"}
     ReadingService(service).revision_rows(s, ids)
 

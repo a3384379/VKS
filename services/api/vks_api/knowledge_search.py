@@ -291,6 +291,10 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             rows[rid].source_kind = (
                 "generated_binding" if metadata.get("origin") == "model" else "authored_knowledge"
             )
+    if s.info.get("vks_collect_corpus"):
+        from .read_corpus import finish
+
+        finish(s, reader.service.projections)
     links = InteractiveKnowledgeService(reader.service)
     if points:
         active, citations = set(), defaultdict(set)
@@ -690,6 +694,10 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
             if restored := _restore_keyword(cache, stored, control.check):
                 return restored
         literals = KeywordLiterals()
+        if durable and view[0] and not view[1] and visible == view[2] and len(visible) <= 20000:
+            from .read_corpus import collect
+
+            collect(s, reader._selection_key(s, view[0]), view[2])
         rows, chapters = _collect(reader, s, actor, pid, payload, folded, view, control, literals=literals, pack=durable)
         if query:
             initial = {rid: row.direct for rid, row in rows.items() if row.direct}
@@ -1176,11 +1184,20 @@ def _expand_traversal(
     from .reading import lookup_batches
     from sqlalchemy import select
 
-    sources = [
-        doc for batch in lookup_batches(s, incoming | documents)
-        for doc in s.scalars(select(Revision).where(Revision.id.in_(batch)))
-    ]
-    reader.preload_document_bodies(s, sources)
+    from .object_store import ObjectCatalog
+
+    sources, identities = [], {}
+    for batch in lookup_batches(s, incoming | documents):
+        source_stmt = (select(Revision, Entity, ObjectCatalog)
+                 .outerjoin(Entity, (Entity.id == Revision.entity_id) & (Entity.project_id == pid))
+                 .outerjoin(ObjectCatalog, ObjectCatalog.hash == Revision.external_content_hash)
+                 .where(Revision.id.in_(batch)))
+        for doc, entity, obj in s.execute(source_stmt):
+            sources.append(doc)
+            if entity:
+                identities[entity.id] = entity
+            if obj:
+                s.info.setdefault("vks_prefetched", {})[ObjectCatalog, obj.hash] = obj
 
     # Resolve identities in a single lookup. Bound partial-mapping preloads
     # as before; the ordinary resolver verifies any unbatched remainder.
@@ -1195,9 +1212,6 @@ def _expand_traversal(
             if isinstance(ids, list):
                 section_ids.update(key for key in ids if isinstance(key, str) and key in endpoints)
     if whole:
-        identities = {e.id: e for e in s.scalars(select(Entity).where(
-            Entity.project_id == pid, Entity.id.in_({doc.entity_id for doc in whole})
-        ))}
         DocumentService.prefetch_section_members(s, [(identities.get(doc.entity_id), doc) for doc in whole])
     if 0 < len(section_ids) <= 4096:
         reader.revision_rows(s, section_ids, joined=True)
@@ -1349,6 +1363,8 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
             raise DomainError("VKS_VERSION_CONFLICT", "知识检索期间资料范围或权限已变化，请重新检索", 412)
 
     def fresh_scope(s):
+        if payload.get("reference_depth") and s.info.get("vks_read_only"):
+            s.info["vks_read_batch"] = True
         args, newest_selected, newest_fingerprint = _filter_scope(reader, s, actor, pid, payload)
         fresh = _authorized_view(reader, s, actor, pid, args)
         check_baseline(s, fresh)

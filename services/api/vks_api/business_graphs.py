@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from packages.private_files import read_private_file
 
+from .owner_snapshot import graph_snapshot as graph_read_snapshot
 from .business_graph_contracts import (
     BusinessGraphInput,
     GraphDataObject,
@@ -1331,6 +1332,7 @@ def install_business_graphs(app, service, actor, envelope):
         return envelope(request, graphs.versions(a, str(pid)))
 
     @app.get(prefix + "/gaps/comparison", response_model=PrototypeEnvelope[GraphGapComparison], response_model_exclude_none=True)
+    @graph_read_snapshot
     def business_graph_gap_comparison(
         pid: UUID, analysis_set_id: UUID, release_id: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
     ):
@@ -1344,6 +1346,7 @@ def install_business_graphs(app, service, actor, envelope):
         return envelope(request, result, graph_read_sequence=sequence)
 
     @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview | GraphDirectory], response_model_exclude_none=True)
+    @graph_read_snapshot
     def business_graph_gap_overview(
         pid: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
@@ -1400,6 +1403,7 @@ def install_business_graphs(app, service, actor, envelope):
         return envelope(request, graphs.entry(a, str(pid), rid, str(package_key), page_ref, route, frames, state, aid=aid))
 
     @app.get(prefix + "/{graph_key}", response_model=PrototypeEnvelope[GraphSummary], response_model_exclude_none=True)
+    @graph_read_snapshot
     def business_graph_summary(
         pid: UUID, graph_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
@@ -1446,6 +1450,7 @@ def install_business_graphs(app, service, actor, envelope):
         response_model=PrototypeEnvelope[GraphNodeResult],
         response_model_exclude_none=True,
     )
+    @graph_read_snapshot
     def business_graph_node(
         pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, node_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
@@ -1479,7 +1484,7 @@ def workspace_comparison(graphs, s, a, project, analysis_set_id, release_id, fac
 
     if facts:
         service.require(s, a, project)
-        facts.prepare_history(s, [release_id], selections=False)
+        facts.prepare_history(s, [release_id])
     s.info["vks_read_batch"] = True
     from .graph_read_facts import workspace_key
     from .read_projections import owner
@@ -1555,6 +1560,12 @@ def management_summary(graphs, s, a, pid, aid):
             scenes = InspectionScenes()
             s.info["vks_inspection_batch"] = True
             s.info["vks_read_batch"] = True
+            if cache_key:
+                analysis, _ = graphs.reading.baseline(s, a, pid, analysis_set_id=aid, graph=True)
+                selection = graphs.reading._draft_selection(s, a, analysis)
+                if selection and selection[0] == selection[1]:
+                    s.info["vks_share_corpus"] = graphs.reading._selection_key(s, analysis)
+                del selection
             full = gap_overview(graphs, a, str(pid), None, aid, construction=True, session=s,
                                 scene_sink=scenes, include_checklist=False, include_assessments=False)
             if cache_key and full.versioned:

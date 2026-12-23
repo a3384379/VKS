@@ -724,6 +724,39 @@ class InspectionRevision:
         return external_text(self.session, self.external_content_hash)
 
 
+def join_analysis(stmt, aid):
+    from .models import Project
+
+    if aid:
+        stmt = (stmt.add_columns(Analysis, Release)
+                .outerjoin(Analysis, (Analysis.project_id == Project.id) & (Analysis.id == aid))
+                .outerjoin(Release, Release.analysis_set_id == Analysis.id)
+                .options(load_only(Release.id, Release.project_id, Release.analysis_set_id, Release.release_no,
+                                   Release.manifest_sha256, Release.storage_format, Release.published_by, Release.created_at)))
+    return stmt
+
+
+def prefetch_artifact_inputs(s, pid, artifacts, extra=()):
+    """Prime existing policy/index lookups, never substitute a derived grant."""
+    wanted = {key for key in extra if isinstance(key, str)}
+    for artifact in artifacts:
+        if artifact is None or artifact.project_id != pid:
+            continue
+        meta = artifact.metadata_json
+        original = meta.get("original_artifact_id")
+        if isinstance(original, str):
+            wanted.add(original)
+        for name in ("prototype_input_artifact_ids", "prototype_surface_artifact_ids"):
+            ids = meta.get(name)
+            if isinstance(ids, list):
+                wanted.update(k for k in ids if isinstance(k, str))
+    if len(wanted) > 500:
+        return
+    missing = {key for key in wanted if (Artifact, (key,), None) not in s.identity_map}
+    if missing:
+        s.scalars(select(Artifact).where(Artifact.project_id == pid, Artifact.id.in_(missing))).all()
+
+
 def prime_read_scope(s, actor, pid, aid=None, *, query=None, credential=False):
     """Load ORM inputs, never permission decisions, alongside a one-row SQLite read."""
     from sqlalchemy import literal
@@ -735,7 +768,8 @@ def prime_read_scope(s, actor, pid, aid=None, *, query=None, credential=False):
         return s.execute(query).one() if query is not None else None
     key = s.get_transaction(), actor.id, pid
     grants = s.info.setdefault("vks_grant_rows", {})
-    if query is None and key in grants and not credential:
+    if (query is None and key in grants and not credential
+            and (not aid or aid in s.info.get("vks_analysis_releases", {}))):
         return
     prime_generation = query is None and aid and s.info.get("vks_read_batch")
     if prime_generation:
@@ -750,12 +784,7 @@ def prime_read_scope(s, actor, pid, aid=None, *, query=None, credential=False):
             .outerjoin(Project, Project.id == pid)
             .outerjoin(Member, (Member.project_id == Project.id) & (Member.user_id == actor.id))
             .outerjoin(UserIdentity, UserIdentity.id == actor.id))
-    if aid:
-        stmt = (stmt.add_columns(Analysis, Release)
-                .outerjoin(Analysis, (Analysis.project_id == Project.id) & (Analysis.id == aid))
-                .outerjoin(Release, Release.analysis_set_id == Analysis.id)
-                .options(load_only(Release.id, Release.project_id, Release.analysis_set_id, Release.release_no,
-                                   Release.manifest_sha256, Release.storage_format, Release.published_by, Release.created_at)))
+    stmt = join_analysis(stmt, aid)
     if credential:
         stmt = stmt.add_columns(Credential).outerjoin(Credential, Credential.id == actor.credential_id)
     row = s.execute(stmt.limit(1)).one()
@@ -782,7 +811,16 @@ class ReadingService:
             yield shared[1]
             return
         # Reads do not take the process mutation lock or SQLite's write lock.
-        with self.service.Session.begin() as session:
+        from contextlib import ExitStack
+        from .owner_snapshot import take
+
+        with ExitStack() as lifetime:
+            snapshot = take(self.service)
+            if snapshot:
+                lifetime.callback(snapshot.close)
+                session = snapshot.session
+            else:
+                session = lifetime.enter_context(self.service.Session.begin())
             from sqlalchemy import event
 
             retained = set()
@@ -796,7 +834,7 @@ class ReadingService:
                 session.info["vks_retained_rows"] = retained
                 if self.service.engine.dialect.name == "postgresql":
                     session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-                elif self.service.engine.dialect.name == "sqlite":
+                elif self.service.engine.dialect.name == "sqlite" and not snapshot:
                     session.connection().exec_driver_sql("BEGIN")
                 with self.service.objects.bound(session):
                     yield session
@@ -944,15 +982,41 @@ class ReadingService:
             pairs = func.json_group_object(Selection.entity_id, Selection.entity_revision_id)
             if s.info.get("vks_catalog_inputs"):
                 # Capture the narrow catalog inputs while walking the selection once.
-                value, documents, composition = s.execute(
-                    select(pairs, func.json_group_array(Entity.id).filter(Entity.type == "document"),
-                           func.min(Entity.id).filter((Entity.type == "page") & (Entity.stable_key == "studio.composition")))
+                owned = self._owned_selection(analysis.project_id)
+                from .materials import COMPOSITION
+
+                page = Entity.type == "page"
+                composition_page = page & (Entity.stable_key == "studio.composition")
+                # Keep the selection walk on its covering indexes. Fetch JSON
+                # only for the actual composition, never for all chapters.
+                from sqlalchemy.orm import aliased
+                item = aliased(Revision)
+                primary_value = select(item.metadata_json[COMPOSITION]).where(
+                    item.id == Selection.entity_revision_id, item.entity_id == Entity.id,
+                    item.project_id == analysis.project_id
+                ).correlate(Selection, Entity).scalar_subquery()
+                value, allowed, documents, composition, roots, primary = s.execute(
+                    select(pairs, pairs.filter(owned), func.json_group_array(Entity.id).filter(Entity.type == "document"),
+                           func.min(Entity.id).filter(composition_page),
+                           select(func.json_group_array(Entity.id)).where(
+                               Entity.project_id == analysis.project_id, page, Entity.stable_key.startswith("material.")
+                           ).correlate(None).scalar_subquery(),
+                           func.min(primary_value).filter(composition_page & owned))
                     .select_from(Selection).outerjoin(Entity, (Entity.id == Selection.entity_id)
                                                      & (Entity.project_id == analysis.project_id))
+                    .outerjoin(Revision, Revision.id == Selection.entity_revision_id)
+                    .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
                     .where(Selection.analysis_set_id == analysis.id)
                 ).one()
+                if self.service.projections.enabled and len(value) <= 2 * 1024 * 1024:
+                    self.service.projections.last_selection = (
+                        self._selection_key(s, analysis), value, value if value == allowed else allowed
+                    )
                 s.info["vks_catalog_documents"] = set(json.loads(documents))
                 s.info["vks_catalog_composition"] = composition
+                s.info["vks_catalog_roots"] = (analysis.project_id, tuple(json.loads(roots)))
+                if composition and isinstance(primary, dict):
+                    s.info["vks_primary_composition"] = (analysis.project_id, composition, primary)
             else:
                 value = s.scalar(select(pairs).where(Selection.analysis_set_id == analysis.id))
             choices = json.loads(value or "{}")
@@ -1065,6 +1129,9 @@ class ReadingService:
         if not (s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
                 and all(self.permissions(s, actor, pid))):
             return None
+        corpus = s.info.get("vks_corpus_rows")
+        if corpus and not documents_only and pid == corpus[0] and selections == corpus[1]:
+            return [corpus[2][eid] for eid in selections if eid in corpus[2]]
         query = self._owned_revisions(pid).add_columns(
             Entity.type, Entity.stable_key, Revision.name, Revision.artifact_id,
             Revision.metadata_json["status"].as_string(), Revision.metadata_json["document_key"].as_string(),
@@ -1209,11 +1276,26 @@ class ReadingService:
 
     def preload_document_bodies(self, s, revisions):
         revisions = list(revisions)
-        deferred = (row.id for row in revisions if not row.external_content_hash and
-                    not isinstance(row, InspectionRevision) and "inline_content" in inspect(row).unloaded)
+        retained = s.info.setdefault("vks_prefetched", {})
+        deferred = [row.id for row in revisions if not row.external_content_hash and
+                    not isinstance(row, InspectionRevision) and "inline_content" in inspect(row).unloaded]
+        if deferred and s.info.get("vks_catalog_only") and len(revisions) <= 500:
+            # Hydrate only the native documents, not every document in the directory.
+            from sqlalchemy.orm.attributes import set_committed_value
+
+            pending = {r.id: r for r in revisions}
+            for rid, content, descriptor in s.execute(
+                select(Revision.id, Revision.inline_content, ObjectCatalog)
+                .select_from(Revision).outerjoin(ObjectCatalog, ObjectCatalog.hash == Revision.external_content_hash)
+                .where(Revision.id.in_(pending.keys())).execution_options(yield_per=32)
+            ):
+                if descriptor:
+                    retained[(ObjectCatalog, descriptor.hash)] = descriptor
+                if not pending[rid].external_content_hash:
+                    set_committed_value(pending[rid], "inline_content", content)
+            return
         for batch in chunks(deferred):
             s.scalars(select(Revision).options(undefer(Revision.inline_content)).where(Revision.id.in_(batch))).all()
-        retained = s.info.setdefault("vks_prefetched", {})
         keys = {
             row.external_content_hash for row in revisions
             if row.external_content_hash and (ObjectCatalog, row.external_content_hash) not in retained
@@ -1323,11 +1405,16 @@ class ReadingService:
                     # Repeated joined artifact JSON can dominate memory on a large reference frontier.
                     query = query.execution_options(yield_per=32)
                 if graph_batch:
+                    if len(batch) <= 500:
+                        query = (query.add_columns(ObjectCatalog)
+                                 .outerjoin(ObjectCatalog, ObjectCatalog.hash == Revision.external_content_hash))
                     query = query.execution_options(yield_per=64)
                     if len(batch) > 500:
                         # Inspection reads chapter content, not the locator JSON.
                         query = query.options(defer(Revision.locator))
-                for revision, entity, artifact in s.execute(query):
+                for revision, entity, artifact, *objects in s.execute(query):
+                    if objects and objects[0]:
+                        retained[(ObjectCatalog, objects[0].hash)] = objects[0]
                     rows.append(revision)
                     if entity:
                         retained[(Entity, entity.id)] = entity
@@ -1724,16 +1811,45 @@ class ReadingService:
                 "selected_release": self.service.release_dto(release) if release else None,
             }
 
+    @staticmethod
+    def _owned_selection(pid):
+        return ((Revision.project_id == pid) & (Revision.entity_id == Selection.entity_id)
+                & (Entity.project_id == pid)
+                & (Revision.artifact_id.is_(None) | (Artifact.project_id == pid)))
+
+    @staticmethod
+    def _selection_key(s, analysis):
+        from .read_projections import generation
+
+        stamp = generation(s, analysis.project_id, material=True)
+        if stamp:
+            return [analysis.project_id, analysis.id, analysis.selection_version, stamp, s.info["vks_source_token"]]
+
+    def _draft_selection(self, s, actor, analysis):
+        from .read_projections import owner
+
+        if not self.service or not owner(self.service, actor) or not self.service.projections.enabled:
+            return
+        if not getattr(self.service.projections, "last_selection", None):
+            return
+        key = self._selection_key(s, analysis)
+        previous, raw, allowed = getattr(self.service.projections, "last_selection", (None, None, None))
+        if key is not None and previous == key:
+            choices = json.loads(raw)
+            hints = getattr(self.service.projections, "reference_inputs", None)
+            if hints and hints[0] == key and raw == allowed:
+                s.info["vks_reference_inputs"] = analysis.id, hints[1], hints[2]
+            s.info.setdefault("vks_selection_maps", {})[analysis.id] = choices
+            return dict(choices), dict(choices) if raw == allowed else json.loads(allowed)
+
     def _selected_visibility(self, s, actor, pid, analysis, release):
         if (analysis and not release and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
                 and all(self.permissions(s, actor, pid))):
             # Keep the entire selection for baseline checks, even when a selected
             # revision has an invalid owner. Only the verified subset may be read.
-            owned = (
-                (Revision.project_id == pid) & (Revision.entity_id == Selection.entity_id)
-                & (Entity.project_id == pid)
-                & (Revision.artifact_id.is_(None) | (Artifact.project_id == pid))
-            )
+            if pair := self._draft_selection(s, actor, analysis):
+                return pair[0], None, pair[1]
+            owned = self._owned_selection(pid)
             pairs = func.json_group_object(Selection.entity_id, Selection.entity_revision_id)
             raw, allowed = s.execute(
                 select(pairs, pairs.filter(owned)).select_from(Selection)
@@ -1937,7 +2053,11 @@ class ReadingService:
                 ObjectCatalog.codec, ObjectCatalog.raw_size, ObjectCatalog.stored_size, ObjectCatalog.stored_sha256,
                 ObjectCatalog.storage_generation, ObjectCatalog.inline_data,
             )
-            statement = statement.add_columns(descriptor_fields).outerjoin(ObjectCatalog, ObjectCatalog.hash == key)
+            embeds = (func.json_type(Revision.metadata_json, "$.document_embeds")
+                      if s.info.get("vks_collect_corpus") else literal(None))
+            statement = statement.add_columns(Revision.artifact_id, embeds, descriptor_fields).outerjoin(
+                ObjectCatalog, ObjectCatalog.hash == key
+            )
             rows = s.execute(statement.execution_options(yield_per=256))
             for (
                 rid,
@@ -1957,8 +2077,20 @@ class ReadingService:
                 entity_project,
                 artifact_project,
                 external_hash,
+                artifact_id,
+                embed_type,
                 descriptor,
             ) in rows:
+                if s.info.get("vks_collect_corpus") and embed_type is None:
+                    s.info["vks_no_embeds"].add(rid)
+                if s.info.get("vks_collect_corpus") and kind in {"document", "section"}:
+                    from .read_corpus import observe
+
+                    if revision_project != pid or entity_project != pid or (artifact_id is not None and artifact_project != pid):
+                        s.info.pop("vks_collect_corpus")
+                    else:
+                        observe(s, (rid, eid, kind, stable_key, name, artifact_id, metadata, locator,
+                                    content, external_hash))
                 # The exact revision IDs anchor the modern corpus query. A
                 # project/kind SQL predicate can invite SQLite to scan every
                 # section per batch. Filter ownership before yielding rows.

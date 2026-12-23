@@ -220,8 +220,15 @@ class Service:
 
             @event.listens_for(self.engine, "connect")
             def sqlite_config(conn, record):
+                from .versioning.storage import next_digest
+
+                conn.create_function("vks_next_digest", 1, next_digest)
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute("PRAGMA synchronous=FULL")
+                if "pool_size" in opts:
+                    # File-backed connections keep separate caches across
+                    # requests. Bound idle readers without changing durability.
+                    conn.execute("PRAGMA cache_size=-1024")
                 conn.create_function(
                     "vks_casefold",
                     1,

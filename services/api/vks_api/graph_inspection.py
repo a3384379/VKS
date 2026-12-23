@@ -320,7 +320,12 @@ def inspect_projection(graphs, s, actor, pid, form, overview, scenes, *, plan=Fa
     page = modules[form.offset:form.offset + form.limit]
     analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=rid, graph=True)
     choices = graphs.reading.selections(s, analysis, release)[0]
+    if key := s.info.pop("vks_share_corpus", None):
+        from .read_corpus import reuse
+
+        reuse(s, graphs.links.service.projections, key, choices)
     sources = list(GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False, inspection=True))
+    s.info.pop("vks_corpus_rows", None)
     graphs.reading.preload_document_bodies(s, (section for _, _, section in sources))
     corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
                             {module.module_label for module in page}, include_hints=plan)

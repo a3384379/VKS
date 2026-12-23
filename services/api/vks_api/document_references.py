@@ -1541,6 +1541,9 @@ def _index_data(service, s, analysis, release, *, condition=None, metadata_only=
         return state, None, [], {}
 
     def fingerprint():
+        hints = s.info.get("vks_reference_inputs")
+        if hints and hints[0] == analysis.id and not release:
+            return hints[1]
         return _input_fingerprint(analysis, _selection_facts(s, analysis))
 
     if metadata_only and token and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite":
@@ -1750,6 +1753,10 @@ class DocumentReferenceService:
         if bool(aid) == bool(rid):
             fail("VKS_INVALID_INPUT", "必须明确选择一个工作草稿或保存版本")
         if aid:
+            from .reading import prime_read_scope
+
+            if s.info.get("vks_read_only"):
+                prime_read_scope(s, actor, pid, aid)
             self.service.require(s, actor, pid)
             if not self.service._can(s, actor, pid, "knowledge:edit"):
                 fail("VKS_SAVED_SCOPE_REQUIRED", "当前身份需要选择保存版本", 403)

@@ -13,6 +13,7 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.pool import QueuePool
 
+from .owner_snapshot import snapshot_read
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import host_request_ceiling, request_concurrency
 from .bulk_association import BulkAssociationService, target_id
@@ -786,6 +787,7 @@ def install_reassociation_batches(app, service, actor, envelope):
     prefix = "/api/v3/projects/{pid}/interactive/reassociate"
 
     @app.get(prefix + "/status", response_model=PrototypeEnvelope[dict])
+    @snapshot_read
     def status(pid: str, analysis_set_id: Ref, request: Request, a: ActorDep, include_selection: bool = False):
         return envelope(request, shared.status(a, pid, analysis_set_id, include_selection=include_selection))
 

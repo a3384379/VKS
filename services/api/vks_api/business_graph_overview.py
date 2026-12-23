@@ -283,11 +283,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             from .graph_progress_outline import batch as outline_batch
 
             outlines = outline_batch(s, payloads)
-        archived_graphs = {
-            row.hash: row
-            for batch in chunks(payloads)
-            for row in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch)))
-        }
+        catalog = s.info.get("vks_graph_catalog", {})
+        archived_graphs = {key: catalog[key] for key in payloads if key in catalog}
+        for group in chunks(payloads - archived_graphs.keys()):
+            archived_graphs.update((row.hash, row) for row in s.scalars(
+                select(ObjectCatalog).where(ObjectCatalog.hash.in_(group))
+            ))
 
         if batch and scene_sink is not None:
             s.info.setdefault("vks_graph_catalog", {}).update(archived_graphs)
@@ -493,7 +494,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     proposal, _ = files(record["release_id"], plan.key)
                     inputs.extend(ref for ref in proposal.graph.evidence if ref.key in required)
                     inputs.extend(supplement_refs(record))
-            prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids())
+            prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids(), aid=aid)
 
         @cache
         def current_sources():

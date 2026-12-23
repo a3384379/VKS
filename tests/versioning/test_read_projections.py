@@ -426,3 +426,187 @@ def test_speculative_build_does_not_wait_on_another_reader(materials):
         with cache.building("canvas", "same"):
             assert pool.submit(attempt).result(timeout=2) is False
         assert pool.submit(attempt).result(timeout=2) is True
+
+
+def test_retained_append_resume_and_changed_parent(materials):
+    from vks_api.versioning.storage import StorageService
+
+    _, service, _, _, ((pid, _), _) = materials
+    storage = StorageService(service)
+
+    def compare(roots):
+        with ReadingService(service).db() as s:
+            epoch = generation(s, pid)[1]
+            s.info["retained_marker"] = tuple(s.execute(text(
+                "SELECT seq,token FROM retained_change ORDER BY seq DESC LIMIT 1"
+            )).one())
+            assert storage._retained_totals(s, pid, epoch, roots) == storage._object_totals(s, roots)
+            return service._retained_closure[3]
+
+    def link(s, parent, child):
+        s.execute(text("INSERT INTO v5_object_link_set(parent_hash,child_hashes) VALUES(:p,:c)"),
+                  {"p": parent, "c": bytes.fromhex(child)})
+
+    with service.db() as s:
+        a, b, c = [service.objects.put(s, data).hash for data in (b"one", b"two", b"three")]
+        s.flush()
+        link(s, a, b)
+    first = compare({a})
+    with service.db() as s:
+        d = service.objects.put(s, b"four").hash
+        s.flush()
+        link(s, d, a)
+    assert compare({a, d}) is first
+    service._retained_closure = None
+    restored = compare({a, d, b})
+    assert restored.data == first.data
+    with service.db() as s:
+        link(s, b, c)
+    changed = compare({a, d, b})
+    assert changed is not restored and len(changed.links) == 4
+    with service.db() as s:
+        s.execute(text("DELETE FROM v5_object_link_set WHERE parent_hash=:p"), {"p": b})
+    assert compare({a, d, b}) is not changed
+    assert len(compare({b}).links) == 1
+    service._retained_closure = None
+    path = service.projections.root / service.projections._slot("closure", ["v1", pid])
+    path.write_bytes(b"truncated")
+    assert len(compare({a}).links) == 2
+
+
+def test_corpus_reuse_is_once_and_revalidates_mapping(materials):
+    from vks_api import read_corpus
+    from vks_api.models import Analysis, Revision
+
+    _, service, owner, manager, ((pid, aid), _) = materials
+    cases.install(service, owner, manager, pid, aid)
+    rid = cases.selected(service, owner, pid, aid)["documents"][0]["revision_id"]
+    reader = ReadingService(service)
+    with reader.db() as s:
+        analysis = s.get(Analysis, aid)
+        key = reader._selection_key(s, analysis)
+        choices, _, visible = reader._selected_visibility(s, owner, pid, analysis, None)
+        assert choices == visible
+        read_corpus.collect(s, key, choices)
+        list(reader._search_rows(s, pid, visible, {"kinds": ["document", "section"]}))
+        read_corpus.finish(s, service.projections)
+        expected = reader.inspection_rows(s, owner, pid, choices)
+        def snapshot(pairs):
+            return [(e.id, r.id, r.metadata_json, r.content if e.type == "section" else "") for e, r in pairs]
+        full = snapshot(expected)
+        section = s.get(Revision, rid).metadata_json["section_revision_ids"][0]
+    with reader.db() as s:
+        read_corpus.reuse(s, service.projections, key, choices)
+        assert "vks_corpus_rows" in s.info
+        assert snapshot(reader.inspection_rows(s, owner, pid, choices)) == full
+        assert reader.inspection_rows(s, replace(owner, scopes=frozenset()), pid, choices) is None
+    with reader.db() as s:
+        read_corpus.reuse(s, service.projections, key, choices)
+        assert "vks_corpus_rows" not in s.info
+    with service.db() as s:
+        row = s.get(Revision, section)
+        row.metadata_json = {**row.metadata_json, "document_key": "changed"}
+    with reader.db() as s:
+        current = s.get(Analysis, aid)
+        assert reader._selection_key(s, current) != key
+        assert reader._draft_selection(s, owner, current) is None
+
+
+def test_streamed_totals_deduplicate_cycles_and_fail_closed(materials):
+    from vks_api.versioning.storage import _DigestQueue
+
+    _, service, *_ = materials
+    with service.db() as s:
+        a, b, c = [service.objects.put(s, data).hash for data in (b"root1", b"root2", b"shared")]
+        s.flush()
+        for parent, children in ((a, b + c), (b, c), (c, a)):
+            s.execute(text("INSERT INTO v5_object_link_set(parent_hash,child_hashes) VALUES(:p,:c)"),
+                      {"p": parent, "c": bytes.fromhex(children)})
+    with ReadingService(service).db() as s:
+        s.info["vks_packed_only"] = True
+        queue = _DigestQueue()
+        result = queue.extend_roots(s, {a, b}, sizes=True, stream=True)
+        assert result["objects"] == 3
+        assert result == _DigestQueue().extend_roots(s, {a, b}, sizes=True)
+        assert queue.extend_roots(s, {c}, sizes=True, stream=True)["objects"] == 0
+        with pytest.raises(DomainError) as error:
+            _DigestQueue().extend_roots(s, {"e" * 64}, sizes=True, stream=True)
+        assert error.value.code == "VKS_OBJECT_CORRUPT"
+        assert s.scalar(text("SELECT vks_next_digest(NULL)")) is None
+
+
+def test_authenticated_snapshot_pins_one_read_and_rechecks_next_request(materials):
+    from vks_api.identity import UserIdentity
+    from vks_api.integration_requests import REQUEST, RequestContext
+    from vks_api.models import Credential, Member
+    from vks_api.owner_snapshot import OwnerSnapshot
+
+    web, service, owner, _, ((pid, aid), _) = materials
+    secret, actor = service.login(service.bootstrap_token)
+    web.cookies.set("vks_session", secret)
+    path = f"/api/v3/projects/{pid}/interactive/catalog?analysis_set_id={aid}"
+    assert web.get(path).status_code == 200
+    context = RequestContext("snapshot-test")
+    snapshot = OwnerSnapshot(service, pid, aid)
+    token = REQUEST.set(context)
+    try:
+        assert snapshot.authenticate(secret) == actor
+        context.read_snapshot = snapshot
+        # Another connection commits after authentication. The first reader
+        # must see a single consistent snapshot, including uncached SQL.
+        with service.Session.begin() as writer:
+            writer.get(Member, (pid, owner.id)).status = "inactive"
+        query = text("SELECT status FROM project_member WHERE project_id=:pid AND user_id=:actor")
+        args = {"pid": pid, "actor": owner.id}
+        with ReadingService(service).db() as s:
+            assert s.scalar(query, args) == "active"
+            assert context.read_snapshot is None
+        assert snapshot.session is None
+        with ReadingService(service).db() as s:
+            assert s.scalar(query, args) == "inactive"
+    finally:
+        snapshot.close()
+        REQUEST.reset(token)
+    assert web.get(path).status_code in (403, 404)
+    with service.Session.begin() as writer:
+        writer.get(Member, (pid, owner.id)).status = "active"
+        writer.get(UserIdentity, owner.id).status = "disabled"
+    assert web.get(path).status_code == 401
+    with service.Session.begin() as writer:
+        writer.get(UserIdentity, owner.id).status = "active"
+        writer.get(Credential, actor.credential_id).revoked = True
+    assert web.get(path).status_code == 401
+    assert service.engine.pool.checkedout() == 0
+
+
+def test_owner_read_does_not_hold_session_after_invalid_parameters(materials):
+    web, service, _, _, ((pid, _), _) = materials
+    secret, _ = service.login(service.bootstrap_token)
+    web.cookies.set("vks_session", secret)
+    for _ in range(6):
+        assert web.get(f"/api/v5/projects/{pid}/tasks?limit=0").status_code == 422
+        assert service.engine.pool.checkedout() == 0
+    assert web.get(f"/api/v5/projects/{pid}/tasks").status_code == 200
+
+
+def test_busy_snapshot_pool_uses_live_grants_and_releases_slots(materials):
+    from contextlib import ExitStack
+    from vks_api.models import Member
+    from vks_api.owner_snapshot import OwnerSnapshot
+
+    web, service, owner, _, ((pid, _), _) = materials
+    secret, actor = service.login(service.bootstrap_token)
+    web.cookies.set("vks_session", secret)
+    path = f"/api/v5/projects/{pid}/tasks"
+    with ExitStack() as leases:
+        for _ in range(4):
+            snapshot = OwnerSnapshot(service, pid)
+            leases.callback(snapshot.close)
+            assert snapshot.authenticate(secret) == actor
+        assert OwnerSnapshot(service, pid).authenticate(secret) is None
+        assert web.get(path).status_code == 200
+        with service.Session.begin() as writer:
+            writer.get(Member, (pid, owner.id)).status = "inactive"
+        assert web.get(path).status_code in (403, 404)
+    assert service.engine.pool.checkedout() == 0
+    assert web.get(path).status_code in (403, 404)

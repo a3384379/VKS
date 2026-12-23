@@ -42,6 +42,7 @@ SYNC_OPERATION_ID = re.compile(SYNC_OPERATION_PATTERN)
 @dataclass
 class RequestContext:
     id: str
+    read_snapshot: object | None = field(default=None, repr=False, init=False)
     started: str = field(default_factory=now)
     clock: float = field(default_factory=monotonic)
     actor: Actor | None = None

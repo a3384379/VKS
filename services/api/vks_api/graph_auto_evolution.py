@@ -12,6 +12,7 @@ from fastapi import Depends, Header, Request
 from pydantic import Field, TypeAdapter, ValidationError
 from sqlalchemy import String, cast, func, or_, select
 
+from .owner_snapshot import graph_snapshot as graph_read_snapshot
 from .business_graph_contracts import BusinessGraphInput, GraphDigest, GraphKey, GraphRecord, GraphScenarioResult
 from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, graph_snapshot, missing
 from .graph_reading import bulk_source, focused_table
@@ -1445,16 +1446,21 @@ def _require_current_gap_sources(evolution, s, actor, pid, job):
 
 def _status(service, s, actor, pid, job, *, meta=None):
     authorized = _authorize_auto_job(service, s, actor, pid, job)
-    run = s.get(GraphEvolutionRun, job.id)
+    chapter = GraphEvolutionChapter
+    progress_rows = s.execute(
+        select(GraphEvolutionRun, chapter.state, func.count(chapter.run_id))
+        .outerjoin(chapter, chapter.run_id == GraphEvolutionRun.id)
+        .where(GraphEvolutionRun.id == job.id)
+        .group_by(GraphEvolutionRun.id, chapter.state)
+    ).all()
+    run = progress_rows[0][0] if progress_rows else None
     timing = job_timing(job)
     progress = None
     writing = None
     if run:
         # The manifest was frozen after filtering source access for this principal.
         # Above we recheck the effective grant ceiling before returning its counts.
-        chapter = GraphEvolutionChapter
-        counts = dict(s.execute(select(chapter.state, func.count()).where(chapter.run_id == run.id)
-                                .group_by(chapter.state)).all())
+        counts = {state: count for _, state, count in progress_rows}
         failed = sum(counts.get(state, 0) for state in ("failed", "limited", "outcome_unknown"))
         processed = failed + counts.get("analyzed", 0) + counts.get("reused", 0)
         total = processed + counts.get("queued", 0) + counts.get("model_inflight", 0)
@@ -1546,6 +1552,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             return envelope(request, _status(service, s, a, str(pid), s.get(Job, identity)))
 
     @app.get(prefix, response_model=PrototypeEnvelope[AutoStatus | None])
+    @graph_read_snapshot
     def latest_auto_graph(pid: UUID, analysis_set_id: UUID, request: Request, a: principal):
         from .graph_read_facts import read_facts
 

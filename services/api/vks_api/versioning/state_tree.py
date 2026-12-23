@@ -368,7 +368,36 @@ class StateTree:
             self.prefetch_objects(group)
             heads = {ref.hash for root in group for name, ref in self._collections(project_id, root).items()
                      if name in names}
+            if (heads and self.session.info.get("vks_graph_read_facts")
+                    and self.session.bind.dialect.name == "sqlite" and names == {"workspace", "graphs"}):
+                self._prefetch_graph_branch(heads)
             self.prefetch_objects(heads)
+
+    def _prefetch_graph_branch(self, heads):
+        """Link sets are hints only. Every node still goes through the normal hash and schema checks."""
+        from sqlalchemy import select, text
+        from ..object_store import ObjectCatalog
+
+        prepared = self.session.info.setdefault("vks_graph_catalog", {})
+        missing = heads - prepared.keys()
+        if not missing:
+            return
+        # Only bounded graph/workspace branches, never the entity trie.
+        query = text("""
+            WITH RECURSIVE offsets(i) AS (VALUES(1) UNION ALL SELECT i+32 FROM offsets WHERE i<2017),
+            branch(h, depth) AS (
+                SELECT value, 0 FROM json_each(:heads)
+                UNION ALL
+                SELECT lower(hex(substr(l.child_hashes, o.i, 32))), b.depth+1
+                FROM branch b JOIN v5_object_link_set l ON l.parent_hash=b.h
+                CROSS JOIN offsets o WHERE b.depth<3 AND o.i+31<=length(l.child_hashes)
+                LIMIT 256
+            )
+            SELECT * FROM v5_object_catalog WHERE hash IN (SELECT h FROM branch)
+                AND (inline_data IS NULL OR length(inline_data)<=16384)
+        """)
+        for row in self.session.scalars(select(ObjectCatalog).from_statement(query), {"heads": json.dumps(sorted(missing))}):
+            prepared[row.hash] = row
 
     def first_items(self, project_id, roots, collection):
         """Batch the leftmost trie paths, in exactly the order items() visits them."""

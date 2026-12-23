@@ -7,6 +7,7 @@ from fastapi import Depends, Query, Request
 from sqlalchemy import String, and_, case, cast, func, or_, select, text
 from sqlalchemy.orm import defer
 
+from .owner_snapshot import snapshot_read
 from .business_graph_overview import gap_overview
 from .business_graphs import BusinessGraphService
 from .graph_preview_jobs import KIND
@@ -78,6 +79,7 @@ def install_project_jobs(app, service, actor, envelope):
     graphs = BusinessGraphService(service)
 
     @app.get("/api/v5/projects/{pid}/tasks")
+    @snapshot_read
     def tasks(
         pid: str, request: Request, active: bool = False, graph_only: bool = False,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,

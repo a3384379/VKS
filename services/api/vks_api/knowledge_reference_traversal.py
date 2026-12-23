@@ -118,6 +118,8 @@ def related_paths(
     # Request-local only. A missing or denied endpoint is cached as well.
     visible = {}
     checked = set()
+    hints = s.info.get("vks_reference_inputs")
+    plain = hints[2] if hints and not release and hints[0] == analysis.id else set()
 
     def preload_edges(rows, *, speculative=False):
         ids = {key for row in rows for endpoint in (row["source"], row["target"])
@@ -139,7 +141,9 @@ def related_paths(
                     Revision.id, func.json_type(Revision.metadata_json, "$.document_embeds"),
                 )
                 declared = []
-                for batch in lookup_batches(s, ids):
+                for rid in ids & plain:
+                    visible[rid] = _Endpoint(rid)
+                for batch in lookup_batches(s, ids - plain):
                     for rid, kind in s.execute(projection.where(Revision.id.in_(batch))):
                         if kind is None:
                             visible[rid] = _Endpoint(rid)
@@ -190,9 +194,11 @@ def related_paths(
                 or_(index.source_section_revision_id.is_(None),
                     index.source_section_revision_id.not_in(hidden_selection)),
             )
-        selectors = (
-            _draft_embed_selectors(s, analysis.id, readable_revisions, check) if direction != "outgoing" else None
-        )
+        selectors = None
+        if direction != "outgoing":
+            selectors = {} if readable_revisions <= plain else _draft_embed_selectors(
+                s, analysis.id, readable_revisions, check
+            )
 
         prepared = {}
 

@@ -93,6 +93,29 @@ def install_storage_reads(connection):
                 UPDATE storage_read_epoch SET token=hex(randomblob(16)) WHERE id=1;
             END""")
 
+    # A completed closure contains only available, previously registered objects.
+    # New catalogue identities cannot alter it. A first link set, however, may
+    # describe a former leaf. Journal the parent in the same writer transaction.
+    connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS retained_change (
+        seq INTEGER PRIMARY KEY, token TEXT NOT NULL, parent TEXT)""")
+    connection.exec_driver_sql("""INSERT INTO retained_change(token)
+        SELECT hex(randomblob(16)) WHERE NOT EXISTS (SELECT 1 FROM retained_change)""")
+    for table in ("v5_object_catalog", "v5_object_link_set", "v5_object_edge"):
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            parent = "NEW.parent_hash" if event == "INSERT" and table != "v5_object_catalog" else "NULL"
+            condition = ""
+            columns = ""
+            if table == "v5_object_catalog":
+                if event == "INSERT":
+                    condition = "WHEN EXISTS (SELECT 1 FROM v5_object_catalog WHERE hash=NEW.hash)"
+                if event == "UPDATE":
+                    columns = " OF hash, location, state, raw_size, stored_size"
+            connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS retained_{table}_{event}
+                BEFORE {event}{columns} ON {table} {condition} BEGIN
+                INSERT INTO retained_change(token,parent) VALUES(hex(randomblob(16)),{parent});
+                DELETE FROM retained_change WHERE seq=last_insert_rowid()-4096;
+            END""")
+
 
 def install_sqlite_build_revisions(connection):
     connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS graph_build_revision (

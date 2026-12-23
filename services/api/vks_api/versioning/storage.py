@@ -9,6 +9,7 @@ import stat
 from pathlib import Path
 from collections import defaultdict
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 from itertools import batched
 from time import time
@@ -111,7 +112,7 @@ _PACKED_KEYS = """
 # Sort the frontier once so both WITHOUT ROWID links and covering catalog
 # lookups visit nearby B-tree pages. Legacy edges use a separate arm: a
 # parent with N old edges must still contribute exactly one size.
-_PACKED_FRONTIER = text(_PACKED_KEYS + """
+_PACKED_ONLY = text(_PACKED_KEYS + """
     , keys(h) AS MATERIALIZED (
         SELECT lower(hex(substr(:keys,i,32))) FROM offsets ORDER BY 1
     )
@@ -119,6 +120,8 @@ _PACKED_FRONTIER = text(_PACKED_KEYS + """
     LEFT JOIN v5_object_link_set l ON l.parent_hash=k.h
     LEFT JOIN v5_object_catalog c INDEXED BY ix_vks_storage_sizes
         ON c.hash=k.h AND c.state='available'
+""")
+_PACKED_FRONTIER = text(_PACKED_ONLY.text + """
     UNION ALL
     SELECT e.child_hash, NULL, NULL, NULL, NULL FROM keys k
     CROSS JOIN v5_object_edge e ON e.parent_hash=k.h
@@ -132,6 +135,30 @@ _PACKED_SIZES = text(_PACKED_KEYS + """
 """)
 
 
+# The recursive term has exactly one successor per step. The request-local
+# queue deduplicates across the whole walk, including previously counted roots.
+# Keep the recursive table one row wide rather than materializing every edge.
+_NEXT_DIGEST = ContextVar("vks_next_digest", default=None)
+_STREAM_TOTALS = text("""
+    WITH RECURSIVE walk(h) AS (
+        VALUES(vks_next_digest(NULL))
+        UNION ALL
+        SELECT vks_next_digest(l.child_hashes) FROM walk w
+        LEFT JOIN v5_object_link_set l ON l.parent_hash=w.h WHERE w.h IS NOT NULL
+    )
+    SELECT count(*), coalesce(sum(raw_size),0),
+        coalesce(sum(CASE WHEN location='inline' THEN stored_size ELSE 0 END),0),
+        coalesce(sum(CASE WHEN location='inline' THEN 0 ELSE stored_size END),0)
+    FROM walk w CROSS JOIN v5_object_catalog c INDEXED BY ix_vks_storage_sizes
+    WHERE c.hash=w.h AND c.state='available'
+""")
+
+
+def next_digest(packed):
+    step = _NEXT_DIGEST.get()
+    return step(packed) if step is not None else None
+
+
 class _DigestQueue:
     """Exact membership plus a sequential queue. Links store one-based offsets."""
     def __init__(self, prior=None):
@@ -140,6 +167,14 @@ class _DigestQueue:
         self.data = bytearray(prior.data) if prior else bytearray()
         self.heads = prior.heads[:] if prior else array("I", [0]) * 262144
         self.links = prior.links[:] if prior else array("I")
+
+    def contains(self, value):
+        pos = self.heads[hash(value) & (len(self.heads) - 1)]
+        while pos:
+            if self.data.startswith(value, (pos - 1) * 32):
+                return True
+            pos = self.links[pos - 1]
+        return False
 
     def add(self, value):
         bucket = hash(value) & (len(self.heads) - 1)
@@ -153,7 +188,42 @@ class _DigestQueue:
         self.links.append(self.heads[bucket])
         self.heads[bucket] = len(self.links)
 
-    def extend_roots(self, s, roots, *, sizes=False):
+    def _stream_sizes(self, s, start):
+        from struct import iter_unpack
+        from ..object_store import CorruptObject
+        from .object_links import decode_children
+
+        offset, batch, error = start, [], None
+
+        def step(packed):
+            nonlocal offset, error
+            if packed is not None:
+                try:
+                    for digest in decode_children(packed, binary=True):
+                        self.add(digest)
+                except CorruptObject as exc:
+                    error = exc
+                    return None
+            if not batch and offset < len(self.data):
+                # Sort only the next window to keep catalogue lookups local.
+                end = min(len(self.data), offset + 32768 * 32)
+                batch.extend(key for key, in iter_unpack("32s", memoryview(self.data)[offset:end]))
+                batch.sort(reverse=True)
+                offset = end
+            return batch.pop().hex() if batch else None
+
+        token = _NEXT_DIGEST.set(step)
+        try:
+            count, raw, inline, files = s.execute(_STREAM_TOTALS).one()
+        finally:
+            _NEXT_DIGEST.reset(token)
+        if error:
+            raise error
+        if batch or offset != len(self.data) or count * 32 != len(self.data) - start:
+            raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
+        return {"objects": count, "raw_bytes": raw, "inline_encoded_bytes": inline, "file_encoded_bytes": files}
+
+    def extend_roots(self, s, roots, *, sizes=False, stream=False):
         from .object_links import decode_children
 
         count = raw = inline = files = 0
@@ -162,11 +232,14 @@ class _DigestQueue:
             if not HASH.fullmatch(key):
                 raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现无效对象标识", 409)
             self.add(bytes.fromhex(key))
+        if stream and sizes and s.info.get("vks_packed_only"):
+            return self._stream_sizes(s, start)
         while start < len(self.data):
             stop = min(len(self.data), start + 65536 * 32)
             # Copy only the active batch. The queue grows while the cursor is open.
             group = self.data[start:stop]
-            for child, packed, length, stored, location in s.execute(_PACKED_FRONTIER, {"keys": group}):
+            query = _PACKED_ONLY if s.info.get("vks_packed_only") else _PACKED_FRONTIER
+            for child, packed, length, stored, location in s.execute(query, {"keys": group}):
                 if child is not None:
                     if not HASH.fullmatch(child):
                         raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现无效对象标识", 409)
@@ -470,8 +543,12 @@ class StorageService:
             if s.bind.dialect.name == "sqlite" and s.info.get("vks_read_only"):
                 from sqlalchemy import column
 
-                stamp = text("SELECT token FROM storage_read_epoch WHERE id=1").columns(column("token")).subquery()
-                epoch, = prime_read_scope(s, actor, pid, query=select(stamp).select_from(stamp))
+                stamp = text("""SELECT e.token, c.seq, c.token AS marker,
+                    NOT EXISTS (SELECT 1 FROM v5_object_edge) AS packed_only FROM storage_read_epoch e
+                    CROSS JOIN retained_change c WHERE e.id=1 AND c.seq=(SELECT max(seq) FROM retained_change)
+                    """).columns(column("token"), column("seq"), column("marker"), column("packed_only")).subquery()
+                epoch, seq, marker, s.info["vks_packed_only"] = prime_read_scope(s, actor, pid, query=select(stamp).select_from(stamp))
+                s.info["retained_marker"] = seq, marker
             versions._authorize(s, actor, pid)
             if release_id:
                 release = versions._named(s, pid, release_id)
@@ -522,22 +599,69 @@ class StorageService:
             return {**totals, "commit_id": commit_id, "release_id": release_id}
 
     def _retained_totals(self, s, pid, epoch, roots):
-        """Only extend a proven closure. Deletes or any object/edge change require a fresh walk."""
+        """Extend only if all previously counted objects and their links remain intact."""
         with self.service.projections.accounting:
             return self._walk_retained(s, pid, epoch, roots)
 
     def _walk_retained(self, s, pid, epoch, roots):
+        marker = s.info.get("retained_marker")
+        cache = self.service.projections
+        slot = ["v1", pid]
         prior = getattr(self.service, "_retained_closure", None)
-        extend = prior and prior[:2] == (pid, epoch) and prior[2] <= roots
+        if marker and (not prior or prior[0] != pid):
+            data = cache.get("closure", slot, binary=True)
+            if data and len(data) >= 4:
+                end = len(data) - 4 - int.from_bytes(data[-4:], "big")
+                if 0 <= end < len(data) - 4 and end % 32 == 0:
+                    saved_epoch, saved_roots, totals, saved_marker = json.loads(bytes(data[end:-4]))
+                    if set(saved_roots) <= roots and totals["objects"] * 32 == end:
+                        restored = _DigestQueue()
+                        for offset in range(0, end, 32):
+                            restored.add(bytes(data[offset:offset + 32]))
+                        prior = pid, saved_epoch, frozenset(saved_roots), restored, totals, tuple(saved_marker)
+            del data
+        extend = prior and prior[0] == pid and prior[2] <= roots
+        if extend and prior[1] != epoch:
+            extend = marker and prior[5] and self._unchanged(s, prior[3], prior[5], marker)
         if extend and prior[2] == roots:
             return dict(prior[4])
-        queue = _DigestQueue(prior[3] if extend else None)
-        delta = queue.extend_roots(s, roots - prior[2] if extend else roots, sizes=True)
+        # Exclusive accounting lock. A failed extension must not leave a
+        # partially populated queue reachable by the next request.
+        self.service._retained_closure = None
+        queue = prior[3] if extend else _DigestQueue()
+        delta = queue.extend_roots(s, roots - prior[2] if extend else roots, sizes=True, stream=True)
         result = {k: n + (prior[4][k] if extend else 0) for k, n in delta.items()}
         result["root_count"] = len(roots)
         if len(queue.links) <= 320000 and len(roots) <= 4096:
-            self.service._retained_closure = (pid, epoch, frozenset(roots), queue, result)
+            self.service._retained_closure = (pid, epoch, frozenset(roots), queue, result, marker)
+            if marker:
+                header = json.dumps([epoch, sorted(roots), result, marker]).encode()
+                # Write the queue without duplicating the entire digest buffer.
+                queue.data.extend(header)
+                queue.data.extend(len(header).to_bytes(4, "big"))
+                try:
+                    cache.put("closure", slot, queue.data)
+                finally:
+                    del queue.data[len(queue.links) * 32:]
         return result
+
+    @staticmethod
+    def _unchanged(s, queue, previous, current):
+        if previous == current:
+            return True
+        start, token = previous
+        if not 0 < current[0] - start < 4096:
+            return False
+        rows = s.execute(text("""SELECT seq,token,parent FROM retained_change
+            WHERE seq>=:start ORDER BY seq"""), {"start": start})
+        expected = start
+        for seq, stamp, parent in rows:
+            if seq != expected or (seq == start and stamp != token):
+                return False
+            if seq != start and (not parent or not HASH.fullmatch(parent) or queue.contains(bytes.fromhex(parent))):
+                return False
+            expected += 1
+        return expected == current[0] + 1
 
     @staticmethod
     def _object_totals(s, roots):
