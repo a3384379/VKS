@@ -1,10 +1,10 @@
 """Deterministic source distribution. A fixed allowlist excludes instance data."""
 
-import json
-import zipfile
 from hashlib import sha256
 from io import BytesIO
+import json
 from pathlib import Path
+import zipfile
 
 from . import COLLECTOR_VERSION
 
@@ -28,38 +28,7 @@ if errorlevel 1 (
 )
 .venv\\Scripts\\pythonw.exe -m packages.collector.agent_gui
 """
-RESIDENT_LAUNCHER = LAUNCHER.replace(
-    ".venv\\Scripts\\python.exe -m pip install",
-    r"""if exist .venv\resident.lock (
-  fc /b requirements.lock.txt .venv\resident.lock >nul
-  if not errorlevel 1 goto resident
-)
-.venv\Scripts\python.exe -m pip install""",
-).replace(
-    ".venv\\Scripts\\pythonw.exe -m packages.collector.agent_gui",
-    r"""copy /y requirements.lock.txt .venv\resident.lock >nul
-:resident
-.venv\Scripts\pythonw.exe -I resident.pyw""",
-)
-RESIDENT_ENTRY = """import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from packages.collector.resident_gui import main
-
-if __name__ == "__main__":
-    main()
-"""
-
 README = f"""# VKS {COLLECTOR_VERSION} 本机只读采集 Agent
-
-## Windows 常驻采集
-
-优先使用独立安装包 VKS-Collector-Setup-x64.exe，已内置运行环境。此 ZIP 是源码版，使用它才需准备官方 Python 3.12（含 Tcl/Tk 和 py 启动器），解压后双击 start-resident.cmd。
-管理员需要先启用固定 HTTPS 设备入口。在 Studio 资料同步的 Windows 常驻采集中生成一次性配对码，已有单文件浏览器来源可直接申请切换。
-点“添加文件”，粘贴配对码，选择本机 HTML 文件并核对目标域名。请及时清除剪贴板。设备密钥由客户端生成并用 Windows 当前用户凭据保护。
-可勾选登录自启。关闭窗口后从托盘重新打开。移除本机连接前请在 Studio 的设备与记录中解绑。卸载前取消自启并退出。
-
-## 原有手动采集器
 
 1. 在个人安装目录解压，不要覆盖业务仓库。安装官方 Python 3.12（包含 Tcl/Tk 与 py 启动器）。
 2. 双击 start-windows.cmd；首次按带哈希的锁文件安装依赖。支持目录、本机 Git ref、SVN 固定数字 revision；Git/SVN 客户端由用户预先安装。
@@ -75,8 +44,6 @@ README = f"""# VKS {COLLECTOR_VERSION} 本机只读采集 Agent
 def distribution(root=None):
     root = Path(root or Path(__file__).resolve().parents[2]).resolve()
     files = {"start-windows.cmd": LAUNCHER.replace("\n", "\r\n").encode(), "README.md": README.encode()}
-    files["start-resident.cmd"] = RESIDENT_LAUNCHER.replace("\n", "\r\n").encode()
-    files["resident.pyw"] = RESIDENT_ENTRY.encode()
     paths = [
         *root.joinpath("packages").rglob("*.py"),
         *root.joinpath("packages/contracts").glob("*.json"),
@@ -92,13 +59,12 @@ def distribution(root=None):
             continue
         name = "requirements.lock.txt" if path.name == "requirements.lock.txt" else relative.as_posix()
         files[name] = path.read_bytes()
-    manifest = {
-        "version": COLLECTOR_VERSION,
-        "files": [
-            {"path": name, "size_bytes": len(raw), "sha256": sha256(raw).hexdigest()}
-            for name, raw in sorted(files.items())
+    manifest = dict(
+        version=COLLECTOR_VERSION,
+        files=[
+            dict(path=name, size_bytes=len(raw), sha256=sha256(raw).hexdigest()) for name, raw in sorted(files.items())
         ],
-    }
+    )
     files["distribution-manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
     output = BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:

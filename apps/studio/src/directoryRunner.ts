@@ -6,7 +6,7 @@ import { checkTextFiles, collect, htmlBatch, manifest, nextScan, restoredScan, t
 import { uploadMaterialFiles } from "./materialUpload";
 
 export type Progress = {
-  phase: "waiting" | "checking" | "running" | "paused" | "permission" | "error";
+  phase: "waiting" | "checking" | "running" | "paused" | "permission" | "offline" | "error";
   info: string;
   next: number;
   saved?: number;
@@ -148,6 +148,7 @@ export async function runDirectory(
       timing = "";
     let catchUp = true;
     let failures = 0;
+    let recovering = false;
     let settings = grant.settings;
     // A command can arrive while a heartbeat or scan is in flight.
     let changedDuringCheck = false;
@@ -160,6 +161,13 @@ export async function runDirectory(
     );
     while (!signal.aborted) {
       changedDuringCheck = false;
+      if (!navigator.onLine) {
+        recovering = true;
+        update({ phase: "offline", next, info: "网络已断开，联网后将自动恢复检查。" });
+        await delay(10000, signal, wake);
+        continue;
+      }
+      let scanning = false;
       try {
         // Validate account, rights and pairing before touching the directory, even on startup.
         const reply = await heartbeat(next, signal);
@@ -169,6 +177,7 @@ export async function runDirectory(
         if (settings.html_mb !== html_mb) rejected = undefined;
         settings = { ...grant.settings, ...reply.timing, html_mb };
         if (reply.state.paused) {
+          recovering = false;
           next = 0;
           catchUp = true;
           rejected = undefined;
@@ -179,14 +188,17 @@ export async function runDirectory(
           update({ phase: "permission", next, info: "需要重新授权此浏览器读取来源。" });
         } else {
           signal.throwIfAborted();
-          // Reopening the browser should only catch up a missed calendar run once.
-        if (!timing && reply.state.confirmed && !reply.state.pending && !reply.state.scan) {
-          next = restoredScan(settings, reply.state.checked, reply.state.scheduled_at);
-          catchUp = !next || next <= Date.now();
-        }
-        const changed = timing !== JSON.stringify(reply.timing);
+          const changed = timing !== JSON.stringify(reply.timing);
+          const calendar = settings.schedule === "weekly" || settings.schedule === "monthly";
+          if ((!timing || (recovering && calendar && !catchUp)) &&
+              reply.state.confirmed && !reply.state.pending && !reply.state.scan) {
+            next = restoredScan(settings, reply.state.checked, reply.state.scheduled_at);
+            catchUp = !next || next <= Date.now();
+          }
+          if (recovering && !calendar && !rejected) catchUp = true;
           timing = JSON.stringify(reply.timing);
           if (catchUp || reply.state.scan || (!changed && Date.now() >= next)) {
+            scanning = true;
             if (reply.state.scan) rejected = undefined;
             const batch = new AbortController();
             const cancel = () => batch.abort();
@@ -208,10 +220,11 @@ export async function runDirectory(
             next = nextScan(settings);
             catchUp = false;
             update({ phase: "running", next });
-          } else if (changed) {
-            next = nextScan(settings);
-            update({ next });
+          } else if (changed || recovering) {
+            if (changed) next = nextScan(settings);
+            update({ phase: "running", next, info: rejected?.message ?? "" });
           }
+          recovering = false;
         }
       } catch (e) {
         if (signal.aborted) return;
@@ -221,7 +234,8 @@ export async function runDirectory(
         )
           return expired();
         failures = Math.min(4, failures + 1);
-        catchUp = !rejected;
+        recovering = true;
+        if (scanning) catchUp = !rejected;
         next = rejected ? nextScan(settings) : 0;
         const denied = e instanceof DOMException && e.name === "NotAllowedError";
         update({

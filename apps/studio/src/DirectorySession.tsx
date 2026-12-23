@@ -17,6 +17,8 @@ class DirectoryManager {
   private channel?: BroadcastChannel;
   private revision = 0;
   private active = false;
+  private restoreTimer?: number;
+  private retryDelay = 2000;
   constructor(private account: string) {}
   snapshot = () => this.jobs;
   subscribe = (listener: () => void) => {
@@ -69,7 +71,15 @@ class DirectoryManager {
   private restore = async () => {
     const rev = ++this.revision;
     const saved = await loadGrants(this.account).catch(() => undefined);
-    if (!saved || rev !== this.revision || !this.active) return;
+    if (rev !== this.revision || !this.active) return;
+    clearTimeout(this.restoreTimer);
+    if (!saved) {
+      // A transient IndexedDB failure must not discard the current jobs.
+      this.restoreTimer = window.setTimeout(this.restore, this.retryDelay);
+      this.retryDelay = Math.min(60000, this.retryDelay * 2);
+      return;
+    }
+    this.retryDelay = 2000;
     for (const job of Object.values(this.jobs)) {
       if (job.persistent && !saved.some((g) => g.device === job.grant.device)) this.stop(job.grant.source);
     }
@@ -87,6 +97,7 @@ class DirectoryManager {
       };
     }
     const suspend = () => {
+      clearTimeout(this.restoreTimer);
       this.active = false;
       this.revision++;
       Object.values(this.jobs).forEach((job) => job.controller.abort());
@@ -98,9 +109,34 @@ class DirectoryManager {
         void this.restore();
       }
     };
+    let timer: number | undefined;
+    const recheck = () => {
+      if (!this.active) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!this.active) return;
+        void this.restore();
+        for (const job of Object.values(this.jobs)) {
+          // Wake the existing leader locally. Never queue a manual scan or start a second upload.
+          if (job.phase !== "checking" && job.phase !== "waiting") this.wake(job.grant.source, false);
+        }
+      }, 250);
+    };
+    const visible = () => {
+      if (!document.hidden) recheck();
+    };
+    window.addEventListener("online", recheck);
+    window.addEventListener("offline", recheck);
+    window.addEventListener("focus", visible);
+    document.addEventListener("visibilitychange", visible);
     window.addEventListener("pagehide", suspend);
     window.addEventListener("pageshow", resume);
     return () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", recheck);
+      window.removeEventListener("offline", recheck);
+      window.removeEventListener("focus", visible);
+      document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("pagehide", suspend);
       window.removeEventListener("pageshow", resume);
       this.channel?.close();
