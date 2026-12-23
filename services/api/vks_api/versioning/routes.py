@@ -7,6 +7,7 @@ from urllib.parse import quote
 from fastapi import Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..owner_snapshot import snapshot_read
 from ..materials import MaterialService, SaveMaterialVersion
 from ..prototype_contracts import PrototypeEnvelope
 from ..schemas import DraftInput
@@ -187,6 +188,7 @@ def install_versioning(app, service, actor, envelope):
         return envelope(request, versions.set_default(a, pid, body.release_id, key))
 
     @app.get(base + "/history", response_model=PrototypeEnvelope[StudioVersionHistory], response_model_exclude_unset=True)
+    @snapshot_read
     def history(
         pid: str, request: Request, a: ActorDep, after: str | None = None, limit: Limit = 50,
         domain: VersionDomain | None = None, kind: Literal["all", "release", "commit"] = "all",
@@ -602,10 +604,15 @@ def install_versioning(app, service, actor, envelope):
         )
 
     @app.get("/api/v5/storage/summary")
+    @snapshot_read
     def storage_summary(request: Request, a: ActorDep):
+        preference = request.headers.get("prefer")
+        if preference in ("observed-storage", "refresh-storage"):
+            return envelope(request, storage.observed_summary(a, refresh=preference == "refresh-storage"))
         return envelope(request, storage.summary(a))
 
     @app.get(base + "/storage/summary")
+    @snapshot_read
     def version_storage_summary(
         pid: str,
         request: Request,
@@ -636,7 +643,14 @@ def install_versioning(app, service, actor, envelope):
         return envelope(request, storage.apply_retention(a, pid, plan_id, body.fingerprint))
 
     @app.get("/api/v5/backups")
+    @snapshot_read
     def backups(request: Request, a: ActorDep):
+        if request.headers.get("prefer") == "include-schedule":
+            from ..reading import ReadingService
+
+            with ReadingService(service).db() as session:
+                return envelope(request, {"items": newest_records(service, a, session=session),
+                                          "schedule": schedule.read(service, a, session=session)})
         return envelope(request, {"items": newest_records(service, a)})
 
     @app.post("/api/v5/backups", status_code=202)

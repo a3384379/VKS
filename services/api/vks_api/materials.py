@@ -17,6 +17,7 @@ from pydantic import Field, field_validator, model_validator
 from sqlalchemy import ForeignKey, func, or_, select
 from sqlalchemy.orm import Mapped, load_only, mapped_column
 
+from .owner_snapshot import snapshot_read
 from .documents import DocumentService, assert_section_locks, match_sections, parse_sections
 from .knowledge import AnalysisSource, KnowledgeService, SourceSnapshot
 from .material_workspace import (
@@ -300,10 +301,13 @@ def primary(s, pid, choices):
 
     # Resolve the composition in the caller's exact selection, including
     # historical selections. Older imports can have a different stable key.
-    eid = s.scalar(select(Entity.id).where(
+    eid = s.info.get("vks_catalog_composition") or s.scalar(select(Entity.id).where(
         Entity.project_id == pid, Entity.type == "page", Entity.stable_key == "studio.composition",
     ))
     if eid and (rid := choices.get(eid)):
+        selected = s.info.get("vks_primary_composition")
+        if selected and selected[:2] == (pid, eid):
+            return selected[2].get("primary_package_id")
         composition = s.scalar(select(Revision.metadata_json[COMPOSITION]).where(
             Revision.id == rid, Revision.entity_id == eid, Revision.project_id == pid,
         ))
@@ -589,9 +593,29 @@ class MaterialService:
 
     def open(self, actor, pid, aid=None):
         with self.service.db() as s:
-            self.service.require(s, actor, pid)
-            state = s.get(StudioWorkspace, pid)
-            analysis = s.get(Analysis, aid or (state.analysis_set_id if state else ""))
+            # Check all requested capabilities against the same live grant
+            # set. Never retain it past this open call or pass it to a writer.
+            _, scopes = self.service.require(s, actor, pid, include_scopes=True)
+            # A mounted package already proves this is not a legacy workspace.
+            # Use the same root predicate as roots(), without decoding every
+            # member ID merely to decide whether adoption is necessary.
+            from sqlalchemy import literal
+
+            mounted = literal(False)
+            if s.bind.dialect.name == "sqlite":
+                mounted = select(Revision.id).join(Entity, Revision.entity_id == Entity.id).join(
+                    Selection, Selection.entity_revision_id == Revision.id
+                ).where(
+                    Selection.analysis_set_id == Analysis.id, Entity.project_id == pid,
+                    Entity.type == "page", Entity.stable_key.startswith("material."),
+                    func.json_type(Revision.metadata_json, f"$.{ROOT}").is_not(None),
+                ).correlate(Analysis).exists()
+            current = s.execute(
+                select(StudioWorkspace, Analysis, mounted).select_from(StudioWorkspace)
+                .outerjoin(Analysis, Analysis.id == (aid or StudioWorkspace.analysis_set_id))
+                .where(StudioWorkspace.project_id == pid)
+            ).first()
+            state, analysis, installed = current or (None, s.get(Analysis, aid) if aid else None, False)
             if aid and (not analysis or analysis.project_id != pid):
                 raise missing()
             if analysis and analysis.project_id != pid:
@@ -609,10 +633,14 @@ class MaterialService:
                 )
                 s.add(analysis)
                 s.flush()
-            editable = analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit")
+            editable = analysis.state != "frozen" and (
+                "knowledge:edit" in scopes if scopes is not None else self.service._can(s, actor, pid, "knowledge:edit")
+            )
             if editable:
-                self._complete_access(s, actor, pid, analysis)
-                self._adopt(s, actor, pid, analysis)
+                if scopes is None or not {"source:read", "trace:read"} <= scopes:
+                    self._complete_access(s, actor, pid, analysis)
+                if not installed:
+                    self._adopt(s, actor, pid, analysis)
                 if not state:
                     state = StudioWorkspace(project_id=pid, analysis_set_id=analysis.id)
                     s.add(state)
@@ -624,13 +652,12 @@ class MaterialService:
                 "editable": editable,
             }
 
-    def _versions(self, s, actor, pid, trash):
+    @staticmethod
+    def _version_query(pid, complete):
         from .portable_embed_scope import normal_release
         from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX
 
-        versions, removed = [], []
-        complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
-        query = (
+        return (
             select(Release)
             .options(
                 load_only(
@@ -650,7 +677,22 @@ class MaterialService:
             )
             .order_by(Release.created_at.desc())
         )
-        for release in s.scalars(query):
+
+    def latest_visible_version(self, s, actor, pid):
+        """Only for full readers. Restricted history needs per-snapshot authorization."""
+        self.service.require(s, actor, pid)
+        if not all(self.service._can(s, actor, pid, scope) for scope in ("source:read", "trace:read")):
+            return None
+        hidden = select(MaterialTrash.target_id).where(
+            MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
+        )
+        return s.scalar(self._version_query(pid, True).with_only_columns(Release.id)
+                        .where(~Release.id.in_(hidden)).limit(1))
+
+    def _versions(self, s, actor, pid, trash):
+        versions, removed = [], []
+        complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
+        for release in s.scalars(self._version_query(pid, complete)):
             if ("purged_version", release.id) in trash:
                 continue
             # This is a metadata directory, not snapshot restoration. A caller
@@ -678,9 +720,10 @@ class MaterialService:
         return {"versions": versions, "trash": removed}
 
     def history(self, actor, pid, aid):
-        from .reading import ReadingService
+        from .reading import ReadingService, prime_read_scope
 
         with ReadingService(self.service).db() as s:
+            prime_read_scope(s, actor, pid, aid)
             self.service.require(s, actor, pid)
             analysis = s.get(Analysis, aid)
             if not analysis or analysis.project_id != pid:
@@ -2699,7 +2742,9 @@ def install_materials(app, service, actor, envelope):
 
     @app.post(prefix + "/open", response_model=PrototypeEnvelope[dict])
     def open_workspace(pid: str, payload: OpenWorkspace, a: ActorDep, request: Request):
-        return envelope(request, shared.open(a, pid, payload.analysis_set_id))
+        result = shared.open(a, pid, payload.analysis_set_id)
+        service.projections.watch(a, pid, result["analysis_set_id"])
+        return envelope(request, result)
 
     @app.get(prefix, response_model=PrototypeEnvelope[dict])
     def library(pid: str, analysis_set_id: str, a: ActorDep, request: Request, include_versions: bool = True):
@@ -2744,6 +2789,7 @@ def install_materials(app, service, actor, envelope):
         return envelope(request, workspace.tasks(a, pid, analysis_set_id))
 
     @app.get(prefix + "/versions", response_model=PrototypeEnvelope[dict])
+    @snapshot_read
     def history(pid: str, analysis_set_id: str, a: ActorDep, request: Request):
         return envelope(request, shared.history(a, pid, analysis_set_id))
 

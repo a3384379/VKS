@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from sqlalchemy import text
+from .owner_snapshot import snapshot_read
 from .service import Service, DomainError, Actor, storage_full_error
 from .sqlite_checkpoints import SQLiteCheckpoints
 from .version import VERSION
@@ -40,6 +41,9 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 service.stop_worker()
 
     app = FastAPI(title="知境 VKS · Project Knowledge API", version=VERSION, lifespan=lifespan)
+    from .read_metrics import ReadMetrics
+
+    app.state.read_metrics = ReadMetrics(service)
     app.state.service = service
     app.state.integration_requests = collector
     instance_id = hashlib.sha256(
@@ -80,6 +84,8 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 return error(request, DomainError("VKS_LIMIT_EXCEEDED", "请求超过 128 MiB 上限", 413))
         context = RequestContext(request.state.request_id)
         token = REQUEST.set(context)
+        sample = app.state.read_metrics.begin()
+        r = None
         try:
             try:
                 r = await call_next(request)
@@ -91,7 +97,10 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 else:
                     await run_in_threadpool(observe_rest, collector, request, context, r.status_code)
         finally:
+            if context.read_snapshot:
+                context.read_snapshot.close()
             REQUEST.reset(token)
+            app.state.read_metrics.end(request, sample, r)
         r.headers["X-Request-ID"] = request.state.request_id
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["Referrer-Policy"] = "no-referrer"
@@ -148,7 +157,9 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 raise DomainError("VKS_UNAUTHENTICATED", "需要 Bearer 访问令牌", 401)
             a = service.authenticate(auth[7:], "token")
         else:
-            a = service.authenticate(request.cookies.get("vks_session"), "session")
+            from .owner_snapshot import begin
+
+            a = begin(request, service, REQUEST.get()) or service.authenticate(request.cookies.get("vks_session"), "session")
             if request.method not in ("GET", "HEAD", "OPTIONS") and not secrets.compare_digest(
                 request.headers.get("x-csrf-token", ""), a.csrf_token
             ):
@@ -200,6 +211,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         }
 
     @app.get(API + "/auth/session")
+    @snapshot_read
     def get_session(request: Request, response: Response):
         try:
             a = actor(request)
@@ -233,6 +245,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         return r
 
     @app.get(API + "/projects")
+    @snapshot_read
     def list_projects(
         request: Request,
         cursor: str | None = None,

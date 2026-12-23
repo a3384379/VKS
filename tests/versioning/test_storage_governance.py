@@ -145,6 +145,13 @@ def test_project_storage_deduplicates_history_and_schedule_dispatches_one_job(tm
         )
     storage = StorageService(service)
     project = storage.version_summary(actor, pid)
+    cached = service._storage_projection
+    assert storage.version_summary(actor, pid) == project
+    assert service._storage_projection is cached
+    with service.db() as s:
+        StateTree(service.objects, s).put_record("unrelated object")
+    assert storage.version_summary(actor, pid) == project
+    assert service._storage_projection[0] != cached[0]
     version_a = storage.version_summary(actor, pid, commit_id=first["commit_id"])
     version_b = storage.version_summary(actor, pid, commit_id=second["commit_id"])
     assert project["root_count"] == 2
@@ -204,3 +211,47 @@ def test_gc_follows_both_legacy_and_packed_dependencies(tmp_path):
             assert all(s.get(ObjectCatalog, key) is None for key in (parent, middle, child))
     finally:
         service.engine.dispose()
+
+
+def test_storage_projection_mixed_edges_budget_and_invalidation(tmp_path):
+    from sqlalchemy import event, text
+    from vks_api.reading import ReadingService, cached_read
+    from vks_api.versioning.storage import _summary_objects
+
+    service = Service(tmp_path)
+    reader = ReadingService(service)
+    with service.db() as s:
+        keys = [service.objects.put(s, str(i).encode()).hash for i in range(1100)]
+        s.flush()
+        s.execute(text("INSERT INTO v5_object_edge(parent_hash,child_hash) VALUES(:p,:c)"),
+                  [{"p": keys[0], "c": keys[1]}, {"p": keys[1], "c": keys[0]}, {"p": keys[0], "c": keys[2]}])
+        s.execute(text("INSERT INTO v5_object_link_set(parent_hash,child_hashes) VALUES(:p,:c)"),
+                  [{"p": k, "c": bytes.fromhex("".join(keys[2:]))} for k in keys[:2]])
+    roots = set(keys[:2])
+    with reader.db() as s:
+        assert reachable(s, roots) == set(keys)
+        queries = []
+
+        def observe(*args):
+            queries.append(args[2])
+
+        event.listen(service.engine, "before_cursor_execute", observe)
+        try:
+            assert _summary_objects(s, roots) == set(keys)
+            result = StorageService._object_totals(s, roots)
+            assert result["objects"] == len(keys)
+            assert result["raw_bytes"] == sum(len(str(i)) for i in range(len(keys)))
+            assert len(queries) <= 4
+            compact = _summary_objects(s, roots, compact=True)
+            assert compact == set(map(bytes.fromhex, keys))
+            assert StorageService._sizes(s, b"".join(sorted(compact)), packed=True) == {
+                k: v for k, v in result.items() if k != "root_count"
+            }
+        finally:
+            event.remove(service.engine, "before_cursor_execute", observe)
+        assert cached_read(s, "test", 1, lambda: result) == result
+        assert cached_read(s, "test", 1, lambda: pytest.fail("missed cache")) == result
+    with service.db() as s:
+        s.get(ObjectCatalog, keys[-1]).state = "quarantined"
+    with reader.db() as s, pytest.raises(DomainError, match="版本统计发现对象缺失"):
+        cached_read(s, "test", 1, lambda: StorageService._object_totals(s, roots))

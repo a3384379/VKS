@@ -1,6 +1,11 @@
 """Keyword and optional embedding retrieval over authorized, exact selections."""
 
 import re
+import json
+import struct
+import sys
+from itertools import batched
+from array import array
 import socket
 import zlib
 from collections import Counter, defaultdict, deque
@@ -58,7 +63,8 @@ def _uses_filter(payload):
 
 
 class SearchControl:
-    def __init__(self, *, reauthenticate=None, background=False):
+    def __init__(self, *, reauthenticate=None, background=False, should_yield=None):
+        self.should_yield = should_yield
         self.deadline = monotonic() + (60 if background else SEARCH_SECONDS)
         self.cancelled = Event()
         self.lock = Lock()
@@ -66,6 +72,8 @@ class SearchControl:
         self.reauthenticate = reauthenticate
 
     def check(self):
+        if self.should_yield and self.should_yield():
+            raise DomainError("VKS_CANCELLED", "后台索引已让出读取资源", 499)
         if self.cancelled.is_set():
             raise DomainError("VKS_CANCELLED", "知识检索已停止", 499)
         if monotonic() >= self.deadline:
@@ -175,6 +183,9 @@ def _authorized_view(reader, session, actor, pid, payload):
     # A human actor's project grants revalidate membership, while its session
     # credential must also be checked after a potentially slow provider call.
     if actor.human and actor.credential_id and not actor.credential_id.startswith("oauth:"):
+        from .reading import prime_read_scope
+
+        prime_read_scope(session, actor, pid, payload.get("analysis_set_id"), credential=True)
         credential = session.get(Credential, actor.credential_id)
         if not credential or credential.revoked or credential.expires_at <= now():
             raise DomainError("VKS_UNAUTHENTICATED", "会话或令牌已失效", 401)
@@ -215,24 +226,44 @@ def _scope_key(reader, session, actor, pid, view):
     return baseline, choices, visible, endpoints, reader.permissions(session, actor, pid)
 
 
-def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False, literals=None):
+@dataclass(slots=True)
+class _PackedChapter:
+    digest: str
+    body: bytes
+
+    @classmethod
+    def pack(cls, content, literal):
+        # The BM25 tokenizer and literal matcher normalize differently. Only
+        # share the compressed literal if it is byte-identical to the source.
+        raw = content.encode()
+        body = literal[2] if literal and content == content.casefold() else zlib.compress(raw, 1)
+        return cls(sha(raw), body)
+
+
+def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False, literals=None, pack=False):
     from .graph_material import graph_evidence, graph_evidence_fields
 
     analysis, release, choices, index, visible, endpoints = view
     kinds = payload.get("kinds", ())
     project_documents = not legacy and "document" in kinds and "section" not in kinds
     rows, sections, points = {}, {}, set()
+    packed = {}
     for item in reader._search_rows(s, pid, visible, payload, query if legacy else None, check=control.check):
         rid, eid, name, content, digest, semantic, schema, metadata, locator, stable, kind, path = item
         if kind in {"document", "section"} and graph_evidence_fields(metadata, locator):
             continue
         if literals is not None:
-            literals.add(rid, (name, stable, path, content, *reader._search_metadata(metadata, locator, canonical)))
+            fields = (name, stable, path, content, *reader._search_metadata(metadata, locator, canonical))
+            match = literals.add(rid, fields, query or None)
+            if pack and kind == "section":
+                packed[rid] = _PackedChapter.pack(content, literals.fields.get(rid))
+                content = ""
+            if pack and len(literals.fields) >= 128:
+                literals.flush_fields()
         if legacy and release and kind == "document":
             content = _visible_document_contents(s, rid, eid, endpoints)
-        match = None if literals is not None else reader._search_match(
-            query, name, stable, path, content, metadata, locator, canonical,
-        )
+        if literals is None:
+            match = reader._search_match(query, name, stable, path, content, metadata, locator, canonical)
         if legacy and not match:
             continue
         if kind != "section" and not match and not (kind == "document" and (project_documents or literals is not None)):
@@ -260,6 +291,10 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             rows[rid].source_kind = (
                 "generated_binding" if metadata.get("origin") == "model" else "authored_knowledge"
             )
+    if s.info.get("vks_collect_corpus"):
+        from .read_corpus import finish
+
+        finish(s, reader.service.projections)
     links = InteractiveKnowledgeService(reader.service)
     if points:
         active, citations = set(), defaultdict(set)
@@ -314,7 +349,8 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
     if not sections:
         return rows, []
     documents = links._selected_citation_documents_for_keys(
-        s, actor, pid, choices, {rid: document_key for rid, (document_key, _, _) in sections.items()}
+        s, actor, pid, choices, {rid: document_key for rid, (document_key, _, _) in sections.items()},
+        mapped_only=literals is not None,
     )
     corpus = []
     for rid, (_, name, digest) in sorted(sections.items()):
@@ -326,10 +362,11 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
         rows[rid].document = document.id
         rows[rid].source_kind = "original_section"
         corpus.append({
+            "entity_id": rows[rid].entity["entity_id"],
             "revision_id": rid,
             "revision_sha256": digest,
             "name": name,
-            "content": rows[rid].content,
+            "content": packed.get(rid, rows[rid].content),
             "document_revision_id": document.id,
             "document_name": document.name,
         })
@@ -344,29 +381,288 @@ class KeywordLiterals:
         self.unindexed = set()
         self.size = 0
         self.rows = {}
+        self.batches = deque()
 
-    def add(self, rid, fields):
+    def flush_fields(self):
+        """Keep a bounded window of unfolded metadata while verifying chapter membership."""
+        records = []
+        bodies = []
+        for rid, (direct, other, body) in self.fields.items():
+            records.append([rid, direct, [x.decode() for x in other]])
+            bodies.append(body)
+        self.batches.append((zlib.compress(json.dumps(records, ensure_ascii=False).encode(), 1), bodies))
+        self.fields.clear()
+
+    def drain_fields(self):
+        if self.fields:
+            self.flush_fields()
+        while self.batches:
+            packed, bodies = self.batches.popleft()
+            for (rid, direct, other), body in zip(json.loads(zlib.decompress(packed)), bodies, strict=True):
+                if rid in self.rows:
+                    yield rid, direct, other, body
+
+    def add(self, rid, fields, query=None):
         name, stable, path, content, *metadata = fields
         direct = tuple(value.casefold() for value in (name, stable, path))
         other = tuple(value.casefold().encode("utf-8") for value in metadata)
-        body = zlib.compress(content.casefold().encode("utf-8"), level=1)
+        raw = content.casefold().encode("utf-8")
+        body = zlib.compress(raw, level=1)
         size = len(body) + 4 * sum(map(len, direct)) + sum(map(len, other))
         if self.size + size > KEYWORD_LITERAL_BYTES:
             self.unindexed.add(rid)
         else:
             self.fields[rid] = (direct, other, body)
             self.size += size
+        if query is not None:
+            return self._match(direct, other, raw, query, query.encode("utf-8"), compressed=False)
+
+    @staticmethod
+    def _match(direct, other, body, query, needle, *, compressed):
+        if any(query in value for value in direct):
+            return "exact"
+        if any(needle in value for value in other) or needle in (zlib.decompress(body) if compressed else body):
+            return "fulltext"
+        return None
 
     def matches(self, query, check):
         needle = query.encode("utf-8")
         matches = {}
         for rid, (direct, other, body) in self.fields.items():
             check()
-            if any(query in value for value in direct):
-                matches[rid] = "exact"
-            elif any(needle in value for value in other) or needle in zlib.decompress(body):
-                matches[rid] = "fulltext"
+            if match := self._match(direct, other, body, query, needle, compressed=True):
+                matches[rid] = match
         return matches
+
+
+def _bucket(term):
+    return zlib.crc32(term.encode()) % 64
+
+
+class StoredPostings:
+    """Local row offsets change independently. Ranking always uses the entire authorized corpus."""
+
+    def __init__(self):
+        self.segments = []
+
+    def get(self, term, default):
+        posting = array("I")
+        key = term.encode()
+        bucket = _bucket(term)
+        for offset, blocks in self.segments:
+            raw = zlib.decompress(blocks[bucket])
+            pos = 0
+            while pos < len(raw):
+                length, size = _ENTRY.unpack_from(raw, pos)
+                pos += _ENTRY.size
+                end = pos + length + size
+                if length == len(key) and raw.startswith(key, pos):
+                    start = len(posting)
+                    posting.frombytes(raw[pos + length:end])
+                    for i in range(start, len(posting), 2):
+                        posting[i] += offset
+                    break
+                pos = end
+        return posting if posting else default
+
+
+_ENTRY = struct.Struct("<II")
+
+
+def _append_block(output, value):
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    _append_bytes(output, raw)
+
+
+def _append_bytes(output, raw):
+    block = zlib.compress(raw, 1)
+    output.extend(struct.pack("<I", len(block)))
+    output.extend(block)
+
+
+def _blocks(saved, check):
+    pos = 0
+    while pos < len(saved):
+        check()
+        size, = struct.unpack_from("<I", saved, pos)
+        pos += 4
+        yield saved[pos:pos + size]
+        pos += size
+
+
+def _segment(chapters, check):
+    # Match array("I") native layout. Avoid creating and converting a full
+    # in-memory posting array for each distinct term of every disk partition.
+    pair = struct.Struct("@II").pack
+    postings = defaultdict(bytearray)
+    lengths = []
+    def unpack():
+        for row in chapters:
+            body = row["content"]
+            if isinstance(body, _PackedChapter):
+                yield {**row, "content": zlib.decompress(body.body).decode()}
+            else:
+                yield row
+
+    for index, terms in enumerate(ChapterIndex.term_counts(unpack(), check)):
+        lengths.append(sum(terms.values()))
+        for term, frequency in terms.items():
+            postings[term].extend(pair(index, frequency))
+    output = bytearray()
+    _append_block(output, [ChapterIndex.labels(chapters), lengths])
+    buckets = [bytearray() for _ in range(64)]
+    for term, posting in postings.items():
+        key = term.encode()
+        bucket = buckets[zlib.crc32(key) % len(buckets)]
+        bucket.extend(_ENTRY.pack(len(key), len(posting)))
+        bucket.extend(key)
+        bucket.extend(posting)
+    for bucket in buckets:
+        _append_bytes(output, bucket)
+    return output
+
+
+def _segmented_index(cache, check, *, chapters=None, keys=None):
+    # Stable partitions avoid shifting every later posting after an insertion.
+    groups = defaultdict(list)
+    if chapters is not None:
+        keys = []
+        for row in chapters:
+            groups[zlib.crc32(row.get("entity_id", row["revision_id"]).encode()) % 16].append(row)
+        for group in groups.values():
+            inputs = [(c["revision_id"], c["name"], c["document_name"],
+                       c["content"].digest if isinstance(c["content"], _PackedChapter) else sha(c["content"].encode()))
+                      for c in group]
+            keys.append(sha(canonical([sys.byteorder, array("I").itemsize, inputs])))
+    index = ChapterIndex([], retain_content=False)
+    index.postings = StoredPostings()
+    lengths = []
+    batches = list(groups.values())
+    for i, key in enumerate(keys):
+        check()
+        block = cache.get("bm25-v2", key, binary=True)
+        if block is None:
+            if chapters is None:
+                return None
+            raw = _segment(batches[i], check)
+            cache.put("bm25-v2", key, raw)
+            block = memoryview(raw)
+        if batches:
+            batches[i].clear()
+        parts = _blocks(block, check)
+        rows, counts = json.loads(zlib.decompress(next(parts)))
+        index.postings.segments.append((len(index.rows), list(parts)))
+        index.rows.extend(rows)
+        lengths.extend(counts)
+    index.normalize(lengths)
+    index.segment_keys = keys
+    return index
+
+
+def _literal_blocks(literals, *, consume=False):
+    output = bytearray()
+    if consume:
+        fields = literals.drain_fields()
+    else:
+        fields = ((rid, direct, [x.decode() for x in other], body)
+                  for rid, (direct, other, body) in literals.fields.items() if rid in literals.rows)
+    # Overflow rows are re-read from the authorized source using the header.
+    for group in batched(fields, 128):
+        records = []
+        bodies = bytearray()
+        for rid, direct, other, body in group:
+            field = [direct, other, len(bodies), len(body)]
+            bodies.extend(body)
+            row = literals.rows.pop(rid) if consume else literals.rows[rid]
+            records.append([rid, vars(row), field])
+        _append_block(output, records)
+        output.extend(struct.pack("<I", len(bodies)))
+        output.extend(bodies)
+    return output
+
+
+def _save_keyword(literals, index, blocks=None):
+    output = bytearray()
+    _append_block(output, [index.segment_keys, sorted(literals.unindexed)])
+    if blocks is None:
+        blocks = _literal_blocks(literals)
+    # Transfer ownership of the staging buffer, avoiding another full archive copy.
+    blocks[:0] = output
+    return blocks
+
+
+class StoredLiterals:
+    """Scan bounded blocks without retaining every chapter's display metadata."""
+
+    def __init__(self, blocks, overflow):
+        self.blocks = blocks
+        self.unindexed = set(overflow)
+
+    def candidates(self, query, lexical, check, *, initial=None):
+        rows = {}
+        needle = query.encode()
+        blocks = iter(self.blocks)
+        for block, bodies in zip(blocks, blocks, strict=True):
+            check()
+            for rid, row, field in json.loads(zlib.decompress(block)):
+                if not field:
+                    continue
+                direct, other, start, size = field
+                match = initial.get(rid) if initial is not None else KeywordLiterals._match(
+                    direct, (x.encode() for x in other), bodies[start:start + size], query, needle, compressed=True,
+                )
+                if match or rid in lexical:
+                    row["direct"] = match
+                    rows[rid] = SearchRow(**row)
+        return rows
+
+
+def _restore_keyword(cache, saved, check, index=None):
+    parts = _blocks(saved, check)
+    keys, overflow = json.loads(zlib.decompress(next(parts)))
+    if index is None:
+        index = _segmented_index(cache, check, keys=keys)
+    if index is None:
+        return None
+    return StoredLiterals(list(parts), overflow), index
+
+
+def release_large_keyword_index(service):
+    """Drop only a reproducible RAM copy before a full graph build.
+
+    Active queries hold their own references. The next search still validates
+    the scope, checksum and all segments, rebuilding on any missing file.
+    """
+    assistant = getattr(service, "_search_assistant", None)
+    cache = service.projections
+    if not assistant or not cache.enabled:
+        return
+    with assistant.lock:
+        entries = list(assistant.keyword_indexes.items())
+    for key, entry in entries:
+        literals, index = entry
+        if not isinstance(literals, StoredLiterals) or sum(map(len, literals.blocks)) < 4 * 1024 * 1024:
+            continue
+        if cache.on_disk("keywords-v5", key) and all(cache.on_disk("bm25-v2", k) for k in index.segment_keys):
+            with assistant.lock:
+                if assistant.keyword_indexes.get(key) is entry:
+                    del assistant.keyword_indexes[key]
+
+
+def prepare_keyword_index(reader, actor, pid, aid):
+    """Populate the same authorized corpus without generating a search or reference traversal."""
+    assistant = getattr(reader.service, "_search_assistant", None)
+    if assistant is None:
+        return
+    args = {"analysis_set_id": aid, "kinds": ["section", "document"]}
+    cache = reader.service.projections
+    control = SearchControl(background=True, should_yield=lambda: cache.running or reader.service.stop.is_set())
+    control.check()
+    with reader.db() as s:
+        s.info["vks_read_batch"] = True
+        view = _authorized_view(reader, s, actor, pid, args)
+        _keyword_collect(reader, s, actor, pid, args, "", {}, view, _scope_key(reader, s, actor, pid, view),
+                         assistant, control)
 
 
 def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baseline, assistant, control):
@@ -378,20 +674,71 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
     visible = view[4]
     key = "keyword:" + sha(canonical([pid, actor.id, baseline[0], sorted(visible.values()), sorted(view[5]),
                                       baseline[-1], sorted(kinds)]))
+    from .read_projections import generation, owner
+
+    cache = reader.service.projections
+    stamp = generation(s, pid, material=True)
+    if stamp:
+        key = sha(canonical([key, stamp, KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
+    durable = stamp and cache.enabled and owner(reader.service, actor) and all(baseline[-1])
     folded = query.casefold()
 
+    # The builder sees uncompressed text once. Keep its hits request-local:
+    # concurrent callers sharing this corpus can have different queries.
+    initial = None
+
     def build():
+        nonlocal initial
+        if durable and (stored := cache.get("keywords-v5", key, binary=True)):
+            control.check()
+            if restored := _restore_keyword(cache, stored, control.check):
+                return restored
         literals = KeywordLiterals()
-        rows, chapters = _collect(reader, s, actor, pid, payload, folded, view, control, literals=literals)
-        literals.rows = {rid: replace(row, content="", direct=None) for rid, row in rows.items()}
-        return literals, ChapterIndex(chapters, check=control.check, retain_content=False)
+        if durable and view[0] and not view[1] and visible == view[2] and len(visible) <= 20000:
+            from .read_corpus import collect
+
+            collect(s, reader._selection_key(s, view[0]), view[2])
+        rows, chapters = _collect(reader, s, actor, pid, payload, folded, view, control, literals=literals, pack=durable)
+        if query:
+            initial = {rid: row.direct for rid, row in rows.items() if row.direct}
+        for row in rows.values():
+            row.content = ""
+            row.direct = None
+        literals.rows = rows
+        del rows
+        if not durable:
+            return literals, ChapterIndex(chapters, check=control.check, retain_content=False)
+        # Transfer the packed chapters to their partitions, releasing each
+        # partition as soon as it has been restored or built.
+        def drain(rows):
+            rows.reverse()
+            while rows:
+                yield rows.pop()
+
+        # Fold the display metadata into bounded blocks before building
+        # postings. No second live copy of every row is needed for the first query.
+        blocks = _literal_blocks(literals, consume=True)
+        index = _segmented_index(cache, control.check, chapters=drain(chapters))
+        control.check()
+        if len(blocks) < 24 * 1024 * 1024:
+            archive = _save_keyword(literals, index, blocks)
+            del blocks
+            cache.put("keywords-v5", key, archive)
+            return _restore_keyword(cache, memoryview(archive), control.check, index)
+        return StoredLiterals(list(_blocks(memoryview(blocks), control.check)), literals.unindexed), index
 
     literals, index = assistant._cached_index(assistant.keyword_indexes, key, build, control.check)
+    if not query:
+        return None
     lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
-    matches = literals.matches(folded, control.check)
-    candidates = set(matches).union(lexical)
-    rows = {rid: replace(literals.rows[rid], direct=matches.get(rid))
-            for rid in candidates - literals.unindexed if rid in literals.rows}
+    if isinstance(literals, StoredLiterals):
+        rows = literals.candidates(folded, set(lexical), control.check, initial=initial)
+    else:
+        matches = initial if initial is not None else literals.matches(folded, control.check)
+        candidates = set(matches).union(lexical)
+        source = literals.rows
+        rows = {rid: replace(source[rid], direct=matches.get(rid))
+                for rid in candidates - literals.unindexed if rid in source}
     if literals.unindexed:
         # Only revisions that did not fit the budget need a new literal scan.
         unindexed = {eid: rid for eid, rid in visible.items() if rid in literals.unindexed}
@@ -500,13 +847,25 @@ def _budget(rows, ranked, query, terms, semantic, payload, load_contents=None):
     return found, truncated
 
 
+def _whole_document_visible(s, document, endpoints):
+    ids = document.metadata_json.get("section_revision_ids")
+    return (s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite" and isinstance(ids, list)
+            and all(isinstance(rid, str) and rid in endpoints for rid in ids))
+
+
 def _visible_document_contents(s, rid, eid, endpoints):
     from .documents import DocumentService
     from .models import Revision
 
     document = s.get(Revision, rid)
     try:
-        sections = DocumentService._sections(s, s.get(Entity, eid), document)
+        entity = s.get(Entity, eid)
+        if _whole_document_visible(s, document, endpoints):
+            # Verify every section's ownership and identity without hydrating
+            # every chapter body. Legacy and partial visibility still need rows.
+            DocumentService.section_members(s, entity, document, ())
+            return document.content
+        sections = DocumentService._sections(s, entity, document)
     except DomainError as exc:
         if exc.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
             raise
@@ -733,7 +1092,7 @@ def _citation_offsets(document, section_locator, content, position):
 
 
 def _expand_traversal(
-    reader, s, actor, pid, view, selected, rows, ranked, query, terms, semantic, payload, control, *, evidence_spans=None,
+    reader, s, actor, pid, view, selected, rows, ranked, query, terms, semantic, payload, control, *, evidence_spans=None, direct_locators=None,
 ):
     from .knowledge_locator import section_reference
     from .knowledge_reference_traversal import related_paths
@@ -812,6 +1171,51 @@ def _expand_traversal(
         if len(paths) > 1:
             hit["traversal_paths"] = [item.dto() for item in paths[1:]]
 
+    # Resolve only incoming citations on returned paths. Avoid opening each
+    # external document object separately while computing the offsets.
+    incoming = {
+        path.edges[-1].step["source_document_revision_id"]
+        for node in (*direct_by_node, *graph.added) for path in graph.paths.get(node, ())
+        if path.edges[-1].step["direction"] == "incoming" and path.edges[-1].source_range
+    }
+    documents = {did for _, did, sid, _ in reached_nodes if sid is None and did in targets}
+    documents.update(did for did, sid in direct_by_node if sid is None and did in incoming)
+    from .documents import DocumentService
+    from .reading import lookup_batches
+    from sqlalchemy import select
+
+    from .object_store import ObjectCatalog
+
+    sources, identities = [], {}
+    for batch in lookup_batches(s, incoming | documents):
+        source_stmt = (select(Revision, Entity, ObjectCatalog)
+                 .outerjoin(Entity, (Entity.id == Revision.entity_id) & (Entity.project_id == pid))
+                 .outerjoin(ObjectCatalog, ObjectCatalog.hash == Revision.external_content_hash)
+                 .where(Revision.id.in_(batch)))
+        for doc, entity, obj in s.execute(source_stmt):
+            sources.append(doc)
+            if entity:
+                identities[entity.id] = entity
+            if obj:
+                s.info.setdefault("vks_prefetched", {})[ObjectCatalog, obj.hash] = obj
+
+    # Resolve identities in a single lookup. Bound partial-mapping preloads
+    # as before; the ordinary resolver verifies any unbatched remainder.
+    section_ids, whole = set(), []
+    for doc in sources:
+        if doc.id not in documents:
+            continue
+        if _whole_document_visible(s, doc, endpoints):
+            whole.append(doc)
+        elif len(section_ids) <= 4096:
+            ids = doc.metadata_json.get("section_revision_ids")
+            if isinstance(ids, list):
+                section_ids.update(key for key in ids if isinstance(key, str) and key in endpoints)
+    if whole:
+        DocumentService.prefetch_section_members(s, [(identities.get(doc.entity_id), doc) for doc in whole])
+    if 0 < len(section_ids) <= 4096:
+        reader.revision_rows(s, section_ids, joined=True)
+
     def incoming_citation(path, did, content, locator):
         final = path.edges[-1]
         if final.step["direction"] == "incoming" and final.source_range:
@@ -828,7 +1232,9 @@ def _expand_traversal(
             if path.edges[-1].step["direction"] != "incoming" or not path.edges[-1].source_range:
                 continue
             if sid:
-                content, locator = rows[rid].content, s.get(Revision, sid).locator
+                content = rows[rid].content
+                locator = (direct_locators[sid] if direct_locators is not None and sid in direct_locators
+                           else s.get(Revision, sid).locator)
             else:
                 content, locator = _visible_document_contents(s, did, hit["entity"]["entity_id"], endpoints), None
             if citation := incoming_citation(path, did, content, locator):
@@ -933,6 +1339,8 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
     service = reader.service
     assistant = getattr(service, "_search_assistant", None)
     with reader.db() as s:
+        if payload.get("reference_depth") and s.info.get("vks_read_only"):
+            s.info["vks_read_batch"] = True
         args, selected, filter_fingerprint = _filter_scope(reader, s, actor, pid, payload)
         view = _authorized_view(reader, s, actor, pid, args)
         baseline = _scope_key(reader, s, actor, pid, view)
@@ -955,6 +1363,8 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
             raise DomainError("VKS_VERSION_CONFLICT", "知识检索期间资料范围或权限已变化，请重新检索", 412)
 
     def fresh_scope(s):
+        if payload.get("reference_depth") and s.info.get("vks_read_only"):
+            s.info["vks_read_batch"] = True
         args, newest_selected, newest_fingerprint = _filter_scope(reader, s, actor, pid, payload)
         fresh = _authorized_view(reader, s, actor, pid, args)
         check_baseline(s, fresh)
@@ -1024,10 +1434,16 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         reference_state = generation = None
         traversal = {}
 
+        direct_locators = {}
+
         def load_contents(found):
             scope = {rows[rid].entity["entity_id"]: rid for rid, _ in found}
-            return {rid: content for rid, _, _, content, *_ in
-                    reader._search_rows(s, pid, scope, args, None, check=control.check)}
+            contents = {}
+            for row in reader._search_rows(s, pid, scope, args, None, check=control.check):
+                contents[row[0]] = row[3]
+                if workbench and depth:
+                    direct_locators[row[0]] = row[8]
+            return contents
 
         if depth and keyword is not None:
             # Only ranked direct hits can seed a reference walk or supply an excerpt.
@@ -1037,6 +1453,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         if workbench and depth:
             found, truncated, reference_state, generation, traversal = _expand_traversal(
                 reader, s, actor, pid, fresh, selected, rows, ranked, query, terms, semantic, payload, control,
+                direct_locators=direct_locators,
                 evidence_spans=metadata.get("_evidence_spans") if metadata is not None else None,
             )
         elif depth:

@@ -1,6 +1,7 @@
 """Business completeness checks on the same authorized scenes Studio actually displays."""
 
 import re
+import zlib
 from collections import Counter
 from hashlib import sha256
 from typing import Literal
@@ -18,6 +19,28 @@ from .graph_outcomes import MUTATION, TASK, OutcomeSources, action_step
 Focus = Literal["data_changes", "downstream_impact", "business_closure", "exception_handling",
                 "conditions", "evidence", "entry", "validation", "processing", "relations", "state"]
 FindingType = Literal["graph_missing", "evidence_needed", "incomplete_flow", "review", "improvement"]
+
+
+class InspectionScenes:
+    """Only a single module needs live display models during the summary pass."""
+
+    def __init__(self):
+        self.groups = {}
+
+    def __setitem__(self, key, scenes):
+        self.groups[key] = [zlib.compress(scene.model_dump_json().encode(), 1) for scene in scenes]
+
+    @staticmethod
+    def _restore(group):
+        from .business_graph_contracts import GraphScenarioResult
+
+        return [GraphScenarioResult.model_validate_json(zlib.decompress(raw)) for raw in group]
+
+    def get(self, key, default):
+        return self._restore(self.groups[key]) if key in self.groups else default
+
+    def pop(self, key, default):
+        return self._restore(self.groups.pop(key)) if key in self.groups else default
 
 
 class InspectionInput(GraphGenerationScope):
@@ -118,7 +141,7 @@ def current_reference(doc, section, quote):
 
 def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
     findings = {}
-    relevant = []
+    fingerprint = sha256(b"([")
     scenarios = []
     for scene in scenes:
         if form.scenario_key and scene.key != form.scenario_key:
@@ -177,7 +200,7 @@ def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
         return steps, effects, objects
 
     anchored = sum(bool(action_step(*context(scene))) for scene in scenes)
-    for scene in scenarios:
+    for ordinal, scene in enumerate(scenarios):
         steps, effects, objects = context(scene)
         target = action_step(steps, effects, objects)
         if form.step_key and form.step_key != target:
@@ -188,7 +211,9 @@ def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
                          *(item.text for step in steps for item in step.knowledge),
                          *(row.condition for row in effects), *(row.outcome for row in scene.transitions)])
         refs = [resolved(e) for e in scene.evidence if any(e.key in step.evidence_keys for step in steps)]
-        relevant.append(scene.model_dump_json())
+        if ordinal:
+            fingerprint.update(b", ")
+        fingerprint.update(repr(scene.model_dump_json()).encode())
         step_key = target or steps[-1].key
 
         def issue(kind, focus, question, action, proof=None, *, key=scene.key, step=step_key, evidence=refs):
@@ -252,7 +277,11 @@ def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
             if not re.search(pattern, text):
                 issue("improvement", focus, question, action)
     items = list(findings.values())
-    digest = sha256(repr((relevant, [row.model_dump_json() for row in items])).encode()).hexdigest()
+    # Match the original repr((list_of_scenes, list_of_findings)) byte for byte.
+    fingerprint.update(b"], ")
+    fingerprint.update(repr([row.model_dump_json() for row in items]).encode())
+    fingerprint.update(b")")
+    digest = fingerprint.hexdigest()
     return InspectionModule(graph_key=module.graph_key, label=module.module_label,
                             source_release_id=module.source_release_id or module.release_id, fingerprint=digest,
                             complete=bool(scenarios) and not items, counts=dict(Counter(row.type for row in items)),
@@ -261,8 +290,6 @@ def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
 
 
 def inspect_graphs(graphs, actor, pid, form, *, plan=False):
-    from .business_graphs import missing
-
     aid = str(form.analysis_set_id) if form.analysis_set_id else None
     rid = str(form.release_id) if form.release_id else None
     with graphs.reading.db() as s, read_facts(s, pid):
@@ -274,29 +301,88 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
         # otherwise reopen every historical source snapshot in the project.
         overview = gap_overview(graphs, actor, pid, rid, aid, session=s, scene_sink=scenes,
                                 scene_keys=selected, include_checklist=False, include_assessments=False)
-        modules = [m for m in overview.modules if (not selected or m.graph_key in selected)
-                   and (not (form.scenario_key or form.step_key) or any(
-            (not form.scenario_key or x.key == form.scenario_key)
-            and (not form.step_key or any(step.key == form.step_key for step in x.steps)) for x in scenes.get(m.graph_key, [])
-        ))]
-        if selected and not modules:
-            raise missing()
-        page = modules[form.offset:form.offset + form.limit]
-        analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=rid, graph=True)
-        choices = graphs.reading.selections(s, analysis, release)[0]
-        sources = list(GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False))
-        graphs.reading.preload_document_bodies(s, (section for _, _, section in sources))
-        corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
-                                {module.module_label for module in page})
-        destinations = [(row.graph_key, row.module_label, scene.key) for row in overview.modules for scene in row.scenarios]
-        visible = (scene for module in page for scene in scenes.get(module.graph_key, []))
-        updates = citation_updates(graphs, s, visible, corpus, sources)
-        rows = [inspect_module(module, scenes.get(module.graph_key, []), corpus, form, plan, destinations, updates)
-                for module in page]
-        if rid and overview.versioned:
-            checks = workspace_checks(graphs, s, actor, pid, rid, {m.graph_key for m in page if m.has_graph})
-            for row in rows:
-                row.workspace_check = checks.get(row.graph_key)
+        return inspect_projection(graphs, s, actor, pid, form, overview, scenes, plan=plan)
+
+
+def inspect_projection(graphs, s, actor, pid, form, overview, scenes, *, plan=False):
+    from .business_graphs import missing
+
+    aid = str(form.analysis_set_id) if form.analysis_set_id else None
+    rid = str(form.release_id) if form.release_id else None
+    selected = {form.graph_key} if form.graph_key else set(form.graph_keys)
+    modules = [m for m in overview.modules if (not selected or m.graph_key in selected)
+               and (not (form.scenario_key or form.step_key) or any(
+        (not form.scenario_key or x.key == form.scenario_key)
+        and (not form.step_key or any(step.key == form.step_key for step in x.steps)) for x in scenes.get(m.graph_key, [])
+    ))]
+    if selected and not modules:
+        raise missing()
+    page = modules[form.offset:form.offset + form.limit]
+    analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=rid, graph=True)
+    choices = graphs.reading.selections(s, analysis, release)[0]
+    if key := s.info.pop("vks_share_corpus", None):
+        from .read_corpus import reuse
+
+        reuse(s, graphs.links.service.projections, key, choices)
+    sources = list(GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False, inspection=True))
+    s.info.pop("vks_corpus_rows", None)
+    graphs.reading.preload_document_bodies(s, (section for _, _, section in sources))
+    corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
+                            {module.module_label for module in page}, include_hints=plan)
+    destinations = [(row.graph_key, row.module_label, scene.key) for row in overview.modules for scene in row.scenarios]
+    visible = (scene for module in page for scene in scenes.get(module.graph_key, []))
+    updates = citation_updates(graphs, s, visible, corpus, sources)
+    del sources
+    # Only management_summary owns a disposable scene dictionary.
+    consume = s.info.get("vks_inspection_batch") and not plan and form.summary
+    from .read_projections import owner
+
+    cache = graphs.links.service.projections
+    key = None
+    if (cache.enabled and aid and not plan and form.summary and not selected and not form.focus
+            and not form.scenario_key and not form.step_key and owner(graphs.links.service, actor)
+            and all(graphs.reading.permissions(s, actor, pid))):
+        key = [actor.id, pid, aid]
+    previous = cache.get("modules", key) or {}
+    rows, refreshed = [], {}
+    # All modules share the same authorized targets and citation changes.
+    shared = sha256()
+    if key:
+        for collection in (destinations, updates.items()):
+            for item in collection:
+                raw = repr(item).encode()
+                shared.update(len(raw).to_bytes(8, "big"))
+                shared.update(raw)
+            shared.update(bytes(8))
+    for module in page:
+        group = scenes.pop(module.graph_key, []) if consume else scenes.get(module.graph_key, [])
+        if key:
+            # Only reuse findings after rebuilding this actor's exact evidence scope.
+            label = module.module_label
+            passages = [(d.id, d.name, c.id, c.name, sha256(body.encode()).digest())
+                        for d, c, body in corpus.by_menu[label]]
+            references = [corpus.sections.get((str(e.document_revision_id), str(e.section_revision_id)))
+                          for scene in group for e in scene.evidence]
+            digest = shared.copy()
+            digest.update(module.model_dump_json().encode())
+            for scene in group:
+                digest.update(scene.model_dump_json().encode())
+            digest.update(repr((label in corpus.limited, passages, references)).encode())
+            fingerprint = digest.hexdigest()
+            if fingerprint in previous:
+                rows.append(InspectionModule.model_validate(previous[fingerprint]))
+                refreshed[fingerprint] = previous[fingerprint]
+                continue
+        row = inspect_module(module, group, corpus, form, plan, destinations, updates)
+        rows.append(row)
+        if key:
+            refreshed[fingerprint] = row.model_dump(mode="json")
+    if key and refreshed != previous:
+        cache.put("modules", key, refreshed)
+    if rid and overview.versioned:
+        checks = workspace_checks(graphs, s, actor, pid, rid, {m.graph_key for m in page if m.has_graph})
+        for row in rows:
+            row.workspace_check = checks.get(row.graph_key)
     end = form.offset + len(rows)
     return Inspection(analysis_set_id=aid, release_id=rid, module_count=len(modules),
                       next_offset=end if end < len(modules) else None, modules=rows, instructions=[

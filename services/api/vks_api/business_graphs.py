@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from collections import defaultdict
+from contextlib import ExitStack, nullcontext
 from functools import cache, partial
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,6 +16,7 @@ from sqlalchemy import select
 
 from packages.private_files import read_private_file
 
+from .owner_snapshot import graph_snapshot as graph_read_snapshot
 from .business_graph_contracts import (
     BusinessGraphInput,
     GraphDataObject,
@@ -23,6 +25,7 @@ from .business_graph_contracts import (
     GraphEntryResult,
     GraphEvidence,
     GraphEvidenceInput,
+    GraphGapComparison,
     GraphGapOverview,
     GraphGapState,
     GraphImpactSidecar,
@@ -43,7 +46,6 @@ from .graph_read_facts import read_facts
 from .models import Analysis, Release, Revision
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_previews import PrototypePreviews
-from .reading import chunks
 from .service import Actor, DomainError, canonical, sha
 
 MAX_GRAPH_BYTES = 1_048_576
@@ -53,12 +55,17 @@ FRAME_PATH = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_l
 LOG = logging.getLogger(__name__)
 
 
-def graph_snapshot(s, actor, pid, aid):
+def graph_snapshot(s, actor, pid, aid, service=None):
     """Opaque comparison token for the same editor's workspace reads."""
     from .versioning.graphs import graph_read_root
 
     root = graph_read_root(s, pid, None, aid)
-    return sha(canonical([actor.id, pid, aid, root])) if root else None
+    if not root:
+        return None
+    grants = [service._can(s, actor, pid, scope) for scope in (
+        "knowledge:read", "knowledge:edit", "source:read", "trace:read",
+    )] if service else []
+    return sha(canonical([actor.id, pid, aid, root, grants]))
 
 
 def missing():
@@ -316,9 +323,11 @@ class BusinessGraphProjection:
             if gaps_only else list(visible_effects(self, scene, reached))
         )
         effect_keys = {row.key for row in effects}
+        gap_targets = {gap.target_key for gap in self.graph.gaps} if part == "gaps" else set()
         impacts = [] if canvas else [
             row for row in self.graph.impacts
-            if resolve_impact and row.scenario_key == scene.key and row.source_step_key in reached
+            if (part != "gaps" or row.key in gap_targets)
+            and resolve_impact and row.scenario_key == scene.key and row.source_step_key in reached
             and set(row.source_effect_keys) <= effect_keys and self.supported(row) and resolve_impact(row)
         ]
         module_keys = dict.fromkeys(step.module_key for step in steps)
@@ -384,6 +393,24 @@ class BusinessGraphProjection:
         return module.model_copy(update={"prototype_refs": refs})
 
 
+def _canvas_files(service, pid, graph_key, scene):
+    """Governance and reading overrides can change independently of the workspace."""
+    from .graph_editions import folder
+    from .graph_governance import path
+
+    stamps = []
+    for source in (path(service, pid, graph_key, scene), folder(service, pid, graph_key, scene) / "active.json"):
+        try:
+            info = source.stat()
+        except FileNotFoundError:
+            stamps.append(None)
+        except OSError:
+            return None
+        else:
+            stamps.append([info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size])
+    return stamps
+
+
 def _graph_read_sequence(service, s, actor, pid):
     from .versioning.models import ProjectCommit, ProjectHead
 
@@ -401,6 +428,12 @@ def _document_entities(s, pid, ids):
     facts = s.info.get("vks_graph_read_facts")
     missing = set(ids)
     if facts and facts.project == pid:
+        if s.info.get("vks_read_only"):
+            # Share the exact ownership and digest rows used by _evidence.
+            # The original lookup remains authoritative for other entity types.
+            from .graph_progress_evidence import live_revisions
+
+            live_revisions(s, pid, missing)
         for rid in missing.intersection(facts.revisions):
             yield rid, facts.revisions[rid].entity_id
             missing.remove(rid)
@@ -485,6 +518,10 @@ class BusinessGraphService:
 
         tree = tree or StateTree.for_read(self.links.service.objects, s)
         root = graph_read_root(s, pid, release_id, aid)
+        facts = s.info.get("vks_graph_read_facts")
+        if root and facts and facts.project == pid and s.info.get("vks_read_only"):
+            if not tree.read_keys():
+                facts.prefetch_tree(self.links.service, s, actor.id, root)
         if not graph_workspace(tree, pid, root):
             return None
         if release_id:
@@ -521,7 +558,10 @@ class BusinessGraphService:
                 entities = set(package_root_ids(service, s, pid))
                 entities.update(entity for _, entity in _document_entities(s, pid, ids))
                 scoped = release.selections_for(tree, entities)
-                if selected_roots(service, s, pid, scoped):
+                from .interactive_targets import prefetch_menu_roots
+
+                prefetch_menu_roots(service, s, pid, [scoped])
+                if selected_roots(service, s, pid, scoped, prototype_only=True):
                     choices = scoped
         if choices is None:
             choices, _ = self.reading.selections(s, analysis, release)
@@ -735,20 +775,36 @@ class BusinessGraphService:
             versions = []
             releases = self._workspace_releases(s, pid)
             tree = StateTree.for_read(self.links.service.objects, s)
+            first = {}
+            active = None
             if facts:
+                from .versioning.models import GraphSelection
+
                 roots = facts.prepare_history(s, releases, selections=False)
                 tree.prefetch_collections(pid, roots, {"workspace", "graphs"})
+                first = tree.first_items(pid, roots, "graphs")
+                # A legacy file may exist even without a database selection.
+                active = set(s.scalars(select(GraphSelection.release_id).join(
+                    Release, Release.id == GraphSelection.release_id
+                ).where(Release.project_id == pid).distinct()))
             for rid in releases:
                 selection = self._selected_graphs(s, actor, pid, rid, None, tree=tree)
                 if selection:
                     tree, root = selection
-                    if any(self._load_selection(s, actor, pid, selection, key)
-                           for key, _ in tree.items(pid, root, "graphs")):
+                    # Check visibility with the same reader as individual graphs.
+                    # Only walk siblings when the first graph cannot be shown.
+                    candidate = first.get(root)
+                    if (candidate and self._load_selection(s, actor, pid, selection, candidate[0])) or any(
+                        self._load_selection(s, actor, pid, selection, key)
+                        for key, _ in tree.items(pid, root, "graphs") if not candidate or key != candidate[0]
+                    ):
                         release = s.get(Release, rid)
                         versions.append(GraphVersionSummary(release_id=rid, release_no=release.change_note or release.release_no))
                     continue
                 has_legacy = (self.directory / f"{rid}.json").is_file()
-                index = load_active_graph_revisions(self.directory, rid, session=s)
+                index = load_active_graph_revisions(
+                    self.directory, rid, session=s if active is None or rid in active else None,
+                )
                 candidates = set(index.revisions) if index else set()
                 for storage in ("generated", "releases"):
                     candidates.update(item.stem for item in (self.directory / storage / rid).glob("*.json"))
@@ -919,10 +975,57 @@ class BusinessGraphService:
         return tree, commit.root_hash
 
     def summary(self, actor, pid, release_id, graph_key, *, aid=None, revision_id=None,
-                 update_job_id=None, meta=None, canvas=False):
-        with self.reading.db() as s, read_facts(s, pid):
+                 update_job_id=None, meta=None, canvas=False, _session=None):
+        session = self.reading.db() if _session is None else nullcontext(_session)
+        with session as s, read_facts(s, pid, actor=actor, aid=aid), ExitStack() as builds:
+            # Share the directory's authorization and invalidation rules. Exact
+            # revision, saved version and live job reads always resolve afresh.
+            projections = self.links.service.projections
+            canvas_key = None
+            if canvas and aid and not (release_id or revision_id or update_job_id) and projections.enabled:
+                _, scope = workspace_projection_key(self, s, actor, pid, aid)
+                if scope:
+                    canvas_key = [scope, graph_key]
+                    # Never wait for a second stripe while preparing from inspection.
+                    if not builds.enter_context(projections.building("canvas", canvas_key, wait=_session is None)):
+                        return None
+                    if cached := projections.get("canvas", canvas_key):
+                        scene = cached["summary"]["default_scenario_key"]
+                        if cached["files"] == _canvas_files(self.links.service, pid, graph_key, scene):
+                            if meta is not None:
+                                meta["graph_read_sequence"] = _graph_read_sequence(self.links.service, s, actor, pid)
+                            return GraphSummary.model_validate(cached["summary"])
             selection = (self._task_graph_selection(s, actor, pid, aid, graph_key, revision_id, update_job_id)
                          if update_job_id else None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid))
+            facts = s.info.get("vks_graph_read_facts")
+            if canvas and selection and facts and aid and not revision_id and s.info.get("vks_read_only"):
+                from .interactive_targets import prefetch_menu_roots
+                from .object_store import ObjectCatalog
+
+                tree, root = selection
+                from .versioning.graphs import graph_revision
+
+                ref = tree.find(pid, root, "graphs", graph_key)
+                records = [tree.record(ref)] if ref else []
+                if records:
+                    # Only warm targets reachable from this graph. Never open
+                    # unrelated graph archives just to render a single canvas.
+                    archive = graph_revision(self.links.service, s, pid, records[0])
+                    targets = {i.target_graph_key for i in archive.graph.impacts}
+                    if targets and len(targets) <= 128:
+                        refs = tree.find_many(pid, root, "graphs", targets)
+                        records.extend(tree.record_values((r for r in refs.values() if r), batch_size=128).values())
+                s.info["vks_read_batch"] = True
+                roots = facts.prepare_history(s, {r["release_id"] for r in records})
+                prefetch_menu_roots(self.links.service, s, pid, (facts.selections.get(key, {}) for key in roots))
+                hashes = {r["payload_hash"] for r in records}
+                catalog = s.info.setdefault("vks_graph_catalog", {})
+                hashes.difference_update(catalog)
+                if 0 < len(hashes) <= 256:
+                    for item in s.scalars(select(ObjectCatalog).where(
+                        ObjectCatalog.hash.in_(hashes), ObjectCatalog.stored_size <= 65536
+                    )):
+                        catalog[item.hash] = item
             if meta is not None and aid and not revision_id:
                 meta["graph_read_sequence"] = _graph_read_sequence(self.links.service, s, actor, pid)
             if revision_id and not update_job_id:
@@ -960,12 +1063,27 @@ class BusinessGraphService:
             scenarios = projection.scenarios()
             keys = {scene.key for scene in scenarios}
             default = graph.default_scenario_key if graph.default_scenario_key in keys else scenarios[0].key
+            files = _canvas_files(self.links.service, pid, graph_key, default) if canvas_key else None
             initial = self._read_scene(
                 s, actor, pid, loaded, selection, release_id, graph_key, default, aid, revision_id, update_job_id,
                 canvas=True,
             ) if canvas else None
-            return GraphSummary(
-                initial_scene=initial, graph_key=graph.graph_key,
+            first_node = None
+            first_gaps = None
+            if initial and initial.start_step and selection:
+                first_node = self._read_scene(
+                    s, actor, pid, loaded, selection, release_id, graph_key, default, aid, revision_id, update_job_id,
+                    canvas=False, node=initial.start_step, compact=True,
+                )
+                if aid and not revision_id:
+                    first_gaps = self._read_scene(
+                        s, actor, pid, loaded, selection, release_id, graph_key, default, aid, revision_id, update_job_id,
+                        canvas=False, part="gaps",
+                    ).gaps
+            if canvas and selection and facts and aid and not revision_id:
+                facts.remember_tree(self.links.service, actor.id, selection[1], selection[0])
+            result = GraphSummary(
+                initial_gaps=first_gaps, initial_node=first_node, initial_scene=initial, graph_key=graph.graph_key,
                 title=graph.title,
                 menu=GraphMenu(
                     label=graph.menu.label, package_key=graph.menu.package_key, page_ref=graph.menu.page_ref
@@ -977,10 +1095,42 @@ class BusinessGraphService:
                 default_scenario_key=default,
                 scenarios=[GraphScenarioSummary(key=scene.key, label=scene.label) for scene in scenarios],
             )
+            if (canvas_key and selection and files is not None
+                    and files == _canvas_files(self.links.service, pid, graph_key, default)
+                    and canvas_key[0] == workspace_projection_key(self, s, actor, pid, aid)[1]):
+                projections.put("canvas", canvas_key, {"files": files, "summary": result.model_dump(mode="json")})
+                if initial and len(initial.main_path) > 1:
+                    # Reuse the verified scene while the graph is open, never its ORM rows.
+                    node = initial.main_path[1]
+                    try:
+                        detail = self._read_scene(
+                            s, actor, pid, loaded, selection, None, graph_key, default, aid, None, None,
+                            canvas=False, node=node, compact=True,
+                        )
+                    except (DomainError, OSError, ValueError):
+                        # An unavailable optional node must not block the canvas.
+                        return result
+                    if (files == _canvas_files(self.links.service, pid, graph_key, default)
+                            and canvas_key[0] == workspace_projection_key(self, s, actor, pid, aid)[1]):
+                        projections.put("canvas-node", [canvas_key[0], graph_key, default, node, files],
+                                        detail.model_dump(mode="json"))
+            return result
 
     def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None, revision_id=None,
                  update_job_id=None, meta=None, canvas=False, node=None, details=False, part=None, compact=False):
-        with self.reading.db() as s, read_facts(s, pid):
+        with self.reading.db() as s, read_facts(s, pid, actor=actor, aid=aid), ExitStack() as builds:
+            service = self.links.service
+            projections = service.projections
+            node_key = None
+            if node and compact and aid and not (release_id or revision_id or update_job_id or details or canvas or part):
+                _, scope = workspace_projection_key(self, s, actor, pid, aid)
+                if scope and (files := _canvas_files(service, pid, graph_key, scenario_key)) is not None:
+                    node_key = [scope, graph_key, scenario_key, node, files]
+                    builds.enter_context(projections.building("canvas-node", node_key))
+                    if cached := projections.get("canvas-node", node_key):
+                        if meta is not None:
+                            meta["graph_read_sequence"] = _graph_read_sequence(service, s, actor, pid)
+                        return GraphNodeResult.model_validate(cached)
             selection = (self._task_graph_selection(s, actor, pid, aid, graph_key, revision_id, update_job_id)
                          if update_job_id else None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid))
             if meta is not None and aid and not revision_id:
@@ -988,17 +1138,27 @@ class BusinessGraphService:
             if revision_id and not update_job_id:
                 loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
             elif selection:
-                loaded = self._load_selection(s, actor, pid, selection, graph_key, narrow=bool(canvas or node))
+                facts = s.info.get("vks_graph_read_facts")
+                if node and facts and s.info.get("vks_read_only"):
+                    tree, root = selection
+                    if ref := tree.find(pid, root, "graphs", graph_key):
+                        s.info["vks_read_batch"] = True
+                        facts.prepare_history(s, [tree.record(ref)["release_id"]], selections=False)
+                loaded = self._load_selection(s, actor, pid, selection, graph_key, narrow=bool(canvas or node or part == "gaps"))
             else:
                 loaded = (
                     self._load(s, actor, pid, release_id, graph_key, include_impacts=True, pinned=False) if not aid else None
                 )
             if not loaded:
                 raise missing()
-            return self._read_scene(
+            result = self._read_scene(
                 s, actor, pid, loaded, selection, release_id, graph_key, scenario_key, aid, revision_id,
                 update_job_id, canvas=canvas, node=node, details=details, part=part, compact=compact,
             )
+            if (node_key and selection and files == _canvas_files(service, pid, graph_key, scenario_key)
+                    and scope == workspace_projection_key(self, s, actor, pid, aid)[1]):
+                projections.put("canvas-node", node_key, result.model_dump(mode="json"))
+            return result
 
     def _read_scene(self, s, actor, pid, loaded, selection, release_id, graph_key, scenario_key,
                     aid, revision_id, update_job_id, *, canvas, node=None, details=False, part=None, compact=False):
@@ -1010,7 +1170,7 @@ class BusinessGraphService:
             raise missing()
         positions = {} if compact and node and getattr(release, "state_root_hash", None) else None
         resolve, resolve_impact = self.reference_resolvers(
-            s, actor, pid, analysis, release, choices, selection=selection, positions=positions,
+            s, actor, pid, analysis, release, choices, selection=selection, positions=positions, narrow=part == "gaps",
         )
         from .graph_governance import governed
         view = projection
@@ -1080,7 +1240,7 @@ class BusinessGraphService:
         @cache
         def impact_target(key):
             if selection:
-                target = self._load_selection(s, actor, pid, selection, key)
+                target = self._load_selection(s, actor, pid, selection, key, narrow=narrow)
                 return target[4] if target else None
             target = self._project_in_release(s, actor, pid, release, choices, key, narrow=narrow)
             return target[1] if target else None
@@ -1171,7 +1331,22 @@ def install_business_graphs(app, service, actor, envelope):
     def business_graph_versions(pid: UUID, request: Request, a: ActorDep):
         return envelope(request, graphs.versions(a, str(pid)))
 
+    @app.get(prefix + "/gaps/comparison", response_model=PrototypeEnvelope[GraphGapComparison], response_model_exclude_none=True)
+    @graph_read_snapshot
+    def business_graph_gap_comparison(
+        pid: UUID, analysis_set_id: UUID, release_id: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
+    ):
+        project = str(pid)
+        service = graphs.links.service
+        with graphs.reading.db() as s, read_facts(s, project, actor=a, aid=str(analysis_set_id)) as facts:
+            result = workspace_comparison(graphs, s, a, project, str(analysis_set_id), str(release_id), facts)
+            sequence = _graph_read_sequence(service, s, a, project)
+        if facts and facts.dirty:
+            background_tasks.add_task(facts.publish, service)
+        return envelope(request, result, graph_read_sequence=sequence)
+
     @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview | GraphDirectory], response_model_exclude_none=True)
+    @graph_read_snapshot
     def business_graph_gap_overview(
         pid: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
@@ -1180,21 +1355,30 @@ def install_business_graphs(app, service, actor, envelope):
         rid, aid = require_scope(release_id, analysis_set_id)
         service = graphs.links.service
 
-        with graphs.reading.db() as s, read_facts(s, str(pid)) as facts:
-            result = gap_overview(
-                graphs, a, str(pid), rid, aid, construction=construction, summary=summary,
-                directory=directory, session=s, graph_keys={graph_key} if graph_key else None,
+        with graphs.reading.db() as s, read_facts(s, str(pid), actor=a, aid=aid) as facts:
+            extra = {}
+            combined = aid and summary and construction and not directory and not graph_key and (
+                request.headers.get("prefer") == "include-inspection"
             )
+            if combined:
+                result, extra = management_summary(graphs, s, a, str(pid), aid)
+            elif directory and summary and not construction and not graph_key and aid:
+                result = workspace_directory(graphs, s, a, str(pid), aid)
+            else:
+                result = gap_overview(
+                    graphs, a, str(pid), rid, aid, construction=construction, summary=summary,
+                    directory=directory, session=s, graph_keys={graph_key} if graph_key else None,
+                )
             if rid and result.versioned and not summary:
                 checks = workspace_checks(graphs, s, a, str(pid), rid, {m.graph_key for m in result.modules if m.has_graph})
                 for module in result.modules:
                     if module.graph_key in checks:
                         module.workspace_check = checks[module.graph_key]
             sequence = _graph_read_sequence(service, s, a, str(pid)) if aid else None
-            snapshot = graph_snapshot(s, a, str(pid), aid) if summary and result.can_analyze else None
+            snapshot = graph_snapshot(s, a, str(pid), aid, service) if summary and result.can_analyze else None
         if facts and facts.dirty:
             background_tasks.add_task(facts.publish, service)
-        return envelope(request, result, graph_read_sequence=sequence, **({"graph_snapshot": snapshot} if snapshot else {}))
+        return envelope(request, result, graph_read_sequence=sequence, **extra, **({"graph_snapshot": snapshot} if snapshot else {}))
 
     @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)
     def business_graph_entry(
@@ -1219,6 +1403,7 @@ def install_business_graphs(app, service, actor, envelope):
         return envelope(request, graphs.entry(a, str(pid), rid, str(package_key), page_ref, route, frames, state, aid=aid))
 
     @app.get(prefix + "/{graph_key}", response_model=PrototypeEnvelope[GraphSummary], response_model_exclude_none=True)
+    @graph_read_snapshot
     def business_graph_summary(
         pid: UUID, graph_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
@@ -1265,6 +1450,7 @@ def install_business_graphs(app, service, actor, envelope):
         response_model=PrototypeEnvelope[GraphNodeResult],
         response_model_exclude_none=True,
     )
+    @graph_read_snapshot
     def business_graph_node(
         pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, node_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
@@ -1281,3 +1467,139 @@ def install_business_graphs(app, service, actor, envelope):
             update_job_id=str(update_job_id) if update_job_id else None, meta=meta,
         )
         return envelope(request, result, **meta)
+
+
+def workspace_comparison(graphs, s, a, project, analysis_set_id, release_id, facts):
+    """Compare one authorized snapshot, also used by idle projection maintenance."""
+    from .business_graph_overview import compare_statuses, gap_overview
+
+    service = graphs.links.service
+    # Keep both projections in one permission snapshot. Checklist links,
+    # assessment badges and workspace checks do not determine status.
+    s.info["vks_graph_comparison"] = True
+
+    def overview(rid, aid):
+        return gap_overview(graphs, a, project, rid, aid, session=s,
+                            include_checklist=False, include_assessments=False, expand_evidence=False)
+
+    if facts:
+        service.require(s, a, project)
+        facts.prepare_history(s, [release_id])
+    s.info["vks_read_batch"] = True
+    from .graph_read_facts import workspace_key
+    from .read_projections import owner
+
+    key = workspace_key(graphs, s, a, project, analysis_set_id)
+    comparison = None
+    if key and owner(service, a) and service.projections.enabled:
+        # Revalidate the saved version, including retention, before looking up derived changes.
+        graphs.reading.baseline(s, a, project, release_id=release_id, graph=True)
+        from .versioning.graphs import graph_read_root
+        root = graph_read_root(s, project, release_id, None)
+        if root:
+            comparison = [key[0], sorted(key[1]), *key[2:], release_id, root,
+                          service._can(s, a, project, "knowledge:edit")]
+
+    def changes():
+        saved = overview(release_id, None)
+        prior = getattr(service, "_graph_comparison_source", None)
+        current = prior[1] if key and prior and prior[0] == key else overview(None, analysis_set_id)
+        return compare_statuses(saved, current).model_dump(mode="json")
+
+    return GraphGapComparison.model_validate(service.projections.read("comparison", comparison, changes))
+
+
+def workspace_projection_key(graphs, s, actor, pid, aid):
+    from .graph_read_facts import workspace_key
+    from .read_projections import owner
+
+    service = graphs.links.service
+    before = workspace_key(graphs, s, actor, pid, aid)
+    if before and owner(service, actor) and service.projections.enabled:
+        return before, [before[0], sorted(before[1]), *before[2:], service._can(s, actor, pid, "knowledge:edit")]
+    return before, None
+
+
+def workspace_directory(graphs, s, actor, pid, aid):
+    from .business_graph_overview import gap_overview
+
+    cache = graphs.links.service.projections
+    _, key = workspace_projection_key(graphs, s, actor, pid, aid)
+    with cache.building("directory", key):
+        if cached := cache.get("directory", key):
+            return GraphDirectory.model_validate(cached)
+        result = gap_overview(graphs, actor, pid, None, aid, summary=True, directory=True, session=s)
+        if key and result.versioned and key == workspace_projection_key(graphs, s, actor, pid, aid)[1]:
+            cache.put("directory", key, result.model_dump(mode="json"))
+        return result
+
+
+def management_summary(graphs, s, a, pid, aid):
+    """Shared by interactive reads and the idle worker with a fresh permission snapshot."""
+    from .business_graph_contracts import GraphGapOverview
+    from .business_graph_overview import gap_overview
+    from .graph_inspection import InspectionInput
+
+    service = graphs.links.service
+    extra = {}
+    from .graph_inspection import inspect_projection
+    from .graph_read_facts import workspace_key
+
+    before, cache_key = workspace_projection_key(graphs, s, a, pid, aid)
+    with service.projections.building("inspection", cache_key):
+        cached = service.projections.get("inspection", cache_key)
+        if cached:
+            full = GraphGapOverview.model_validate(cached[0])
+            extra.update(cached[1])
+        else:
+            from .graph_inspection import InspectionScenes
+            from .knowledge_search import release_large_keyword_index
+
+            if cache_key:
+                release_large_keyword_index(service)
+            scenes = InspectionScenes()
+            s.info["vks_inspection_batch"] = True
+            s.info["vks_read_batch"] = True
+            if cache_key:
+                analysis, _ = graphs.reading.baseline(s, a, pid, analysis_set_id=aid, graph=True)
+                selection = graphs.reading._draft_selection(s, a, analysis)
+                if selection and selection[0] == selection[1]:
+                    s.info["vks_share_corpus"] = graphs.reading._selection_key(s, analysis)
+                del selection
+            full = gap_overview(graphs, a, str(pid), None, aid, construction=True, session=s,
+                                scene_sink=scenes, include_checklist=False, include_assessments=False)
+            if cache_key and full.versioned:
+                from .read_projections import landing_module
+
+                if module := landing_module(full.modules):
+                    try:
+                        if graphs.summary(a, pid, None, module.graph_key, aid=aid, canvas=True, _session=s):
+                            s.info["vks_prepared_landing"] = module.graph_key
+                    except (DomainError, OSError, ValueError):
+                        # The optional canvas resolves independently on demand.
+                        pass
+            graphs.reading.release_overview_rows(s)
+        result = full.model_copy(update={"modules": [
+            module.model_copy(update={"gaps": []}) for module in full.modules
+        ]})
+        if not cached and len(full.modules) <= 100:
+            form = InspectionInput(analysis_set_id=aid, summary=True, limit=100)
+            report = inspect_projection(graphs, s, a, str(pid), form, full, scenes)
+            extra["inspection"] = report.model_dump(mode="json")
+        if full.versioned and before and before == workspace_key(graphs, s, a, str(pid), aid):
+            # Keep at most one bounded projection, never ORM instances.
+            if sum(len(m.gaps) for m in full.modules) <= 1024 and len(full.model_dump_json()) <= 2_000_000:
+                service._graph_comparison_source = before, full
+                if not cached and "inspection" in extra:
+                    service.projections.put("inspection", cache_key, [full.model_dump(mode="json"), extra])
+                    # Directory and inspection have the same authorized menus and scenarios.
+                    # Do not replay graph decoding for the immediately following canvas.
+                    directory = GraphDirectory(
+                        versioned=full.versioned, can_analyze=full.can_analyze,
+                        analysis_set_id=full.analysis_set_id, module_count=full.module_count,
+                        available_count=full.available_count,
+                        modules=[m.model_copy(update={"open_gap_count": None, "dependency_status": None})
+                                 for m in result.modules],
+                    )
+                    service.projections.put("directory", cache_key, directory.model_dump(mode="json"))
+    return result, extra

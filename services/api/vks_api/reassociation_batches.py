@@ -13,6 +13,7 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.pool import QueuePool
 
+from .owner_snapshot import snapshot_read
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import host_request_ceiling, request_concurrency
 from .bulk_association import BulkAssociationService, target_id
@@ -44,8 +45,8 @@ def preview_outcome(answer):
     return outcome
 
 
-def pending_migration(s, pid, aid):
-    return s.scalar(
+def _migration_query(pid, aid):
+    return (
         select(Job.id)
         .where(
             Job.project_id == pid,
@@ -58,7 +59,11 @@ def pending_migration(s, pid, aid):
             Job.state.in_(("queued", "running", "retry_wait", "cancelling")),
         )
         .limit(1)
-    ) is not None
+    )
+
+
+def pending_migration(s, pid, aid):
+    return s.scalar(_migration_query(pid, aid)) is not None
 
 
 class BatchPreviewInput(Input):
@@ -103,13 +108,19 @@ class ReassociationBatchService:
         return job
 
     def status(self, actor, pid, aid, *, include_selection=False):
+        from sqlalchemy import literal
+
+        from .reading import prime_read_scope
+
         with ReadingService(self.service).db() as s:
+            version = select(Analysis.selection_version).where(Analysis.id == aid, Analysis.project_id == pid)
+            row = prime_read_scope(s, actor, pid, query=select(
+                version.scalar_subquery(), _migration_query(pid, aid).exists(),
+            ).select_from(select(literal(1)).subquery()))
             self.service.require(s, actor, pid, "knowledge:read")
-            analysis = s.get(Analysis, aid)
-            if not analysis or analysis.project_id != pid:
+            if row[0] is None:
                 raise DomainError("VKS_NOT_FOUND", "未找到草稿", 404)
-            return {"migrating": pending_migration(s, pid, aid),
-                    **({"selection_version": analysis.selection_version} if include_selection else {})}
+            return {"migrating": row[1], **({"selection_version": row[0]} if include_selection else {})}
 
     def timing(self, actor, pid):
         """Recent completed model and batch timings for this project and caller."""
@@ -191,6 +202,8 @@ class ReassociationBatchService:
 
     def _management_index(self, s, actor, pid, analysis, version):
         """Reuse only owner-visible metadata from an unchanged SQLite connection."""
+        from .reading import sqlite_read_stamp
+
         aid = analysis.id
         connection = None
         if (
@@ -204,11 +217,11 @@ class ReassociationBatchService:
             # connection and discarded on invalidation. Never compare versions
             # between different connections, or cache credentials or bodies.
             connection = s.connection()
-            stamp = self._sqlite_stamp(connection)
+            stamp = sqlite_read_stamp(connection)
             key = (actor.id, pid, aid, analysis.selection_version, stamp)
             entry = connection.info.get("vks_management")
-            if version and entry and entry[0] == key and entry[1] == version:
-                return version, json.loads(entry[2])
+            if entry and entry[0] == key and (version is None or entry[1] == version):
+                return entry[1], json.loads(entry[2])
 
         saved = self.engine.links.bindings(actor, pid, aid, session=s, metadata_only=True)
         _, digest, inventory, _, coverage = self.inventory.scan(s, actor, pid, aid, bindings=saved)
@@ -218,18 +231,11 @@ class ReassociationBatchService:
         index = [digest, saved, pending, coverage]
         encoded = canonical(index).encode()
         identity = sha(canonical([pid, aid, analysis.selection_version, sha(encoded)]))
-        if connection is not None and stamp == self._sqlite_stamp(connection):
+        if connection is not None and stamp == sqlite_read_stamp(connection):
             # At most one bounded entry per pooled connection. Oversized lists
             # follow the same uncached path as team or restricted sessions.
             connection.info["vks_management"] = (key, identity, encoded) if len(encoded) <= 2 * 1024**2 else None
         return identity, index
-
-    @staticmethod
-    def _sqlite_stamp(connection):
-        return (
-            connection.exec_driver_sql("PRAGMA main.data_version").scalar_one(),
-            connection.connection.driver_connection.total_changes,
-        )
 
     def _initial_resources(self, s, actor, pid, analysis, first):
         from .native_documents import complete_selection
@@ -269,7 +275,7 @@ class ReassociationBatchService:
             "directories": directories,
         }
 
-    def management(self, actor, pid, aid, *, offset=0, limit=500, version=None, q="", include_scan=False):
+    def management(self, actor, pid, aid, *, offset=0, limit=500, version=None, q="", include_scan=False, defer_sources=False):
         """List authorized binding metadata and scan-only targets in one read snapshot."""
         reading = ReadingService(self.service)
         with reading.db() as s:
@@ -312,6 +318,14 @@ class ReassociationBatchService:
                 from .prototype_scan import PrototypeScanService
 
                 extra.update(self._initial_resources(s, actor, pid, analysis, first))
+                if defer_sources:
+                    # Both Markdown definitions and footnotes require the literal
+                    # closing bracket + colon. Leave actual parsing to the renderer.
+                    sources = extra["reference_sources"]
+                    absent = [key for key, source in sources.items() if "]:" not in source]
+                    extra["without_definitions"] = absent
+                    for key in absent:
+                        del sources[key]
                 extra["scan"] = PrototypeScanService(self.service).status(actor, pid, aid, session=s)
             return {
                 **extra,
@@ -773,6 +787,7 @@ def install_reassociation_batches(app, service, actor, envelope):
     prefix = "/api/v3/projects/{pid}/interactive/reassociate"
 
     @app.get(prefix + "/status", response_model=PrototypeEnvelope[dict])
+    @snapshot_read
     def status(pid: str, analysis_set_id: Ref, request: Request, a: ActorDep, include_selection: bool = False):
         return envelope(request, shared.status(a, pid, analysis_set_id, include_selection=include_selection))
 
@@ -793,7 +808,8 @@ def install_reassociation_batches(app, service, actor, envelope):
     ):
         return envelope(request, shared.management(
             a, pid, analysis_set_id, offset=offset, limit=limit, version=version, q=q,
-            include_scan=request.headers.get("prefer") == "include-scan",
+            include_scan=request.headers.get("prefer") in {"include-scan", "include-scan-lazy"},
+            defer_sources=request.headers.get("prefer") == "include-scan-lazy",
         ))
 
     @app.get(prefix + "/targets", response_model=PrototypeEnvelope[dict])

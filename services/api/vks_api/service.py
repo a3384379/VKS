@@ -208,13 +208,27 @@ class Service:
                 "max_overflow": 10,
             }
         )
+        if url.startswith("sqlite") and "pool_size" in opts:
+            # Prepared statements retain the last bindings (including large IN lists).
+            # Reuse idle connections first instead of warming every page cache.
+            args["cached_statements"] = 6
+            opts["pool_use_lifo"] = True
         self.engine = create_engine(url, connect_args=args, **opts)
+        from .read_projections import Projections
+        self.projections = Projections(self)
         if url.startswith("sqlite"):
 
             @event.listens_for(self.engine, "connect")
             def sqlite_config(conn, record):
+                from .versioning.storage import next_digest
+
+                conn.create_function("vks_next_digest", 1, next_digest)
                 conn.execute("PRAGMA foreign_keys=ON")
                 conn.execute("PRAGMA synchronous=FULL")
+                if "pool_size" in opts:
+                    # File-backed connections keep separate caches across
+                    # requests. Bound idle readers without changing durability.
+                    conn.execute("PRAGMA cache_size=-1024")
                 conn.create_function(
                     "vks_casefold",
                     1,
@@ -248,6 +262,11 @@ class Service:
                 # (which only creates indexes for newly created tables).
                 ensure_sqlite_query_indexes(connection)
                 Base.metadata.create_all(connection)
+                from .query_indexes import install_storage_reads
+
+                from .read_projections import install
+                install(connection)
+                install_storage_reads(connection)
                 install_sqlite_build_revisions(connection)
                 from .versioning.migration import add_external_text_columns, migrate_sqlite_restore_receipts
 
@@ -374,6 +393,8 @@ class Service:
                             finish_operation(s, operation, failure)
                 if failure is not None:
                     raise failure
+                for pid, aid in s.info.get("vks_changed_drafts", ()):
+                    self.projections.changed(pid, aid)
             except StaleDataError as e:
                 raise DomainError("VKS_VERSION_CONFLICT", "当前内容已更新，请重新加载", 412) from e
             except IntegrityError as e:
@@ -412,9 +433,13 @@ class Service:
             )
             self.pipeline_thread.start()
         self.thread.start()
+        self.read_worker = Thread(target=loop, args=(self.projections.idle,), daemon=True, name="vks-read-refresh")
+        self.read_worker.start()
 
     def stop_worker(self):
         self.stop.set()
+        if getattr(self, "read_worker", None):
+            self.read_worker.join(timeout=5)
         if self.pipeline_thread:
             self.pipeline_thread.join(timeout=5)
         if self.thread:
@@ -467,7 +492,7 @@ class Service:
             if c:
                 c.revoked = True
 
-    def require(self, s, actor, pid, scope=READ):
+    def require(self, s, actor, pid, scope=READ, *, include_scopes=False):
         from .inference_pipeline import CURRENT_PIPELINE
         from .jobs import PERSONAL_TASK
 
@@ -478,13 +503,13 @@ class Service:
             project = s.get(Project, pid)
             if project is None:
                 raise DomainError("VKS_NOT_FOUND", "未找到对象", 404)
-            return project
-        project = team_identity.authorize_project(self, s, actor, pid, scope)
+            return (project, None) if include_scopes else project
+        authorized = team_identity.authorize_project(self, s, actor, pid, scope, include_scopes=include_scopes)
         from .integration_requests import REQUEST
 
         if (context := REQUEST.get()) and context.project == pid and context.actor == actor:
             context.authorized = True
-        return project
+        return authorized
 
     def _can(self, s, actor, pid, scope):
         transaction = s.get_transaction()
@@ -607,7 +632,9 @@ class Service:
         return d
 
     def list_projects(self, actor, cursor=None, limit=20, query=None):
-        with self.db() as s:
+        from .reading import ReadingService
+
+        with ReadingService(self).db() as s:
             if READ not in actor.scopes:
                 raise DomainError("VKS_FORBIDDEN", "需要 knowledge:read 权限", 403)
             if actor.human:

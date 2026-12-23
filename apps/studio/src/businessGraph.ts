@@ -306,7 +306,7 @@ type GraphEntry = {
 
 export type GraphResult<T> =
   | { phase: "loading" | "unavailable" | "failed" }
-  | { phase: "ready"; data: T; snapshot?: string };
+  | { phase: "ready"; data: T; inspection?: import("./GraphInspection").InspectionRow[]; snapshot?: string };
 
 export const graphEndpoint = (project: string) =>
   `/api/v3/projects/${encodeURIComponent(project)}/business-graphs`;
@@ -440,6 +440,7 @@ export function useGraphResource<T>(
   onRead?: (sequence: number) => void,
   cacheScope?: string | ReturnType<typeof graphReads<T>>,
   adjacent = "",
+  includeInspection = false,
 ): GraphResult<T> {
   // Paths include graph and revision. Scope and refresh changes evict the whole reader.
   const cache = useMemo(() => typeof cacheScope === "string" ? graphReads<T>() : cacheScope,
@@ -469,9 +470,11 @@ export function useGraphResource<T>(
           : previous,
       );
     };
-    void apiPage<T>(path, { cache: "no-store", signal: controller.signal })
+    void apiPage<T>(path, { cache: "no-store", signal: controller.signal,
+      headers: includeInspection ? { Prefer: "include-inspection" } : undefined })
       .then(({ data, meta }) => {
-        resolve({ phase: "ready", data, snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined });
+        const report = meta.inspection as { modules?: import("./GraphInspection").InspectionRow[] } | undefined;
+        resolve({ phase: "ready", data, inspection: includeInspection ? report?.modules : undefined, snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined });
         if (!controller.signal.aborted && typeof meta.graph_read_sequence === "number") {
           read.current?.(meta.graph_read_sequence);
         }

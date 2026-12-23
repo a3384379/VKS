@@ -518,8 +518,11 @@ export default function Workspace({
         selection_version: editableWorkspace.selection, documents: [], packages: [] } satisfies Catalog
     : undefined, [editableWorkspace, route.project, route.analysis, route.release, workspaceReady, invalid]);
   const deferredScope = useRef("");
-  const deferDocuments = compactView && !route.release && referenceSearch !== generation &&
-    (!activeGraphPreview || !!activeGraphPreview.destination.release);
+  // Storage has its own authorized summaries. Switching here from graph
+  // management must not wake the deferred document catalog.
+  const deferStorageCatalog = inStorage && referenceSearch !== generation;
+  const deferDocuments = deferStorageCatalog || (compactView && !route.release && referenceSearch !== generation &&
+    (!activeGraphPreview || !!activeGraphPreview.destination.release));
   const dashboardCatalog = catalog && !catalog.prototype_only ? catalog : draftShell;
   const [associationPreference] = useState(() => localStorage.getItem("vks.studio.association-tab"));
   const associationTab = route.reference_tab || associationPreference || "prototype";
@@ -629,7 +632,15 @@ export default function Workspace({
     if (!monitorMigration || !migrationScope) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let pending = false;
+    let delay = 3000;
+    function resume() {
+      clearTimeout(timer);
+      if (!document.hidden) void update();
+    }
     async function update() {
+      if (pending || document.hidden || controller.signal.aborted) return;
+      pending = true;
       try {
         const status = await api<{ migrating: boolean; selection_version?: number }>(
           `/api/v3/projects/${route.project}/interactive/reassociate/status?analysis_set_id=${encodeURIComponent(route.analysis)}` +
@@ -637,19 +648,23 @@ export default function Workspace({
           { signal: controller.signal },
         );
         if (!controller.signal.aborted) {
+          delay = status.migrating ? 3000 : 30000;
           setMigratingScope(status.migrating ? migrationScope : "");
           const version = status.selection_version;
           if (inDocuments && version !== undefined && version > (catalog?.selection_version ?? draftShell?.selection_version ?? 0))
             setNewSelection({scope: migrationScope, version});
         }
       } catch {
-        // Keep the last known status until the next successful read.
+        delay = Math.min(delay * 2, 60000);
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(update, 3000);
+        pending = false;
+        if (!controller.signal.aborted && !document.hidden) timer = setTimeout(update, delay);
       }
     }
+    document.addEventListener("visibilitychange", resume);
     void update();
     return () => {
+      document.removeEventListener("visibilitychange", resume);
       controller.abort();
       clearTimeout(timer);
     };
@@ -1237,7 +1252,7 @@ export default function Workspace({
     if (epoch === loadEpoch.current) return { c, b };
   }, [prefix, scope, openFixedVersion, readBindings]);
   const waitingForIndex = managedDraft && !management?.legacy && !editing && !picking && !knowledge && referenceSearch !== generation;
-  const expandCatalog = !deferGraphCatalog && catalog?.prototype_only && !waitingForIndex &&
+  const expandCatalog = !deferStorageCatalog && !deferGraphCatalog && catalog?.prototype_only && !waitingForIndex &&
     (!inPrototype || knowledge || editing || picking || referenceSearch === generation) ? catalog : undefined;
   useEffect(() => {
     if (!expandCatalog) return;
@@ -1407,7 +1422,7 @@ export default function Workspace({
     let cancelled = false;
     deferredScope.current = "";
     if (deferGraphCatalog) return;
-    if (deferDocuments && draftShell) {
+    if (deferDocuments && (draftShell || deferStorageCatalog)) {
       deferredScope.current = prefix + scope;
       return;
     }
@@ -1452,14 +1467,14 @@ export default function Workspace({
     });
   }, [invalid, deferGraphCatalog, deferDocuments, prefix, scope, generation, catalog, reload]);
   useEffect(() => {
-    if (deferGraphCatalog || invalid || !needsFreshCatalog || loadedScope.current !== prefix + scope ||
+    if (deferStorageCatalog || deferGraphCatalog || invalid || !needsFreshCatalog || loadedScope.current !== prefix + scope ||
         !loadedCatalog || authorizingGeneration.current === generation ||
         authorizedGeneration.current === generation) return;
     setFailedScope("");
     void reload({ destinationGeneration: generation }).catch(() => {
       if (isCurrent(generation)) setFailedScope(prefix + scope);
     });
-  }, [deferGraphCatalog, invalid, generation, needsFreshCatalog, loadedCatalog, prefix, scope, reload]);
+  }, [deferStorageCatalog, deferGraphCatalog, invalid, generation, needsFreshCatalog, loadedCatalog, prefix, scope, reload]);
   useEffect(() => {
     if (route.view === "documents" && originalBook && nativePackage) {
       setBookMounted(true);
@@ -2861,12 +2876,13 @@ export default function Workspace({
     });
   }
   const workspaceReferenceKey = `${route.project}:${scope}`;
-  const referenceContext = useMemo<ReferenceContext | null>(() => catalog ? {
+  const searchCatalog = catalog ?? (inDocuments ? draftShell : undefined);
+  const referenceContext = useMemo<ReferenceContext | null>(() => searchCatalog ? {
     project: route.project,
     scope: route.release ? { release_id: route.release } : { analysis_set_id: route.analysis },
-    version: catalog.selection_version,
+    version: searchCatalog.selection_version,
     label: route.release ? "知识快照" : "当前草稿",
-  } : null, [catalog?.selection_version, route.project, route.release, route.analysis]);
+  } : null, [searchCatalog?.selection_version, route.project, route.release, route.analysis]);
   const [referencePanel, setReferencePanel] = useState("");
   const [referenceGraph, setReferenceGraph] = useState("");
   const referenceGraphKey = JSON.stringify([workspaceReferenceKey, generation, route.doc, route.section]);
@@ -3137,6 +3153,7 @@ export default function Workspace({
       },
       loadDocument: async (revision, signal) => {
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        if (onManagement && management?.index?.without_definitions?.includes(revision)) return "";
         const source = management?.index?.reference_sources?.[revision];
         if (typeof source === "string") return source;
         const document = await documentCache.load(revision);
@@ -3159,6 +3176,7 @@ export default function Workspace({
       viewDoc,
       management?.index?.reference_documents,
       management?.index?.reference_sources,
+      management?.index?.without_definitions,
       documentCache,
       generation,
       isCurrent,
@@ -3575,6 +3593,7 @@ export default function Workspace({
     `${accountId}:${inGraphManagement ? `management-${graphAdoptionRevision}` : graphCatalogRevision}:${graphNavigationRetry}`,
     inGraphManagement ? `${graphCatalogRevision}:${graphAssessmentRevision}` : directoryOnly ? 0 : graphAssessmentRevision,
     (sequence) => graphAuto.observeRead(sequence),
+    undefined, "", inGraphGaps && !!graphGapsAnalysis,
   );
   // A new authorized response also expires the last inspection across tabs.
   const inspectionCache = useMemo(() => ({}), [graphNavigation, navigationScope]);
@@ -5201,9 +5220,9 @@ export default function Workspace({
           </Panel>
         </div>
       </main>
-      {referenceSearch === generation && canSearch && referenceContext && catalog && (
+      {referenceSearch === generation && canSearch && referenceContext && searchCatalog && (
         <Panel>
-          <DocumentSearch context={referenceContext} documents={catalog.documents} onClose={() => setReferenceSearch(null)}
+          <DocumentSearch context={referenceContext} documents={searchCatalog.documents} onClose={() => setReferenceSearch(null)}
             controls={inPrototype && bindingsReady ? bindings.filter((b) =>
               !b.excluded && b.package_id === p?.id && b.target.selector !== "body") : undefined}
             onControl={inPrototype && p && bindingPath ? (id) => {

@@ -7,8 +7,6 @@ from array import array
 from collections import OrderedDict
 from weakref import WeakValueDictionary
 
-import numpy as np
-
 
 def decode(blob):
     result = array("f")
@@ -112,6 +110,8 @@ class ExactVectorSearch:
                         continue
                     verified[cid] = (cid, *expected[cid], blob)
             rows = [verified[cid] for cid in sorted(verified)]
+        import numpy as np
+
         matrix = np.zeros((len(rows), dimensions), dtype=np.float64)
         valid = np.zeros(len(rows), dtype=bool)
         for i, row in enumerate(rows):
@@ -141,6 +141,8 @@ class ExactVectorSearch:
         rows, matrix, valid, normal, _ = cached
         if not rows:
             return []
+        import numpy as np
+
         with np.errstate(invalid="ignore", over="ignore"):
             # einsum is a native C loop without a BLAS thread pool per request.
             scores = np.einsum("ij,j->i", matrix, np.asarray(query, dtype=np.float64), optimize=False)

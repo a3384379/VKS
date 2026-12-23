@@ -47,6 +47,8 @@ def record_document_change(
         inputs_json=inputs,
     )
     s.add(event)
+    # Reuse the existing event. The in-process wakeup runs only after commit.
+    s.info.setdefault("vks_changed_drafts", set()).add((analysis.project_id, analysis.id))
     if not revision_ids:
         return event.id
     from .graph_evolution_schedule import record_event

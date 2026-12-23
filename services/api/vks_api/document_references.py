@@ -1528,20 +1528,33 @@ def _index_data(service, s, analysis, release, *, condition=None, metadata_only=
         return "not_available", None, [], {}
     if not analysis:
         return "not_available", None, [], {}
-    header = s.get(DocumentReferenceGeneration, analysis.id)
+    from .models import InputEpoch
+
+    header, token, count = s.execute(
+        select(DocumentReferenceGeneration, select(InputEpoch.token).where(InputEpoch.id == 1).scalar_subquery(),
+               select(func.count()).select_from(DocumentReferenceIndex)
+               .where(DocumentReferenceIndex.analysis_set_id == analysis.id).scalar_subquery())
+        .where(DocumentReferenceGeneration.analysis_set_id == analysis.id)
+    ).first() or (None, None, 0)
     if header is None:
         state = "building" if _pending_rebuild(s, analysis) else "not_available"
         return state, None, [], {}
-    facts = _selection_facts(s, analysis)
-    if header.scope_fingerprint != _input_fingerprint(analysis, facts):
+
+    def fingerprint():
+        hints = s.info.get("vks_reference_inputs")
+        if hints and hints[0] == analysis.id and not release:
+            return hints[1]
+        return _input_fingerprint(analysis, _selection_facts(s, analysis))
+
+    if metadata_only and token and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite":
+        # Cache the digest, never the decision or the reference generation.
+        # Both header and actual row count come from this transaction.
+        key = [RESOLVER_VERSION, analysis.project_id, analysis.id, token]
+        actual = service.projections.read("reference-input", key, fingerprint)
+    else:
+        actual = fingerprint()
+    if header.scope_fingerprint != actual:
         return "building", None, [], {}
-    count = s.scalar(
-        select(func.count())
-        .select_from(DocumentReferenceIndex)
-        .where(
-            DocumentReferenceIndex.analysis_set_id == analysis.id,
-        )
-    )
     if count != header.reference_count:
         return "error", None, [], {}
     if metadata_only:
@@ -1740,6 +1753,10 @@ class DocumentReferenceService:
         if bool(aid) == bool(rid):
             fail("VKS_INVALID_INPUT", "必须明确选择一个工作草稿或保存版本")
         if aid:
+            from .reading import prime_read_scope
+
+            if s.info.get("vks_read_only"):
+                prime_read_scope(s, actor, pid, aid)
             self.service.require(s, actor, pid)
             if not self.service._can(s, actor, pid, "knowledge:edit"):
                 fail("VKS_SAVED_SCOPE_REQUIRED", "当前身份需要选择保存版本", 403)

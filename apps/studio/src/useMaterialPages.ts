@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../web/src/api";
 
-type Page = { next_cursor?: string | null };
+type Page = { next_cursor?: string | null; selection_version?: number };
 
-export function useMaterialPages<T extends Page>(url: string, revision: string, initialPages = 1) {
+export function useMaterialPages<T extends Page>(url: string, revision: string, initialPages = 1, selection?: number) {
   const [snapshot, setSnapshot] = useState<{ url: string; pages: T[] }>({ url, pages: [] });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -46,6 +46,13 @@ export function useMaterialPages<T extends Page>(url: string, revision: string, 
   }, [url, revision, initialPages]);
 
   const pages = snapshot.url === url ? snapshot.pages : [];
+  const requested = useRef(selection);
+  useEffect(() => {
+    if (selection === undefined || selection === requested.current || loading || request.current) return;
+    requested.current = selection;
+    // A late catalog response often describes the exact page already on screen.
+    if (pages.length && pages[0].selection_version !== selection) void fetchPages(url, [], initialPages);
+  }, [selection, loading, snapshot, url, initialPages]);
   return {
     pages,
     last: snapshot.pages[0],

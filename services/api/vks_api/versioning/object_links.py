@@ -13,11 +13,12 @@ from .models import ObjectEdge, ObjectLinkSet
 HASH_BYTES = 32
 
 
-def decode_children(value):
+def decode_children(value, *, binary=False):
     if not value or len(value) % HASH_BYTES:
         raise CorruptObject("Invalid packed object dependencies")
     for start in range(0, len(value), HASH_BYTES):
-        yield value[start : start + HASH_BYTES].hex()
+        child = value[start : start + HASH_BYTES]
+        yield child if binary else child.hex()
 
 
 def packed_edges(rows):

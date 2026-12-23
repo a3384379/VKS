@@ -32,7 +32,7 @@ def test_management_query_budget_and_unbatched_equivalence(auto, monkeypatch):
             result = gap_overview(reader, actor, pid, None, aid, summary=True, construction=True, session=s)
             _graph_read_sequence(service, s, actor, pid)
             if result.can_analyze:
-                graph_snapshot(s, actor, pid, aid)
+                graph_snapshot(s, actor, pid, aid, service)
             return result
 
     statements = []
@@ -49,6 +49,7 @@ def test_management_query_budget_and_unbatched_equivalence(auto, monkeypatch):
     assert len(statements) <= 100
     assert summary == overview(False)
     monkeypatch.setattr(graph_inspection, "read_facts", lambda s, pid: read_facts(s, pid, enabled=False))
+    monkeypatch.setattr(ReadingService, "inspection_rows", lambda *args: None)
     assert report == graph_inspection.inspect_graphs(reader, actor, pid, form)
 
 
@@ -199,6 +200,8 @@ def test_management_reuses_summary_and_reads_expanded_module_once(auto, tmp_path
                 inspections.append(request.url)
 
         page.on("request", track)
+        summaries = []
+        page.on("response", lambda r: summaries.append(r) if "/gaps/overview?" in r.url else None)
         page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台").click()
@@ -208,7 +211,18 @@ def test_management_reuses_summary_and_reads_expanded_module_once(auto, tmp_path
         expect(expand).to_be_visible()
         page.wait_for_load_state("networkidle")
         assert reads == [{"analysis_set_id": [aid], "summary": ["true"], "construction": ["true"]}]
-        assert len(inspections) == 1
+        assert summaries[0].json()["meta"]["inspection"]["modules"]
+        assert not inspections
+        with page.expect_response(lambda r: "/graphs/automatic?" in r.url):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_load_state("networkidle")
+        assert not inspections
+        with page.expect_response(lambda r: "/gaps/comparison?" in r.url) as comparison:
+            page.get_by_role("button", name="对比核实状态").click()
+        assert comparison.value.ok
+        expect(page.get_by_role("region", name="核实状态对比")).to_contain_text("全部模块 · 已匹配")
+        assert len(reads) == 1
+        page.get_by_role("button", name="收起对比").click()
         for name in ("构建进度", "构建记录", "业务完整性"):
             button = tabs.get_by_role("button", name=name)
             button.click()
@@ -219,7 +233,7 @@ def test_management_reuses_summary_and_reads_expanded_module_once(auto, tmp_path
             expect(question).to_be_visible()
             expand.click()
             expect(question).to_have_count(0)
-        assert len(inspections) == 1
+        assert not inspections
         assert reads[1:] == [{"analysis_set_id": [aid], "graph_key": ["example"]}]
 
         # An edit in another session invalidates the retained page even when
@@ -291,3 +305,249 @@ def test_maintenance_filter_still_projects_cross_graph_gaps(pilot, impact_sideca
         found = [row for row in all_issues if row[1] == "example"]
         assert any(gap.target_key == sidecar["impacts"][0]["key"] for _, _, gap in found)
         assert found == list_issues(service, s, pilot["owner"], pid, aid, graph_key="example")
+
+
+def test_inspection_preserves_prefix_matches_without_plan_hints():
+    from types import SimpleNamespace
+
+    from vks_api.graph_outcomes import OutcomeSources
+
+    doc = SimpleNamespace(id="d", name="管理")
+    section = SimpleNamespace(name="操作", content="月卡办理调用 CardServiceImpl")
+    sources = {("d", "s"): (doc, section)}
+    menu = "月卡办理业务管理"
+    full = OutcomeSources(sources, [menu])
+    summary = OutcomeSources(sources, [menu], include_hints=False)
+    assert summary.by_menu == full.by_menu
+    assert summary.sections == full.sections
+    assert full.hints(menu, [SimpleNamespace(document_revision_id="d")]) == ["CardServiceImpl"]
+    assert not summary.by_document
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_comparison_reads_both_authorized_scopes_and_keeps_identity(auto):
+    from uuid import uuid4
+
+    from sqlalchemy import event
+    from vks_api.business_graph_contracts import GraphGapOverview
+    from vks_api.business_graph_overview import compare_statuses
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_read_facts import read_facts, workspace_key
+
+    fixture, pid, aid, _, csrf, _, frozen = auto
+    web = fixture["web"]
+    prefix = fixture["prefix"] + "/gaps/"
+    scope = {"analysis_set_id": aid, "release_id": frozen["release_id"]}
+    statements = []
+
+    def count(*args):
+        statements.append(args[2])
+
+    engine = fixture["service"].engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        overview = web.get(prefix + "overview", params={
+            "analysis_set_id": aid, "summary": True, "construction": True,
+        }, headers={"Prefer": "include-inspection"})
+        result = graphs.data(web.get(prefix + "comparison", params=scope))
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert len(statements) <= 100
+    standalone = graphs.data(web.post(
+        fixture["prefix"] + "/inspection", headers={"X-CSRF-Token": csrf},
+        json={"analysis_set_id": aid, "summary": True, "limit": 100},
+    ))
+    assert overview.json()["meta"]["inspection"] == standalone
+
+    service = fixture["service"]
+    reader = BusinessGraphService(service)
+
+    def fresh_key():
+        with reader.reading.db() as s, read_facts(s, pid):
+            return workspace_key(reader, s, fixture["owner"], pid, aid)
+
+    cached, _ = service._graph_comparison_source
+    assert fresh_key() == cached
+    # A rolled-back write must not invalidate the previous committed read.
+    with service.Session() as s:
+        s.execute(text("UPDATE analysis_set SET name=name WHERE id=:aid"), {"aid": aid})
+        s.rollback()
+    assert fresh_key() == cached
+    with service.Session.begin() as s:
+        s.execute(text("UPDATE analysis_set SET name=name WHERE id=:aid"), {"aid": aid})
+    assert fresh_key() != cached
+    assert graphs.data(web.get(prefix + "comparison", params=scope)) == result
+    assert result == {**scope, "matched": 1, "unmatched": 0, "changed": []}
+    for headers in (fixture["full"], fixture["limited"]):
+        assert web.get(prefix + "comparison", params=scope, headers=headers).status_code == 403
+    for key in scope:
+        assert web.get(prefix + "comparison", params={**scope, key: str(uuid4())}).status_code == 404
+
+    def read(key):
+        return GraphGapOverview.model_validate(graphs.data(web.get(prefix + "overview", params={key: scope[key]})))
+
+    saved, current = read("release_id"), read("analysis_set_id")
+    assert compare_statuses(saved, current).model_dump(mode="json", exclude_none=True) == result
+    prior = saved.modules[0].gaps[0]
+    module = current.modules[0]
+    gap = module.gaps[0]
+    gap.gap_id = prior.gap_id or prior.key
+    gap.key = "a" * 64
+    gap.status = "已核实"
+    diff = compare_statuses(saved, current)
+    assert diff.matched == 1 and diff.unmatched == 0
+    assert [(row.before, row.gap) for row in diff.changed] == [(prior, gap)]
+    serialized = diff.model_dump(mode="json")["changed"][0]
+    for side in ("gap", "before"):
+        assert not {"locations", "evidence", "assessment_state"} & serialized[side].keys()
+    module.gaps.append(gap.model_copy())
+    duplicate = compare_statuses(saved, current)
+    assert (duplicate.matched, duplicate.unmatched, duplicate.changed) == (0, 2, [])
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_inspection_projection_checks_selection_and_falls_back_for_restricted_reads(auto, monkeypatch):
+    fixture, pid, aid, *_ = auto
+    reader = ReadingService(fixture["service"])
+    owner = fixture["owner"]
+    with reader.db() as session:
+        analysis, release = reader.baseline(session, owner, pid, analysis_set_id=aid)
+        choices, _ = reader.selections(session, analysis, release)
+        rows = reader.inspection_rows(session, owner, pid, choices)
+        assert rows
+        entity, revision = rows[0]
+        assert choices[entity.id] == revision.id
+        assert reader.inspection_rows(session, owner, pid, {"different": revision.id}) == []
+        for grants in ((True, False), (False, True), (False, False)):
+            monkeypatch.setattr(reader, "permissions", lambda *_, grants=grants: grants)
+            assert reader.inspection_rows(session, owner, pid, choices) is None
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_directory_and_initial_scene_share_budget_and_match_independent_reads(auto, monkeypatch):
+    from sqlalchemy import event
+    from vks_api.business_graphs import BusinessGraphService
+
+    fixture, pid, aid, *_ = auto
+    service, actor = fixture["service"], fixture["owner"]
+    graphs_api = BusinessGraphService(service)
+    statements = []
+
+    def observe(*args):
+        statements.append(args[2])
+
+    event.listen(service.engine, "before_cursor_execute", observe)
+    try:
+        overview = graphs.data(fixture["web"].get(
+            fixture["prefix"] + "/gaps/overview",
+            params={"analysis_set_id": aid, "summary": True, "directory": True},
+        ))
+        key = next(item["graph_key"] for item in overview["modules"] if item["has_graph"])
+        summary = graphs_api.summary(actor, pid, None, key, aid=aid, canvas=True)
+    finally:
+        event.remove(service.engine, "before_cursor_execute", observe)
+    assert len(statements) <= 100
+    scene = summary.initial_scene
+    assert scene and scene.start_step
+    args = actor, pid, None, key, scene.key
+    assert summary.initial_node == graphs_api.scenario(*args, aid=aid, node=scene.start_step, compact=True)
+    assert summary.initial_gaps == graphs_api.scenario(*args, aid=aid, part="gaps").gaps
+    assert summary.initial_node == graphs_api.scenario(*args, aid=aid, node=scene.start_step, compact=True)
+    assert service.projections.stats["canvas-node", "hit"]
+
+    assert graphs_api.summary(actor, pid, None, key, aid=aid, canvas=True) == summary
+    assert service.projections.stats["canvas", "hit"]
+    from dataclasses import replace
+    from vks_api.service import DomainError
+
+    with pytest.raises(DomainError):
+        graphs_api.summary(replace(actor, scopes=frozenset()), pid, None, key, aid=aid, canvas=True)
+    with pytest.raises(DomainError):
+        graphs_api.scenario(replace(actor, scopes=frozenset()), *args[1:], aid=aid, node=scene.start_step, compact=True)
+    from vks_api.graph_editions import folder, save
+    from vks_api.graph_governance import path
+    from unittest.mock import Mock
+
+    render = Mock(wraps=graphs_api._read_scene)
+    monkeypatch.setattr(graphs_api, "_read_scene", render)
+    for source in (folder(service, pid, key, scene.key) / "active.json", path(service, pid, key, scene.key)):
+        source.parent.mkdir(parents=True, exist_ok=True)
+        save(source, {})
+        assert summary.initial_node == graphs_api.scenario(*args, aid=aid, node=scene.start_step, compact=True)
+        assert render.called
+        render.reset_mock()
+        assert graphs_api.summary(actor, pid, None, key, aid=aid, canvas=True) == summary
+        assert render.called
+        render.reset_mock()
+        assert graphs_api.summary(actor, pid, None, key, aid=aid, canvas=True) == summary
+        assert not render.called
+    hits = service.projections.stats["canvas", "hit"]
+    monkeypatch.setattr(graphs_api.reading, "permissions", lambda *_: (True, False))
+    with graphs_api.reading.db() as session:
+        from vks_api.business_graphs import workspace_projection_key
+        from vks_api.graph_read_facts import read_facts
+
+        with read_facts(session, pid):
+            assert workspace_projection_key(graphs_api, session, actor, pid, aid)[1] is None
+    assert service.projections.stats["canvas", "hit"] == hits
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_idle_inspection_prepares_authorized_landing_and_comparison(auto):
+    case, pid, aid, *_ = auto
+    cache = case["service"].projections
+    cache._prepare("inspection", pid, aid)
+    # The first inspection can already produce the landing canvas in its
+    # authorized snapshot. Only a cache hit or busy stripe needs a follow-up.
+    assert ("canvas", pid, aid) not in cache.pending
+    from vks_api.business_graphs import BusinessGraphService
+    api = BusinessGraphService(case["service"])
+    before = cache.stats["canvas", "hit"]
+    summary = api.summary(case["owner"], pid, None, "example", aid=aid, canvas=True)
+    assert summary.initial_scene and cache.stats["canvas", "hit"] == before + 1
+    path = summary.initial_scene.main_path
+    if len(path) > 1:
+        node = path[1]
+        hits = cache.stats["canvas-node", "hit"]
+        args = (case["owner"], pid, None, "example", summary.initial_scene.key)
+        actual = api.scenario(*args, aid=aid, node=node, compact=True)
+        assert cache.stats["canvas-node", "hit"] == hits + 1
+        cache.enabled = False
+        try:
+            assert actual == api.scenario(*args, aid=aid, node=node, compact=True)
+        finally:
+            cache.enabled = True
+    assert ("comparison", pid, aid) in cache.pending
+    for stage in ("comparison", "canvas", "next-node"):
+        if action := cache.pending.pop((stage, pid, aid), None):
+            action()
+            assert not cache.stats[stage, "unavailable"]
+    prefix = case["prefix"] + "/gaps/"
+    query = {"analysis_set_id": aid, "summary": True, "construction": True}
+    result = case["web"].get(prefix + "overview", params=query, headers={"Prefer": "include-inspection"})
+    assert result.is_success and result.json()["meta"]["inspection"]
+    assert cache.stats["inspection", "hit"]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_idle_comparison_selects_only_visible_history(auto):
+    from dataclasses import replace
+    from vks_api.materials import MaterialService, MaterialTrash
+
+    case, pid, aid, *_ = auto
+    service, owner = case["service"], case["owner"]
+    manager = MaterialService(service)
+
+    def check():
+        versions = manager.history(owner, pid, aid)["versions"]
+        with ReadingService(service).db() as session:
+            assert manager.latest_visible_version(session, owner, pid) == (versions[0]["id"] if versions else None)
+            limited = replace(owner, scopes=owner.scopes - {"source:read"})
+            assert manager.latest_visible_version(session, limited, pid) is None
+        return versions
+
+    saved = check()
+    assert saved
+    with service.db() as session:
+        session.add(MaterialTrash(project_id=pid, kind="version", target_id=saved[0]["id"], deleted_by=owner.id))
+    assert saved[0] not in check()

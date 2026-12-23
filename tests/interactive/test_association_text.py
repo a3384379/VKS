@@ -94,6 +94,8 @@ def test_generated_body_is_normalized_before_preview_and_exact_confirmation(
         data = json.loads(messages[1]["content"])
         calls.append(data)
         assert "explanation 只填写正文" in messages[0]["content"]
+        for heading in ("## 一、", "## 二、", "## 三、", "## 依据"):
+            assert heading in messages[0]["content"]
         answer = {
             "title": TITLE,
             "explanation": f"# {TITLE}\n\n# {TITLE}\n\n" + ("# 原有关联标题\n\n" if old else "") + BODY,
@@ -169,3 +171,42 @@ def test_numbered_citations_in_generated_prose_need_matching_sections(assistant,
     assert points(service) == before
     if status == 422:
         assert "无对应原文的引用编号" in response.text
+
+
+def test_number_module_sections_preserves_evidence_examples_and_custom_outlines():
+    from vks_api.association_text import number_module_sections
+
+    body = ("概览。[1]\r\n\r\n## 费用范围\r\n\r\n~~~md\r\n## 示例\r\n~~~\r\n"
+            "> ## 引用\r\n\r\n## 收费规则\r\n### 1. 按月\r\n\r\n|金额|说明|\r\n|---|---|\r\n"
+            "|10|每月 [1]|\r\n\r\n## 边界\r\n\r\n## 依据\r\n\r\n- [1] 收费")
+    expected = body.replace("## 费用", "## 一、费用").replace("## 收费", "## 二、收费").replace("## 边界", "## 三、边界")
+    assert number_module_sections(body) == expected
+    assert number_module_sections(expected) == expected
+    for custom in ("## 单节\n\n## 依据", "## 1. 保留\n## 2. 原样", "无分节正文 [1]"):
+        assert number_module_sections(custom) == custom
+    long = "\n".join(f"## 规则{i}" for i in range(21))
+    assert "## 十、规则9\n## 十一、规则10" in number_module_sections(long)
+    assert number_module_sections(long).endswith("## 二十一、规则20")
+
+
+@pytest.mark.parametrize("instruction", ["", "注意不要加标题编号"])
+def test_module_preview_numbers_only_default_sections(assistant, monkeypatch, instruction):
+    (web, service, _, pid, _, grant, *_), request, _ = assistant
+    request["context"]["scope"] = "module"
+    request["instruction"] = instruction
+    body = "## 业务范围\n\n适用条件。[1]\n\n## 办理流程\n\n核对账单。[1]\n\n## 依据\n\n- [1] 手册"
+    before = points(service)
+
+    def model(config, payload):
+        data = json.loads(payload["input"][1]["content"])
+        answer = {"title": TITLE, "explanation": body, "confidence": 0.95, "unknowns": [],
+                  "section_revision_ids": [data["chapters"][0]["revision_id"]]}
+        return response_for(answer, "responses", (100, 50), [])
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    response = web.post(root(pid) + "/reassociate", json=request, headers=_headers(grant, 0, "module"))
+    assert response.status_code == 200, response.text
+    result = response.json()["data"]
+    expected = body if instruction else body.replace("## 业务", "## 一、业务").replace("## 办理", "## 二、办理")
+    assert result["explanation"] == expected
+    assert not result["saved"] and points(service) == before

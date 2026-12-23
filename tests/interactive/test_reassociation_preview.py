@@ -305,3 +305,42 @@ def test_a_b_a_regeneration_preserves_latest_immutable_candidate_identity(assist
         assert artifacts[0].id == latest["preview_id"]
         assert len({a.metadata_json["model_usage_id"] for a in artifacts}) == 3
     assert len(calls) == 3 and not bindings(web, pid, aid, grant)
+
+
+def test_preview_retries_only_proven_connection_failure(assistant, monkeypatch):
+    from vks_api import ai_gateway
+
+    (web, service, _, pid, _, grant, *_), body, _ = assistant
+    before = points(service)
+    send = ai_gateway.request_model
+    attempts = []
+
+    def flaky(config, payload):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ai_gateway.ModelNotSent("VKS_DEPENDENCY_UNAVAILABLE", "offline", 503,
+                                         {"failure_class": "connection_error"}, True)
+        return send(config, payload)
+
+    monkeypatch.setattr(ai_gateway, "request_model", flaky)
+    preview(web, pid, grant, body)
+    assert len(attempts) == 2 and points(service) == before
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_preview_upstream_failure_preserves_association_without_resubmission(assistant, monkeypatch, status):
+    from vks_api import ai_gateway
+
+    (web, service, _, pid, _, grant, *_), body, _ = assistant
+    before = points(service)
+    attempts = []
+
+    def limited(*args):
+        attempts.append(1)
+        raise ai_gateway.DomainError("VKS_DEPENDENCY_UNAVAILABLE", "busy", 503,
+                                     {"upstream_status": status, "retry_after": 17}, True)
+
+    monkeypatch.setattr(ai_gateway, "request_model", limited)
+    response = web.post(root(pid) + "/reassociate", json=body, headers=_headers(grant, 0, "preview"))
+    assert response.status_code == 503 and f"HTTP {status}" in response.text and "17 秒" in response.text
+    assert len(attempts) == 1 and points(service) == before

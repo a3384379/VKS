@@ -24,6 +24,7 @@ type Page<T> = {
   batch: BatchStatus;
   scan?: ScanStatus;
   reference_documents?: Catalog["documents"];
+  without_definitions?: string[];
   reference_sources?: Record<string, string>;
   directories?: Record<string, import("./BindingsManager").DirectoryPage[]>;
 };
@@ -42,7 +43,7 @@ async function readIndex(
   const scope =
     "analysis_set_id=" + encodeURIComponent(catalog.analysis_set_id);
   const path = `${base}/associations/management?${scope}`;
-  const first = await api<Page<Binding>>(path, { signal, headers: { Prefer: "include-scan" } });
+  const first = await api<Page<Binding>>(path, { signal, headers: { Prefer: "include-scan-lazy" } });
   if (first.selection_version !== catalog.selection_version) {
     throw new Error("资料版本已更新，请重新加载关联清单。");
   }

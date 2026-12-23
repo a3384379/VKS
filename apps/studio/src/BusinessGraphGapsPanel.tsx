@@ -447,7 +447,7 @@ export default function BusinessGraphGapsPanel({
   const [compare, setCompare] = useState(false);
   const [exportRequested, setExportRequested] = useState(false);
   const path = graphOverviewPath(project, scope);
-  const needsFull = !summary || exportRequested || compare || mode === "all" || !!query.trim() ||
+  const needsFull = !summary || exportRequested || mode === "all" || !!query.trim() ||
     showFindings || !!currentDisclosure;
   const version = `${refreshKey}:${assessmentRevision}:${retry}`;
   const full = useGraphResource<GraphGapOverview>(needsFull ? path : "", retry, version, onRead, path);
@@ -466,7 +466,9 @@ export default function BusinessGraphGapsPanel({
   // The receipt can arrive after the first inspection. observeRead and
   // receive invalidate refreshKey when the receipt actually advances data.
   const inspection = useInspection(project, scope, version,
-    Boolean(overview) && !graphRunActive(automatic), inspectionCache);
+    Boolean(overview) && !graphRunActive(automatic), inspectionCache,
+    summary?.phase === "ready" && !!summary.snapshot && !automatic?.analyze_only && automatic?.state !== "preview_ready",
+    summary?.phase === "ready" ? summary.inspection : undefined);
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
   const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
   const busy = reviewing || workspaceBusy || assessing || savingPreviews || graphRunActive(automatic);
@@ -717,8 +719,8 @@ export default function BusinessGraphGapsPanel({
           </section>
           {needsFull && !complete && (full.phase === "loading" ? <p role="status">正在读取全部缺口详情…</p> :
             <p role="alert">缺口详情暂时无法读取 <button type="button" onClick={reload}>重试</button></p>)}
-          {complete && compare && overview.analysis_set_id && <GraphGapComparison project={project} current={overview}
-            key={JSON.stringify([project, overview.analysis_set_id, refreshKey, assessmentRevision])} />}
+          {compare && overview.analysis_set_id && <GraphGapComparison project={project} analysis={overview.analysis_set_id} onRead={onRead}
+            key={JSON.stringify([project, overview.analysis_set_id, version])} />}
           {complete && findingsRun && (showFindings || currentDisclosure) && <div id={findingsId} hidden={!showFindings}>
             {showFindings && <CoverageAnalysis project={project} id={findingsRun.id} labels={labels} busy={busy}
               onGenerate={onGeneratePreviews ? (keys) => void generate(keys) : undefined} />}

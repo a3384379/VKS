@@ -12,6 +12,7 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import defer
 
+from .owner_snapshot import snapshot_read
 from .connector_source import ROOT as _CONNECTOR_ROOT  # noqa: F401 - add connector sources
 from .document_reference_contracts import ContentStatus, ResolutionStatus
 from .document_references import _endpoint_visible, _index_data, _visible_reference
@@ -1012,6 +1013,7 @@ def install_knowledge_property_routes(app, service, actor, envelope):
             return envelope(request, _property_target(service, s, a, pid, form))
 
     @app.get(prefix + "/views", response_model=PrototypeEnvelope[SavedViewPage], response_model_exclude_unset=True)
+    @snapshot_read
     def get_views(
         pid: str,
         request: Request,

@@ -135,6 +135,33 @@ def reassociation_detail_loss(baseline: str, candidate: str, instruction: str) -
     )
 
 
+def number_module_sections(body: str) -> str:
+    """Number plain top-level ATX sections only. Leave custom outlines and examples intact."""
+    lines = body.splitlines(keepends=True)
+    sections = []
+    for token in MarkdownIt("commonmark").parse(body):
+        if token.type != "heading_open" or token.level or token.tag != "h2":
+            continue
+        i = token.map[0]
+        match = re.match(r"^( {0,3}##[ \t]+)(\S.*)", lines[i])
+        if not match:
+            return body
+        title = match[2].strip().rstrip("#").strip()
+        if title in {"依据", "参考资料", "参考文献", "引用来源", "引用依据", "来源"}:
+            break
+        if re.match(r"(?:第|[一二三四五六七八九十百]+[、.．：: ]|[（(]|[0-9]+[、.．)） ]|[A-Z][.)] )", title):
+            return body
+        sections.append((i, match.end(1)))
+    if not 2 <= len(sections) <= 99:
+        return body
+    digits = " 一二三四五六七八九"
+    for n, (i, start) in enumerate(sections, 1):
+        tens, units = divmod(n, 10)
+        label = (digits[tens] if tens > 1 else "") + ("十" if tens else "") + (digits[units] if units else "")
+        lines[i] = lines[i][:start] + label + "、" + lines[i][start:]
+    return "".join(lines)
+
+
 def normalize_citation_order(body, revisions):
     """Collapse duplicate IDs while preserving numbers in code and link syntax."""
     unique = list(dict.fromkeys(revisions))

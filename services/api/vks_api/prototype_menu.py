@@ -113,14 +113,20 @@ def read_menu_positions(raw):
         return {}
     try:
         parser = _PortalBootstrap()
-        parser.feed(raw.decode("utf-8-sig"))
+        # Preserve parser state while avoiding a wide Unicode copy of all packed assets.
+        start = 0
+        for match in re.finditer(br"</script\s*>", raw, re.I):
+            if match.end() - start >= 262144:
+                parser.feed(raw[start:match.end()].decode("utf-8" if start else "utf-8-sig"))
+                start = match.end()
+        parser.feed(raw[start:].decode("utf-8" if start else "utf-8-sig"))
         parser.close()
         if len(parser.indexes) != 1:
             return {}
         javascript = _bootstrap_scripts(_json(parser.indexes[0].encode()))
         if not javascript:
             return {}
-        scripts = _scripts(raw, dict.fromkeys((PROTOTYPE, *javascript), "application/octet-stream"))
+        scripts = _scripts(raw, dict.fromkeys((PROTOTYPE, *javascript), "application/octet-stream"), large_scripts=[])
         packed = _json(_inflate(scripts.get(PROTOTYPE, "")))
         resources, routes, pages = (packed.get(key) for key in ("resources", "routeMap", "pages"))
         if not isinstance(resources, list) or not isinstance(routes, dict) or not isinstance(pages, dict):
@@ -147,8 +153,24 @@ def _cached_positions(service, artifact):
     key = (service.data_dir, artifact.sha256)
     with _CACHE_LOCK:
         if key not in _POSITION_CACHE:
-            raw = _checked_object(service, artifact, MAX_FILE_BYTES)
-            _POSITION_CACHE[key] = read_menu_positions(raw)
+            cache = getattr(service, "projections", None)
+            positions = cache.get("prototype-menu", artifact.sha256) if cache else None
+            if positions is None:
+                raw = _checked_object(service, artifact, MAX_FILE_BYTES)
+                positions = read_menu_positions(raw)
+                if cache:
+                    cache.put("prototype-menu", artifact.sha256, positions)
+            else:
+                # Validate immutable bytes on a disk hit without joining a
+                # potentially large prototype into another in-memory copy.
+                try:
+                    chunks = service.objects.iter_bytes(artifact.sha256, limit=artifact.size_bytes)
+                    if sum(map(len, chunks)) != artifact.size_bytes:
+                        return {}
+                except (OSError, ValueError):
+                    return {}
+                positions = {path: tuple(value) for path, value in positions.items()}
+            _POSITION_CACHE[key] = positions
             if len(_POSITION_CACHE) > 8:
                 _POSITION_CACHE.popitem(last=False)
         else:

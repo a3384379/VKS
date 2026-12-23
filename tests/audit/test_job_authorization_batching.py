@@ -1,5 +1,6 @@
 """One current grant evaluation bounds a job without caching mutable permissions."""
 
+import re
 from copy import deepcopy
 
 import pytest
@@ -29,7 +30,9 @@ def test_human_job_scope_batch_rechecks_grants_even_in_same_write_transaction(au
         queries = []
 
         def queried(_conn, _cursor, statement, *_):
-            if "FROM project \n" in statement:
+            # A joined grant lookup continues with LEFT JOIN on the same
+            # line. Count the project table, not project_member or formatting.
+            if re.search(r"\bFROM\s+project\b", statement, re.IGNORECASE):
                 queries.append(statement)
 
         event.listen(c.s.engine, "before_cursor_execute", queried)
