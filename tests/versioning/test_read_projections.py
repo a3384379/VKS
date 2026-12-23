@@ -1,0 +1,428 @@
+"""Read accelerators must be disposable and scoped to an authorized transaction."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import pytest
+from sqlalchemy import text
+from vks_api.read_projections import generation
+from vks_api.reading import ReadingService
+from vks_api.service import DomainError
+
+from tests.interactive import test_materials as cases
+
+materials = cases.materials
+
+
+def test_projection_rebuild_and_coalescing(materials):
+    _, service, *_ = materials
+    cache = service.projections
+    calls = []
+
+    def compute():
+        calls.append(1)
+        return {"items": [1]}
+
+    with ThreadPoolExecutor(4) as pool:
+        rows = list(pool.map(lambda _: cache.read("example", [1], compute), range(8)))
+    assert rows == [{"items": [1]}] * 8
+    assert len(calls) == 1
+    rows[0]["items"].clear()
+    assert cache.get("example", [1]) == {"items": [1]}
+    cache.hot.clear()
+    (cache.root / cache._slot("example", [1])).write_bytes(b"broken")
+    assert cache.read("example", [1], compute) == {"items": [1]}
+    assert len(calls) == 2
+    cache.enabled = False
+    assert cache.get("example", [1]) is None
+
+
+def test_idle_refresh_rechecks_scope_and_generation(materials):
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    expected = cases.selected(service, actor, pid, aid)
+    cache = service.projections
+    cache.watch(actor, pid, aid)
+    cache._schedule()
+    assert len(cache.pending) == 5
+    for action in list(cache.pending.values()):
+        action()
+    assert cases.selected(service, actor, pid, aid) == expected
+    assert cache.stats["catalog", "hit"]
+    with pytest.raises(DomainError):
+        cases.selected(service, replace(actor, scopes=frozenset()), pid, aid)
+
+    def stamp():
+        with ReadingService(service).db() as session:
+            return generation(session, pid)
+
+    before = stamp()
+    update = text("UPDATE analysis_set SET selection_version=selection_version+1 WHERE id=:aid")
+    with service.engine.connect() as conn:
+        conn.execute(update, {"aid": aid})
+        conn.rollback()
+    assert stamp() == before
+    with service.engine.begin() as conn:
+        conn.execute(update, {"aid": aid})
+    assert stamp() != before
+    assert cases.selected(service, actor, pid, aid)["selection_version"] == expected["selection_version"] + 1
+
+
+def test_retained_closure_only_extends_same_epoch(materials):
+    from vks_api.versioning.storage import StorageService
+
+    _, service, _, _, ((pid, _), _) = materials
+    storage = StorageService(service)
+    with service.db() as s:
+        a, b, c = [service.objects.put(s, x).hash for x in (b"alpha", b"beta", b"gamma")]
+        s.flush()
+        s.execute(text("INSERT INTO v5_object_edge(parent_hash,child_hash) VALUES(:p,:c)"),
+                  [{"p": a, "c": c}, {"p": b, "c": c}])
+    with ReadingService(service).db() as s:
+        epoch = generation(s, pid)[1]
+        for roots in ({a}, {a, b}, {a, b, c}, {b}):
+            assert storage._retained_totals(s, pid, epoch, roots) == storage._object_totals(s, roots)
+            assert service._retained_closure[2] == roots
+    with service.db() as s:
+        s.execute(text("DELETE FROM v5_object_edge WHERE parent_hash=:p"), {"p": b})
+    with ReadingService(service).db() as s:
+        current = generation(s, pid)[1]
+        assert current != epoch
+        assert storage._retained_totals(s, pid, current, {b})["objects"] == 1
+
+
+def test_restart_resumes_only_after_idle(materials):
+    from vks_api.read_projections import Projections
+
+    _, service, owner, _, ((pid, aid), _) = materials
+    service.projections.watch(owner, pid, aid)
+    cold = Projections(service)
+    cold.running = 1
+    cold.last_request = 0
+    cold.idle()
+    assert not cold.pending and not cold.watched
+    cold.running = 0
+    cold._schedule()
+    assert list(cold.watched) == [(pid, aid)]
+    assert list(cold.pending)[-1] == "disk"
+
+
+def test_committed_material_event_wakes_indexer_and_rollback_does_not(materials):
+    from vks_api.knowledge_maintenance_events import record_document_change
+    from vks_api.models import Analysis
+    from vks_api.read_projections import Projections
+
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cache = service.projections
+    with pytest.raises(RuntimeError), service.db() as s:
+        record_document_change(service, s, actor, s.get(Analysis, aid), revision_ids=[],
+                               package_changes=["sample"], kind="source_imported")
+        assert not cache.watched
+        raise RuntimeError("rollback")
+    assert not cache.watched
+    cases.install(service, actor, manager, pid, aid)
+    restarted = Projections(service)
+    restarted._schedule()
+    assert ("keywords", pid, aid) in restarted.pending
+    restarted.next_check = 0
+    restarted._schedule()
+    assert len(restarted.pending) == 5
+
+
+def test_incremental_postings_keep_full_corpus_scores(materials):
+    from vks_api.interactive_ai import ChapterIndex, tokens
+    from vks_api.knowledge_search import _segmented_index
+    from vks_api.read_projections import Projections
+
+    _, service, *_ = materials
+    chapters = [{"revision_id": str(i), "document_name": "手册", "name": str(i),
+                 "content": "退款办理 " * (i + 1)} for i in range(64)]
+    _segmented_index(service.projections, lambda: None, chapters=chapters)
+    chapters[0] = dict(chapters[0], content="退款支付 " * 30)
+    cold = Projections(service)
+    delta = _segmented_index(cold, lambda: None, chapters=chapters)
+    assert cold.stats["bm25-v2", "miss"] == 1
+    assert cold.stats["bm25-v2", "hit"] == len(delta.segment_keys) - 1
+    expected = ChapterIndex(chapters, retain_content=False)
+    for query in ["退款", "办理", "支付", "不存在"]:
+        assert delta.rank(tokens(query)) == expected.rank(tokens(query))
+
+
+def test_binary_literal_blocks_preserve_cross_block_matches(materials):
+    from vks_api.knowledge_search import (
+        KeywordLiterals, SearchRow, _restore_keyword, _save_keyword, _segmented_index,
+    )
+
+    _, service, *_ = materials
+    literals = KeywordLiterals()
+    for i in range(260):
+        rid = str(i)
+        literals.rows[rid] = SearchRow({"entity_id": rid}, "", None)
+        literals.add(rid, ("标题", "key", "path", "收费" if i % 128 == 0 else "other", "meta"))
+    index = _segmented_index(service.projections, lambda: None, chapters=[])
+    stored, _ = _restore_keyword(service.projections, memoryview(_save_keyword(literals, index)), lambda: None)
+    hits = stored.candidates("收费", {"259"}, lambda: None)
+    assert set(hits) == {"0", "128", "256", "259"}
+    assert hits["259"].direct is None
+    assert hits["256"].direct == "fulltext"
+
+
+def test_unrelated_new_objects_keep_material_reads_and_replace_invalidates(materials):
+    _, service, _, _, ((pid, _), _) = materials
+
+    def stamps():
+        with ReadingService(service).db() as session:
+            return generation(session, pid, material=True), generation(session, pid)[1]
+
+    initial, storage = stamps()
+    with service.db() as s:
+        key = service.objects.put(s, b"unrelated append").hash
+    assert stamps()[0] == initial and stamps()[1] != storage
+    replace_object = text("INSERT OR REPLACE INTO v5_object_catalog SELECT * FROM v5_object_catalog WHERE hash=:key")
+    with service.engine.connect() as connection:
+        connection.execute(replace_object, {"key": key})
+        connection.rollback()
+    assert stamps()[0] == initial
+    with service.engine.begin() as connection:
+        connection.execute(replace_object, {"key": key})
+    assert stamps()[0] != initial
+
+
+def test_draft_search_combines_selection_and_visibility_without_losing_scope(materials):
+    from vks_api.models import Analysis
+
+    _, service, owner, manager, ((pid, aid), _) = materials
+    cases.install(service, owner, manager, pid, aid)
+    reader = ReadingService(service)
+    with reader.db() as s:
+        analysis = s.get(Analysis, aid)
+        expected, _ = reader.selections(s, analysis, None)
+        assert expected
+        allowed = reader.visible_ids(s, owner, pid, expected)
+        choices, index, visible = reader._selected_visibility(s, owner, pid, analysis, None)
+        assert (choices, index, visible) == (expected, None, allowed)
+        visible.clear()
+        assert choices == reader.selections(s, analysis, None)[0] == expected
+
+    # A valid revision attached to a different entity must not become a search endpoint.
+    first, second = list(expected)[:2]
+    with service.engine.begin() as conn:
+        conn.execute(text("""UPDATE analysis_set_entity SET entity_revision_id=:rid
+                           WHERE analysis_set_id=:aid AND entity_id=:eid"""),
+                     {"rid": expected[second], "aid": aid, "eid": first})
+    with reader.db() as s:
+        choices, _, visible = reader._selected_visibility(s, owner, pid, s.get(Analysis, aid), None)
+        assert choices[first] == expected[second]
+        assert first not in visible
+        assert visible == reader.visible_ids(s, owner, pid, choices)
+
+
+def test_reference_document_checks_exact_membership_before_using_body(materials, monkeypatch):
+    from vks_api.documents import DocumentService
+    from vks_api.knowledge_search import _visible_document_contents
+    from vks_api.models import Revision
+
+    _, service, owner, manager, ((pid, aid), _) = materials
+    cases.install(service, owner, manager, pid, aid)
+    rid = cases.selected(service, owner, pid, aid)["documents"][0]["revision_id"]
+    reader = ReadingService(service)
+    with reader.db() as s:
+        doc = s.get(Revision, rid)
+        eid = doc.entity_id
+        ids = doc.metadata_json["section_revision_ids"]
+        assert len(ids) == 2
+        with monkeypatch.context() as m:
+            m.setattr(DocumentService, "_sections", lambda *a: pytest.fail("hydrated all chapter bodies"))
+            assert _visible_document_contents(s, rid, eid, set(ids)) == doc.content
+        assert _visible_document_contents(s, rid, eid, {ids[0]}) == s.get(Revision, ids[0]).content
+        assert _visible_document_contents(s, rid, eid, set()) == ""
+    with service.db() as s:
+        row = s.get(Revision, ids[0])
+        row.metadata_json = {**row.metadata_json, "document_key": "wrong-owner"}
+    with reader.db() as s:
+        assert _visible_document_contents(s, rid, eid, set(ids)) == ""
+
+
+def test_catalog_hit_checks_access_without_expanding_selections(materials, monkeypatch):
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    expected = cases.selected(service, actor, pid, aid)
+    monkeypatch.setattr(ReadingService, "selections", lambda *a: pytest.fail("expanded cached catalog"))
+    assert cases.selected(service, actor, pid, aid) == expected
+    with pytest.raises(DomainError):
+        cases.selected(service, replace(actor, scopes=frozenset()), pid, aid)
+
+
+def test_digest_queue_checks_all_bytes_and_isolates_extensions():
+    from array import array
+
+    from vks_api.versioning.storage import _DigestQueue
+
+    queue = _DigestQueue()
+    queue.heads = array("I", [0])  # Force every digest into one collision chain.
+    a, b, c = (bytes(31) + bytes([x]) for x in range(3))
+    for item in (a, b, a, b):
+        queue.add(item)
+    extended = _DigestQueue(queue)
+    for item in (b, c, a):
+        extended.add(item)
+    assert queue.data == a + b
+    assert extended.data == a + b + c
+
+
+def test_packed_partitions_preserve_case_sensitive_source_and_unicode(materials):
+    from vks_api.interactive_ai import ChapterIndex, tokens
+    from vks_api.knowledge_search import KeywordLiterals, _PackedChapter, _segmented_index
+
+    _, service, *_ = materials
+    chapters = [{"revision_id": str(i), "document_name": "收费", "name": "手册", "content": body}
+                for i, body in enumerate(("金额 退款", "Straße 和 STRASSE", "İ ß Σ"))]
+    fields = KeywordLiterals()
+    packed = []
+    for row in chapters:
+        key = row["revision_id"]
+        fields.add(key, ("", "", "", row["content"]))
+        packed.append(dict(row, content=_PackedChapter.pack(row["content"], fields.fields[key])))
+    segmented = _segmented_index(service.projections, lambda: None, chapters=iter(packed))
+    direct = ChapterIndex(chapters, retain_content=False)
+    for word in ("金额", "退款", "straße", "İ", "ß", "Σ"):
+        assert segmented.rank(tokens(word)) == direct.rank(tokens(word))
+    assert segmented.segment_keys == _segmented_index(service.projections, lambda: None, chapters=chapters).segment_keys
+
+
+def test_preparation_yields_and_resumes_on_current_generation(materials, monkeypatch):
+    from vks_api import knowledge_search
+
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    cache = service.projections
+    cache.watch(actor, pid, aid)
+    key = "keywords", pid, aid
+    prepare = knowledge_search.prepare_keyword_index
+
+    def busy(*args):
+        cache.running = 1
+        try:
+            prepare(*args)
+        finally:
+            cache.running = 0
+
+    monkeypatch.setattr(knowledge_search, "prepare_keyword_index", busy)
+    cache._prepare(*key)
+    assert cache.stats["keywords", "yielded"] == 1
+    monkeypatch.setattr(knowledge_search, "prepare_keyword_index", prepare)
+    cache.pending.pop(key)()
+    assert key not in cache.pending
+    assert cache.stats["keywords", "unavailable"] == 0
+
+
+def test_backup_preference_preserves_legacy_responses(materials):
+    web, service, *_ = materials
+    assert web.post("/api/v1/auth/session", json={"bootstrap_token": service.bootstrap_token}).is_success
+    path = "/api/v5/backups"
+    records = web.get(path).json()["data"]
+    schedule = web.get(path + "/schedule").json()["data"]
+    assert "schedule" not in records
+    assert web.get(path, headers={"Prefer": "include-schedule"}).json()["data"] == dict(records, schedule=schedule)
+
+
+def test_bounded_literal_window_discards_unverified_rows_and_keeps_matches(materials):
+    from vks_api.knowledge_search import (
+        KeywordLiterals, SearchRow, _literal_blocks, _restore_keyword, _save_keyword, _segmented_index,
+    )
+
+    _, service, *_ = materials
+    index = _segmented_index(service.projections, lambda: None, chapters=[])
+    literals = KeywordLiterals()
+    hits = {}
+    for i in range(270):
+        rid = str(i)
+        literals.rows[rid] = SearchRow({"entity_id": rid}, "", None)
+        match = literals.add(rid, ("标题", "key", "path", "StRaßE" if i % 127 == 0 else "无", "元数据"), "strasse")
+        if match:
+            hits[rid] = match
+        if len(literals.fields) == 128:
+            literals.flush_fields()
+    del literals.rows["127"]
+    blocks = _literal_blocks(literals, consume=True)
+    assert not (literals.batches or literals.rows or literals.fields)
+    saved = memoryview(_save_keyword(literals, index, blocks))
+    stored, _ = _restore_keyword(service.projections, saved, lambda: None, index)
+    actual = stored.candidates("strasse", {"269", "127"}, lambda: None)
+    assert set(actual) == {"0", "254", "269"}
+    assert stored.candidates("strasse", {"269", "127"}, lambda: None, initial=hits) == actual
+
+
+def test_landing_module_uses_stable_menu_order():
+    from types import SimpleNamespace
+    from vks_api.read_projections import landing_module
+
+    def module(group, order, menu, available=True):
+        return SimpleNamespace(menu_group=SimpleNamespace(key=group, order=order) if group else None,
+                               menu_order=menu, has_graph=available)
+
+    rows = [module(None, None, None), module("absent", 0, 0, False), module("later", 2, 0),
+            module("first", 1, None), module("first", 1, 1), module("first", 1, 1)]
+    assert landing_module(rows) is rows[4]
+    assert landing_module(rows[:1]) is rows[0]
+    assert landing_module(rows[1:2]) is None
+
+
+def test_graph_memory_relief_only_drops_recoverable_index(materials):
+    from threading import Lock
+    from types import SimpleNamespace
+
+    from vks_api.knowledge_search import StoredLiterals, release_large_keyword_index
+
+    _, service, *_ = materials
+    cache = service.projections
+    key = "large"
+    entry = StoredLiterals([bytes(4 * 1024 * 1024)], []), SimpleNamespace(segment_keys=["shard"])
+    service._search_assistant = SimpleNamespace(lock=Lock(), keyword_indexes={key: entry})
+    cache.put("keywords-v5", key, b"header")
+    release_large_keyword_index(service)
+    assert service._search_assistant.keyword_indexes[key] is entry
+    cache.put("bm25-v2", "shard", b"index")
+    release_large_keyword_index(service)
+    assert not service._search_assistant.keyword_indexes
+    assert len(entry[0].blocks[0]) == 4 * 1024 * 1024
+    assert bytes(cache.get("bm25-v2", "shard", binary=True)) == b"index"
+
+
+def test_audit_snapshot_legacy_and_grouped_counts():
+    import sqlite3
+    from contextlib import closing
+    from vks_api.storage_audit import sqlite_snapshot
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        old, states = sqlite_snapshot(db.execute)
+        assert not states and not old["rows"] and "catalog" not in old
+        db.executescript("""
+            CREATE TABLE artifact(object_key TEXT, size_bytes INTEGER);
+            INSERT INTO artifact VALUES ('a',10),('a',10),('b',15);
+            CREATE TABLE v5_object_catalog(state TEXT, location TEXT, raw_size INTEGER, stored_size INTEGER);
+            INSERT INTO v5_object_catalog VALUES ('available','file',20,12),('available','inline',35,13),
+                ('deleting','file',20,9), ('available','file',10,2);
+        """)
+        calls = []
+        facts, states = sqlite_snapshot(lambda sql: calls.append(sql) or db.execute(sql))
+        assert len(calls) == 2
+        assert facts["artifact_references"] == {
+            "logical_bytes_per_row": 35, "unique_hashes": 2, "logical_bytes_by_unique_hash": 25,
+        }
+        assert facts["catalog"]["file"] == {"objects": 2, "raw_bytes": 30, "encoded_bytes": 14}
+        assert states == {"available": {"objects": 3, "encoded_bytes": 27},
+                          "deleting": {"objects": 1, "encoded_bytes": 9}}
+
+
+def test_speculative_build_does_not_wait_on_another_reader(materials):
+    _, service, *_ = materials
+    cache = service.projections
+
+    def attempt():
+        with cache.building("canvas", "same", wait=False) as acquired:
+            return acquired
+
+    with ThreadPoolExecutor(1) as pool:
+        with cache.building("canvas", "same"):
+            assert pool.submit(attempt).result(timeout=2) is False
+        assert pool.submit(attempt).result(timeout=2) is True

@@ -165,7 +165,8 @@ export function useGraphAutomatic(
 
   useEffect(() => {
     if (!path) return;
-    const refresh = () => {
+    let resumed = false;
+    const refresh = (fromVisibility = false) => {
       if (controller.current) return;
       const tracked = latest.current?.scope === scope ? latest.current.value : undefined;
       const active = graphRunActive(tracked);
@@ -194,6 +195,7 @@ export function useGraphAutomatic(
         setFailure(undefined);
         if (active && pollingPaused.current && graphRunActive(value ?? undefined)) setPollRetry((retry) => retry + 1);
       }).catch(() => {
+        if (!request.signal.aborted && fromVisibility) onChanged.current();
         if (!request.signal.aborted && opened === scope && !tracked) {
           setFailure({ scope, message: "读取图谱更新回执失败，请重试。" });
           setOpened("");
@@ -201,10 +203,22 @@ export function useGraphAutomatic(
       });
     };
     refresh();
-    window.addEventListener("focus", refresh);
+    const focus = () => { if (!resumed && !document.hidden) refresh(); };
+    const visible = () => {
+      if (document.hidden || !includeReceipt) return;
+      resumed = true;
+      refresh(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { resumed = false; }, 150);
+    };
+    let timer: number | undefined;
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visible);
     return () => {
+      window.clearTimeout(timer);
       refreshRequest.current?.abort();
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visible);
     };
   // Scope includes the request identity. The current callback is read through a ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps

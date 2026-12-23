@@ -44,20 +44,28 @@ async function readReport(project: string, scope: GraphScope, keys: string[], si
 type InspectionResult = { key: string; rows?: Map<string, InspectionRow>; failed?: boolean };
 export type InspectionCache = { last?: InspectionResult };
 
-export function useInspection(project: string, scope: GraphScope, version: string, enabled: boolean, cache?: InspectionCache) {
+export function useInspection(project: string, scope: GraphScope, version: string, enabled: boolean, cache?: InspectionCache, tracked = false, initial?: InspectionRow[]) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!enabled || !("analysis_set_id" in scope)) return;
+    // Managed drafts already compare the authorized navigation snapshot
+    // through useGraphAutomatic. Legacy scopes still need a direct read.
+    if (tracked || !enabled || !("analysis_set_id" in scope)) return;
     const reload = () => { if (!document.hidden) setAttempt(n => n + 1); };
     document.addEventListener("visibilitychange", reload);
     return () => document.removeEventListener("visibilitychange", reload);
-  }, [project, enabled, "analysis_set_id" in scope]);
+  }, [project, enabled, tracked, "analysis_set_id" in scope]);
   const key = JSON.stringify([project, scope, version]);
   const [result, setResult] = useState<InspectionResult | undefined>(() => cache?.last);
   useEffect(() => {
     if (!enabled) return;
     if (!attempt && cache?.last?.key === key) {
       setResult(cache.last);
+      return;
+    }
+    if (!attempt && initial) {
+      const next = { key, rows: new Map(initial.map(row => [row.graph_key, row])) };
+      if (cache) cache.last = next;
+      setResult(next);
       return;
     }
     if (cache) cache.last = undefined;
@@ -71,7 +79,7 @@ export function useInspection(project: string, scope: GraphScope, version: strin
       if (!controller.signal.aborted) setResult({ key, failed: true });
     });
     return () => controller.abort();
-  }, [key, enabled, attempt, cache]);
+  }, [key, enabled, attempt, cache, initial]);
   const active = enabled && result?.key === key ? result : undefined;
   return { rows: active?.rows, failed: active?.failed, refresh: () => setAttempt(n => n + 1), key };
 }

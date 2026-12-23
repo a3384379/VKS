@@ -26,7 +26,7 @@ from .library_integrity import verify_digest as _verify_digest
 from .library_search_text import fuse_candidates, keyword_score, normalized, quote_start, terms
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
-from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
+from .sidebar_contract import IMAGE_MAX_BYTES, RASTER_TYPES
 
 # Python 3.12 reports creation time in st_ctime_ns on Windows.
 CTIME_TRACKS_CHANGES = os.name != "nt"

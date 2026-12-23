@@ -10,6 +10,8 @@ from sqlalchemy import select
 from .business_graph_contracts import (
     GraphAssessmentState,
     GraphDirectory,
+    GraphGapChange,
+    GraphGapComparison,
     GraphGapLocation,
     GraphGapOverview,
     GraphGapOverviewItem,
@@ -36,7 +38,7 @@ from .business_graphs import (
 )
 from .graph_progress_evidence import live_revisions, project_evidence
 from .graph_proofs import contradictory, proof_keys, proof_map, visible_proof
-from .interactive_targets import package_root_ids, selected_roots
+from .interactive_targets import package_root_ids, prefetch_menu_roots, selected_roots
 from .materials import StudioWorkspace
 from .models import Release, Revision
 from .object_store import ObjectCatalog
@@ -179,9 +181,36 @@ def workspace_checks(graphs, s, actor, pid, rid, keys):
     return result
 
 
+def compare_statuses(saved, current):
+    """Match only unique identities within each authorized module."""
+    def index(overview):
+        entries = {}
+        for module in overview.modules:
+            for gap in module.gaps:
+                key = (module.graph_key, gap.gap_id or gap.key)
+                entries[key] = None if key in entries else (module.module_label, gap)
+        return entries
+
+    old, latest = index(saved), index(current)
+    matched, changed = 0, []
+    for key, entry in latest.items():
+        prior = old.get(key)
+        if not entry or not prior:
+            continue
+        matched += 1
+        label, gap = entry
+        before = prior[1]
+        if before.status != gap.status:
+            changed.append(GraphGapChange(graph_key=key[0], label=label, before=before, gap=gap))
+    return GraphGapComparison(
+        analysis_set_id=current.analysis_set_id, release_id=saved.release_id,
+        matched=matched, unmatched=len(old) + len(latest) - 2 * matched, changed=changed,
+    )
+
+
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
                  summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
-                 invalidation_sink=None, include_checklist=True, include_assessments=True):
+                 invalidation_sink=None, include_checklist=True, include_assessments=True, expand_evidence=True):
     if directory and (not summary or construction):
         from .service import DomainError
 
@@ -202,6 +231,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                      and (summary or scene_sink is not None or graph_keys is None))
         if batch and root and graph_keys is None:
             index.prefetch_tree(graphs.links.service, s, actor.id, root)
+            tree.prefetch_collections(pid, [root], {"workspace", "graphs"})
         managed = graph_workspace(tree, pid, root)
         pinned = {}
         if managed:
@@ -213,15 +243,15 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 pinned = {key: values[ref] for key, ref in refs.items()}
         payloads = {record["payload_hash"] for record in pinned.values()}
         outlines = {}
-        # A scoped lookup of a frozen graph needs the menu roots and the
-        # precise cited revisions, not every entity in the historical project.
-        # Construction compares against the entire target selection.
-        scoped_release = bool(index and managed and graph_keys is not None and not construction
+        # A frozen module or comparison needs menu roots and exact cited
+        # revisions. Construction still checks the entire selection.
+        scoped_release = bool(index and managed and (graph_keys is not None or not expand_evidence) and not construction
                               and getattr(release, "graph_read", False))
         if scoped_release:
             service = graphs.links.service
             choices = release.selections_for(tree, package_root_ids(service, s, pid))
-            scoped_release = bool(selected_roots(service, s, pid, choices))
+            prefetch_menu_roots(service, s, pid, [choices])
+            scoped_release = bool(selected_roots(service, s, pid, choices, prototype_only=True))
         if not scoped_release:
             choices, _ = graphs.reading.selections(s, analysis, release)
         origin_rows = {}
@@ -244,10 +274,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         tuple_(GraphSelection.release_id, GraphSelection.graph_key).in_(group),
                     ))
                 }
-            packages = package_root_ids(graphs.links.service, s, pid)
             selections = [choices, *(index.selections.get(key, {}) for key in roots)]
-            graphs.reading.revision_rows(s, (selected[eid] for selected in selections
-                                             for eid in packages if selected.get(eid)))
+            prefetch_menu_roots(graphs.links.service, s, pid, selections)
         current_ids = set(choices.values()) if aid else None
         full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
                                            for scope in ("source:read", "trace:read"))
@@ -260,6 +288,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             for batch in chunks(payloads)
             for row in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch)))
         }
+
+        if batch and scene_sink is not None:
+            s.info.setdefault("vks_graph_catalog", {}).update(archived_graphs)
 
         @cache
         def current_choices():
@@ -291,24 +322,36 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             if rid != release_id and (getattr(saved, "graph_read", False) or s.info.get("vks_graph_read_facts")):
                 service = graphs.links.service
                 scoped = snapshot_choices(rid, saved, package_root_ids(service, s, pid))
-                if selected_roots(service, s, pid, scoped):
+                if selected_roots(service, s, pid, scoped, prototype_only=True):
                     return scoped
                 # Legacy packages discover their pages from selected artifacts.
             return saved_choices(rid)
 
+        # Distinct source releases often resolve to identical package roots.
+        # Share only nonempty results within this authorized projection. An
+        # empty lookup may still require a release-specific legacy fallback.
+        page_maps = {}
+
         @cache
         def pages(rid, package_key):
             selected = page_choices(rid) if rid else current_choices()
+            scope = (package_key, frozenset(selected.items())) if batch and len(selected) <= 256 else None
+            if scope in page_maps:
+                return page_maps[scope]
             rows = list(graphs.previews._html_pages(s, actor, pid, selected, package_key=package_key))
             if not rows and rid and rid != release_id and s.info.get("vks_graph_read_facts"):
                 _, saved = saved_baseline(rid)
                 if saved and not getattr(saved, "graph_read", False):
                     # Older packages may only be discoverable through their
                     # selected artifacts without a registered package root.
+                    scope = None
                     rows = list(graphs.previews._html_pages(
                         s, actor, pid, saved_choices(rid), package_key=package_key,
                     ))
-            return {row.page["page_ref"]: row for row in rows}
+            by_ref = {row.page["page_ref"]: row for row in rows}
+            if scope is not None and rows:
+                page_maps[scope] = by_ref
+            return by_ref
 
         @cache
         def files(rid, key):
@@ -337,6 +380,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             generated, manual = files(release_id, row.graph_key)
             return generated.graph if generated else manual
 
+        # Resolve the selected portal once before loading all of the archives.
+        # HTML parsing can otherwise overlap the peak scene and evidence set.
+        menu_position = menu_position_lookup(graphs.previews.service, s)
         plans = []
         releases = graphs._workspace_releases(s, pid) if aid and not managed else [release_id]
         indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in releases} if aid and not managed else {}
@@ -355,6 +401,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     page = matches[0]
                     menu = menu.model_copy(update={"page_ref": page.page["page_ref"]})
             if page:
+                if not plans and scene_sink is not None:
+                    menu_position(page)
                 plans.append(OverviewMenu(key, menu, page, [rid]))
         registry = graphs._registry(pid) if not managed or aid else ()
         for row in registry:
@@ -395,6 +443,16 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 if sidecar and any(sidecar.source_graph_sha256 == graph_source_sha256(graph) for graph in candidates):
                     references[rid].update((evidence_identity(ref), ref) for ref in sidecar.evidence)
 
+        # Supplement evidence belongs to the selected snapshot, even if its
+        # graph originated in another release. Verify its members as one batch.
+        supplements = {}
+        if scoped_release:
+            for plan in plans:
+                refs = supplement_refs(pinned[plan.key])
+                if refs:
+                    supplements[plan.key] = refs
+                    references[release_id].update((evidence_identity(ref), ref) for ref in refs)
+
         def verify_evidence(rid, refs):
             refs = tuple(refs)
             _, saved = saved_baseline(rid)
@@ -423,7 +481,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def source_ids():
             return {str(key) for doc, section, _ in unique_references for key in (doc, section)}
 
-        if batch and full_source_access and pinned and aid:
+        if batch and full_source_access and pinned and aid and not directory:
             from .graph_progress_evidence import prepare_reviews
             from .graph_review_sources import required_inputs
 
@@ -580,7 +638,6 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         modules = []
         module_gaps = {}
         display_evidence = {}
-        menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
         checklist = named
@@ -622,14 +679,14 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     for scene in projection.scenarios()
                 ]
             module_gaps[plan.key] = gaps
-            if gaps and not summary:
+            if gaps and not summary and expand_evidence:
                 display_evidence[plan.key] = projection.gap_evidence(by_chapter=False)
             if managed and projection and gaps:
                 record = pinned[plan.key]
                 if scoped_release:
                     evidence = projection.evidence
-                    if extra := supplement_refs(record):
-                        evidence = evidence | verify_evidence(release_id, extra)
+                    if extra := supplements.get(plan.key):
+                        evidence = evidence | projected_evidence(release_id, extra)
                 else:
                     evidence = review_evidence(graphs, s, actor, pid, choices, record, projection.evidence)
                 if current_ids is not None:
@@ -762,7 +819,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 if visible_count >= issue_limit:
                     break
         if batch and managed and graph_keys is None:
-            graphs.links.service._graph_tree_hint = ((actor.id, pid, root), tree.read_keys())
+            index.remember_tree(graphs.links.service, actor.id, root, tree, directory=True)
         if directory:
             return GraphDirectory(
                 versioned=True if managed else None, analysis_set_id=aid, release_id=release_id,
@@ -794,9 +851,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         for module in modules:
             gaps = module_gaps[module.graph_key]
             active = sum(gap.status != "已核实" for gap in gaps)
-            if summary:
+            if summary or construction and scene_sink is not None:
                 module.open_gap_count = active
-            else:
+            if not summary and expand_evidence:
                 # Keep chapter-based assessment fingerprints unchanged. Expand only the response.
                 for gap in module.gaps:
                     gap.evidence = display_evidence[module.graph_key][gap.key]

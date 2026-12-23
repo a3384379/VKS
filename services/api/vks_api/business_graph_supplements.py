@@ -13,7 +13,6 @@ from unicodedata import normalize
 from uuid import UUID
 
 from fastapi import Depends, Request
-from markdown_it import MarkdownIt
 from pydantic import Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import defer
@@ -31,7 +30,7 @@ from .business_graph_contracts import (
 from .business_graph_generation import GraphGenerator
 from .business_graph_overview import gap_overview, project_gaps
 from .business_graphs import MAX_GRAPH_BYTES, load_graph_file, missing
-from .documents import parse_sections
+from .documents import _BLOCKS, parse_sections
 from .graph_material import GRAPH_MATERIAL, GRAPH_MATERIAL_KEY, GRAPH_MATERIAL_NAME
 from .inference_pipeline import READ_SESSION
 from .materials import ActivateMaterials, MaterialService, MaterialTrash
@@ -40,7 +39,6 @@ from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks, permits_project_model
 from .service import Actor, DomainError, canonical, sha
 
-_MARKDOWN = MarkdownIt("commonmark")
 _GRAPH = re.compile(r"模块键\s+`([a-z][a-z0-9_-]{0,95})`")
 _VERSION_LABEL = r"(?:v[0-9]+|v5-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
 _RELEASE = re.compile(rf"缺口清单\s+({_VERSION_LABEL})\s*[（(]([0-9a-fA-F-]{{36}})[）)]")
@@ -198,7 +196,7 @@ class GraphCoverageWork:
 
 
 def _fields(content, level):
-    tokens = _MARKDOWN.parse(content.lstrip("\ufeff"))
+    tokens = _BLOCKS.parse(content.lstrip("\ufeff"))
     if (
         len(tokens) < 3
         or tokens[0].type != "heading_open"
@@ -242,6 +240,9 @@ def parse_manifest(content):
 
 
 def parse_gap(content):
+    # The exact field is mandatory, even for pending gaps.
+    if "缺口编号" not in content:
+        return None
     title, fields = _fields(content, "h2")
     if not title or not _TITLE.fullmatch(title):
         return None

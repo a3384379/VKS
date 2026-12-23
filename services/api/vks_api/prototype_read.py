@@ -88,10 +88,19 @@ class PrototypeReader:
         self.service = service
         self.reading = ReadingService(service)
 
-    def scope(self, s, actor, pid, analysis_set_id, release_id, *, keys=None, versioned=False, snapshot=False, prototype_only=False):
+    def baseline(self, s, actor, pid, analysis_set_id, release_id, *, versioned=False, snapshot=False):
         if bool(analysis_set_id) == bool(release_id):
             raise DomainError("VKS_INVALID_INPUT", "请选择准确的草稿或快照", 422)
-        analysis, release = self.reading.baseline(s, actor, pid, analysis_set_id, release_id, versioned=versioned, graph=snapshot)
+        return self.reading.baseline(s, actor, pid, analysis_set_id, release_id, versioned=versioned, graph=snapshot)
+
+    def full_selection(self, s, analysis, release, *, snapshot=False):
+        choices, index = self.reading.selections(s, analysis, release)
+        if snapshot and getattr(release, "graph_read", False):
+            choices = dict(sorted(choices.items()))
+        return choices, index
+
+    def scope(self, s, actor, pid, analysis_set_id, release_id, *, keys=None, versioned=False, snapshot=False, prototype_only=False):
+        analysis, release = self.baseline(s, actor, pid, analysis_set_id, release_id, versioned=versioned, snapshot=snapshot)
         if prototype_only and getattr(release, "graph_read", False):
             # A prototype has no document chapter dependencies. Keep full
             # selection for older snapshots without installed package roots.
@@ -114,9 +123,7 @@ class PrototypeReader:
             )
             index = None
         else:
-            choices, index = self.reading.selections(s, analysis, release)
-            if snapshot and getattr(release, "graph_read", False):
-                choices = dict(sorted(choices.items()))
+            choices, index = self.full_selection(s, analysis, release, snapshot=snapshot)
         return analysis, release, choices, index
 
     def _entities(self, s, actor, pid, choices, types):

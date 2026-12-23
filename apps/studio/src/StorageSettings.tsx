@@ -10,6 +10,7 @@ type Area = {
 type Summary = {
   categories: Record<string, Area>;
   physical_status: string;
+  sampled_at?: number;
   catalog_state: Record<string, { objects: number; encoded_bytes: number }>;
 };
 type GCPlan = {
@@ -91,28 +92,30 @@ export default function StorageSettings({ project }: { project: string }) {
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    void Promise.all([
-      api<Summary>("/api/v5/storage/summary", options),
-      api<{ items: Backup[] }>(catalogPath, options),
-      api<Schedule>(catalogPath + "/schedule", options),
-      api<ProjectStorage>(
-        "/api/v5/projects/" + encodeURIComponent(project) + "/storage/summary",
-        options,
-      ),
-    ]).then(
-      ([storage, records, savedSchedule, currentProject]) => {
-        if (!controller.signal.aborted) {
-          setSummary(storage);
-          setBackups(records.items);
-          setSchedule(savedSchedule);
-          setInterval(savedSchedule.interval_hours);
-          setProjectStorage(currentProject);
-        }
-      },
-      (error: Error) => {
+    setFailure("");
+    setProjectStorage(undefined);
+    setSummary(undefined);
+    function load<T>(path: string, accept: (value: T) => void) {
+      const headers = path === "/api/v5/storage/summary"
+        ? { Prefer: tick ? "refresh-storage" : "observed-storage" }
+        : path === catalogPath ? { Prefer: "include-schedule" } : undefined;
+      void api<T>(path, { ...options, headers }).then(value => {
+        if (!controller.signal.aborted) accept(value);
+      }, (error: Error) => {
         if (!controller.signal.aborted) setFailure(error.message);
-      },
-    );
+      });
+    }
+    load<Summary>("/api/v5/storage/summary", setSummary);
+    function acceptSchedule(schedule: Schedule) {
+      setSchedule(schedule);
+      setInterval(schedule.interval_hours);
+    }
+    load<{ items: Backup[]; schedule?: Schedule }>(catalogPath, records => {
+      setBackups(records.items);
+      if (records.schedule) acceptSchedule(records.schedule);
+      else load<Schedule>(catalogPath + "/schedule", acceptSchedule);
+    });
+    load<ProjectStorage>("/api/v5/projects/" + encodeURIComponent(project) + "/storage/summary", setProjectStorage);
     return () => controller.abort();
   }, [project, tick]);
 
@@ -179,11 +182,21 @@ export default function StorageSettings({ project }: { project: string }) {
         <span role="status">{status}</span>
       </div>
       {failure && <p role="alert">{failure}</p>}
-      {!summary ? (
+      {!projectStorage && !failure && <p role="status">正在分批统计项目保留版本…</p>}
+          {projectStorage && (
+            <p>
+              本项目保留版本共引用 {projectStorage.objects} 个唯一对象，逻辑长度{" "}
+              {bytes(projectStorage.raw_bytes)}，数据库内联编码{" "}
+              {bytes(projectStorage.inline_encoded_bytes)}，外部文件编码{" "}
+              {bytes(projectStorage.file_encoded_bytes)}。
+            </p>
+          )}
+      {!summary && failure ? null : !summary ? (
         <p role="status">正在读取存储统计…</p>
       ) : (
         <>
           <h2>本地空间</h2>
+          {summary.sampled_at && <p>实例统计采样于 {new Date(summary.sampled_at * 1000).toLocaleString()}，可刷新查看最新占用。</p>}
           {summary.physical_status === "partial" && (
             <p role="status">部分路径暂时无法统计。</p>
           )}
@@ -212,14 +225,6 @@ export default function StorageSettings({ project }: { project: string }) {
             </table>
           </div>
           <p className="version-muted">小对象的内联内容已计入数据库文件。</p>
-          {projectStorage && (
-            <p>
-              本项目保留版本共引用 {projectStorage.objects} 个唯一对象，逻辑长度{" "}
-              {bytes(projectStorage.raw_bytes)}，数据库内联编码{" "}
-              {bytes(projectStorage.inline_encoded_bytes)}，外部文件编码{" "}
-              {bytes(projectStorage.file_encoded_bytes)}。
-            </p>
-          )}
         </>
       )}
       <section>

@@ -5,8 +5,6 @@ import json
 import httpx
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
-from jsonschema import Draft202012Validator, FormatChecker
-from mcp.types import CallToolResult, TextContent
 from starlette.requests import ClientDisconnect
 
 from .connector_source import ROOT  # noqa: F401 - make the connector available
@@ -53,6 +51,8 @@ async def rpc_request(request):
 
 
 def tool_reply(value, *, error=False):
+    from mcp.types import CallToolResult, TextContent
+
     serialized = json.dumps(value, ensure_ascii=False)
     return CallToolResult(
         isError=error, content=[TextContent(type="text", text=serialized)], structuredContent=value,
@@ -70,6 +70,8 @@ def install_site_mcp(app):
     # Resolve the same catalog as the stdio and Streamable HTTP server at runtime.
     @app.post("/api/v3/site-mcp", include_in_schema=False)
     async def site_mcp(request: Request):
+        from jsonschema import Draft202012Validator, FormatChecker
+
         from .mcp_gateway import TOOLS, APIBridge, GatewayError, public_projection
 
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":

@@ -7,7 +7,7 @@ and citation records as the raster editor. No private material is served statica
 
 import json
 import re
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -255,7 +255,16 @@ class InteractiveKnowledgeService:
         # must see changes made earlier in its own transaction.
         if not s.info.get("vks_read_only"):
             return None
-        return (actor, pid, frozenset(choices.items()))
+        # Many graph modules have different filters over one identical selection.
+        # Intern by exact mapping equality, never by mutable object identity.
+        snapshots = s.info.setdefault("vks_selection_keys", [])
+        for mapping, token in snapshots:
+            if mapping == choices:
+                return actor, pid, token
+        token = object()
+        if len(snapshots) < 16:
+            snapshots.append((dict(choices), token))
+        return actor, pid, token
 
     def _rows(self, s, actor, pid, choices, *, types=None, revision_ids=None, metadata_only=False):
         wanted = frozenset(types) if types is not None else None
@@ -268,7 +277,10 @@ class InteractiveKnowledgeService:
         candidates = choices.items()
         if requested is not None:
             candidates = [(eid, rid) for eid, rid in candidates if rid in requested]
-        if wanted is not None:
+        if wanted == {"document"} and "vks_catalog_documents" in s.info:
+            documents = s.info["vks_catalog_documents"]
+            candidates = [(eid, rid) for eid, rid in candidates if eid in documents]
+        elif wanted is not None:
             from .reading import chunks
 
             kinds = {}
@@ -291,7 +303,7 @@ class InteractiveKnowledgeService:
             else:
                 from .reading import lookup_batches
 
-                for batch in lookup_batches(s, [eid for eid, _ in candidates]):
+                for batch in lookup_batches(s, [eid for eid, _ in candidates], limit=20000):
                     kinds.update(s.execute(select(Entity.id, Entity.type).where(Entity.id.in_(batch))).all())
             candidates = [(eid, rid) for eid, rid in candidates if kinds.get(eid) in wanted]
         result = self._visible_rows(s, actor, pid, candidates, metadata_only=metadata_only)
@@ -307,8 +319,9 @@ class InteractiveKnowledgeService:
         # every chapter; project and entity/artifact ownership still apply.
         retained = s.info.setdefault("vks_prefetched", {})
         missing = [rid for _, rid in candidates if (Revision, rid) not in retained]
-        revisions = self.reader.reading.revision_rows(s, missing, metadata_only=True) if metadata_only else (
-            self.reader.reading.revision_rows(s, missing)
+        revisions = self.reader.reading.revision_rows(
+            s, missing, metadata_only=metadata_only,
+            joined=metadata_only and bool(s.info.get("vks_read_only")) and len(missing) <= 500,
         )
         retained.update({(Revision, r.id): r for r in revisions})
         complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
@@ -351,7 +364,10 @@ class InteractiveKnowledgeService:
         from .materials import COMPOSITION, ROOT, readable
         from .native_documents import complete_selection, package_documents, prepare_packages
 
-        installed = selected_roots(self.service, s, pid, choices)
+        installed = selected_roots(self.service, s, pid, choices, prototype_only=kind == "prototype")
+        if s.info.get("vks_catalog_inputs") and kind is None and package_id is None:
+            # Both navigation and native source hints use these same selected roots.
+            s.info.setdefault("vks_material_roots", {})[pid, frozenset(choices.items())] = tuple(installed)
         legacy_packages = select(Artifact).where(
             Artifact.project_id == pid, Artifact.relative_path == "offline/original.html"
         )
@@ -586,13 +602,31 @@ class InteractiveKnowledgeService:
         ], key=lambda item: item["name"])
 
     def catalog(self, actor, pid, aid=None, release_id=None, *, prototype_entry=None, page_ref=None, entry_binding=None):
-        with self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
+        with ExitStack() as builds, self.reader.reading.db() as s:
+            s.info["vks_read_batch"] = True
+            analysis, release = self.reader.baseline(s, actor, pid, aid, release_id, snapshot=True)
+            from .read_projections import generation, owner
+
+            key = None
+            if (aid and not release and prototype_entry is None and owner(self.service, actor)
+                    and all(self.reader.reading.permissions(s, actor, pid)) and (stamp := generation(s, pid, material=True))):
+                s.info["vks_skip_provenance_prefetch"] = True
+                self.service.projections.watch(actor, pid, aid)
+                key = [pid, aid, actor.id, sorted(actor.scopes), analysis.selection_version, stamp,
+                       self.service._can(s, actor, pid, "knowledge:edit")]
+                builds.enter_context(self.service.projections.building("catalog", key))
+                if cached := self.service.projections.get("catalog", key):
+                    return cached
             from .document_navigation import build_navigation
             from .graph_material import graph_evidence
             from .materials import primary
             from .native_documents import catalog_locations, index_modified
 
+            from .inference_pipeline import READ_SESSION
+
+            if key and READ_SESSION.get() is None:
+                s.info["vks_catalog_inputs"] = True
+            choices, _ = self.reader.full_selection(s, analysis, release, snapshot=True)
             packages = self._packages(s, actor, pid, choices, kind="prototype" if prototype_entry is not None else None)
             primary_id = primary(s, pid, choices)
             if not any((package.get("package_key") or package["id"]) == primary_id for package in packages):
@@ -614,6 +648,10 @@ class InteractiveKnowledgeService:
                     "prototype_only": True, "entry_page": page, "entry_binding_id": entry_binding,
                     "entry_binding": bindings[0] if len(bindings) == 1 else None,
                 }
+            # This session ends with catalog(). Never install a reduced ORM
+            # projection into a shared request or a writer.
+            if s.info.get("vks_catalog_inputs"):
+                s.info["vks_catalog_only"] = True
             rows = self._rows(s, actor, pid, choices, types={"document"}, metadata_only=True)
             normal = [(entity, revision) for entity, revision in rows if not graph_evidence(revision)]
             evidence = [(entity, revision) for entity, revision in rows if graph_evidence(revision)]
@@ -659,6 +697,8 @@ class InteractiveKnowledgeService:
                 "diagram_count": diagram_count,
                 "graph_documents": self.document_entries(s, evidence, native_locations, modified),
             }
+            if key and diagram_count is not None:
+                builds.callback(self.service.projections.put, "catalog", key, result)
         remember_document_counts(self.service, backfill)
         return result
 
@@ -1118,9 +1158,14 @@ class InteractiveKnowledgeService:
         section_keys = {row.id: row.metadata_json.get("document_key") for row in sections}
         return self._selected_citation_documents_for_keys(s, actor, pid, choices, section_keys)
 
-    def _selected_citation_documents_for_keys(self, s, actor, pid, choices, section_keys):
+    def _selected_citation_documents_for_keys(self, s, actor, pid, choices, section_keys, *, mapped_only=False):
         keys = {key for key in section_keys.values() if isinstance(key, str)}
         ids = self._document_selections(s, pid, choices, keys)
+        if mapped_only:
+            scoped = {eid: rid for eid, rid in choices.items() if rid in ids}
+            projected = self.reader.reading.inspection_rows(s, actor, pid, scoped, documents_only=True)
+            if projected is not None:
+                return self._citation_documents(s, projected, section_keys)
         cache = s.info.setdefault("vks_citation_document_rows", {})
         key = (actor, pid, frozenset(ids))
         scoped = s.info.get("vks_completion_batch") and s.bind.dialect.name == "sqlite"

@@ -216,6 +216,11 @@ def test_migration_blocks_same_draft_preview_until_stopped(assistant):
         migration.state = "cancelling"
         jid = migration.id
     assert get(web, pid, grant, "/reassociate/status", analysis_set_id=aid) == {"migrating": True}
+    with service.db() as s:
+        current = s.get(Analysis, aid).selection_version
+    assert get(web, pid, grant, "/reassociate/status", analysis_set_id=aid, include_selection=True) == {
+        "migrating": True, "selection_version": current,
+    }
     headers = _headers(grant, 0, "migration")
     headers.pop("If-Match", None)
     for endpoint, form in [

@@ -343,7 +343,8 @@ def read_graph_object(objects, session, release, graph_key, revision_id, payload
     raw = objects.read(payload_hash, session=session, row=catalog_row, limit=MAX_GRAPH_ARCHIVE_BYTES)
     try:
         parse = GRAPH_ARCHIVE.validate_json
-        if session.info.get("vks_graph_read_facts"):
+        if (session.info.get("vks_graph_read_facts") and not session.info.get("vks_inspection_batch")
+                and not session.info.get("vks_graph_comparison")):
             if len(raw) <= 128 * 1024:
                 parse = parse_progress_archive
             elif len(raw) <= 2 * 1024 * 1024:

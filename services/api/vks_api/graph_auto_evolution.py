@@ -1547,7 +1547,9 @@ def install_auto_evolution(app, graph_service, actor, envelope):
 
     @app.get(prefix, response_model=PrototypeEnvelope[AutoStatus | None])
     def latest_auto_graph(pid: UUID, analysis_set_id: UUID, request: Request, a: principal):
-        with graph_service.reading.db() as s:
+        from .graph_read_facts import read_facts
+
+        with graph_service.reading.db() as s, read_facts(s, str(pid), actor=a, aid=str(analysis_set_id)):
             service.require(s, a, str(pid), "knowledge:edit")
             row = s.scalar(select(Job).where(Job.project_id == str(pid), Job.created_by == a.id, Job.kind == JOB_KIND,
                 Job.input_json["auto_graph"]["source"].as_string().is_not(None),
@@ -1574,7 +1576,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             ):
                 if row:
                     _authorize_auto_job(service, s, a, str(pid), row)
-                snapshot = graph_snapshot(s, a, str(pid), str(analysis_set_id))
+                snapshot = graph_snapshot(s, a, str(pid), str(analysis_set_id), service)
                 if snapshot:
                     if brief:
                         return envelope(request, None, graph_snapshot=snapshot, graph_receipt_available=bool(row))
@@ -1583,7 +1585,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             status = _status(service, s, a, str(pid), row, meta=meta) if row else None
             # Revalidate a retained management summary even when a different
             # session changed the workspace without producing a new auto job.
-            if snapshot := graph_snapshot(s, a, str(pid), str(analysis_set_id)):
+            if snapshot := graph_snapshot(s, a, str(pid), str(analysis_set_id), service):
                 meta["graph_snapshot"] = snapshot
             return envelope(request, status, **meta)
 

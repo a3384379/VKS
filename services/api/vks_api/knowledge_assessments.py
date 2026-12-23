@@ -317,7 +317,14 @@ def prefetch_receipts(service, s, actor, pid, ids, *, check_quotes=False):
 
             visible = [row for row in rows if row.project_id == pid and service._visible_revision(s, actor, pid, row)]
             DocumentService.prefetch_section_members(s, ((s.get(Entity, row.entity_id), row) for row in visible))
-            reading.preload_document_bodies(s, (row for row in visible if row.id in quotes))
+            # Legacy documents without a declaration sidecar need a content
+            # check for embeds. Load their catalog rows with the cited quotes.
+            reading.preload_document_bodies(s, (
+                row for row in visible if row.id in quotes or (
+                    row.metadata_json.get("section_revision_ids") is not None
+                    and row.metadata_json.get("reference_sidecar", {}).get("declarations") is None
+                )
+            ))
         if facts and (missing := releases - facts.releases.keys()):
             facts.prepare_history(s, missing, selections=False)
 
@@ -443,7 +450,11 @@ def _project_receipt(service, s, actor, pid, assessment_id):
             raise _stale()
         _current_refs(service, s, actor, pid, record["used_evidence"])
         if receipt["origin"] == "service_model":
-            model = model_fingerprint(gap_model_config(service, actor, pid, session=s))
+            fingerprints = s.info.setdefault("vks_receipt_models", {}) if s.info.get("vks_read_only") else {}
+            key = actor, pid
+            if key not in fingerprints:
+                fingerprints[key] = model_fingerprint(gap_model_config(service, actor, pid, session=s))
+            model = fingerprints[key]
             if model != receipt["model_config_fingerprint"]:
                 raise _stale()
     except DomainError as error:

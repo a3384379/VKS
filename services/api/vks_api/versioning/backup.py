@@ -723,11 +723,13 @@ def latest_backup_manifest_status(service, actor):
     return {"status": "verified", "created_at": row.created_at}
 
 
-def newest_records(service, actor):
+def newest_records(service, actor, *, session=None):
+    from contextlib import nullcontext
+
     _owner(service, actor)
     from ..reading import ReadingService
 
-    with ReadingService(service).db() as s:
+    with (nullcontext(session) if session is not None else ReadingService(service).db()) as s:
         return [
             {
                 name: getattr(row, name)

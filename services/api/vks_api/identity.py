@@ -335,12 +335,16 @@ def project_grants(service, session, actor, project_id):
     if actor.human and (readonly or session.bind.dialect.name == "sqlite") and not internal_writer:
         # Retain the joined rows while the standard identity and scope checks
         # run. No decision is reused across transactions.
-        joined = session.execute(
-            select(Project, Member, UserIdentity)
-            .outerjoin(Member, (Member.project_id == Project.id) & (Member.user_id == actor.id))
-            .outerjoin(UserIdentity, UserIdentity.id == actor.id)
-            .where(Project.id == project_id)
-        ).first()
+        joined = session.info.get("vks_grant_rows", {}).get(
+            (session.get_transaction(), actor.id, project_id)
+        ) if readonly else None
+        if joined is None:
+            joined = session.execute(
+                select(Project, Member, UserIdentity)
+                .outerjoin(Member, (Member.project_id == Project.id) & (Member.user_id == actor.id))
+                .outerjoin(UserIdentity, UserIdentity.id == actor.id)
+                .where(Project.id == project_id)
+            ).first()
         project = joined[0] if joined else None
     else:
         project = session.get(Project, project_id) if internal_writer else session.scalar(query)
@@ -372,10 +376,12 @@ def project_grants(service, session, actor, project_id):
     return project, frozenset(grants)
 
 
-def authorize_project(service, session, actor, project_id, scope):
+def authorize_project(service, session, actor, project_id, scope, *, include_scopes=False):
     project, grants = project_grants(service, session, actor, project_id)
     if scope not in actor.scopes or scope not in grants:
         raise _error("VKS_FORBIDDEN", f"需要 {scope} 权限", 403)
+    if include_scopes:
+        return project, frozenset(grants).intersection(actor.scopes)
     return project
 
 
@@ -392,13 +398,20 @@ def user_dto(service, identity):
 
 
 def session_data(service, actor):
-    with service.db() as session:
+    from .reading import ReadingService
+
+    with ReadingService(service).db() as session:
         if actor.human:
+            pairs = session.execute(
+                select(UserIdentity, Member).outerjoin(
+                    Member, (Member.user_id == UserIdentity.id) & (Member.status == "active")
+                ).where(UserIdentity.id == actor.id)
+            ).all()
             identity = _active_identity(service, session, actor.id)
             profile = user_dto(service, identity)
             permissions = {
                 m.project_id: sorted(member_permissions(service, session, m))
-                for m in session.scalars(select(Member).where(Member.user_id == actor.id, Member.status == "active"))
+                for _, m in pairs if m is not None
             }
         else:
             profile, permissions = {"display_name": "MCP 客户端", "instance_admin": False}, {}

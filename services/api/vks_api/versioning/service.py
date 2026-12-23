@@ -261,6 +261,8 @@ class VersionService:
                 release_id = s.scalar(select(Release.id).where(
                     Release.id == project.current_release_id, Release.project_id == pid, _active_release(),
                 ))
+                if not release_id:
+                    return {}
             elif selector in ("latest_saved", "recent_baseline"):
                 release_id = s.scalar(
                     select(Release.id)
@@ -341,6 +343,11 @@ class VersionService:
             category = change_domain_expression()
 
             def totals():
+                from ..reading import cached_read
+
+                return cached_read(s, "vks_history_totals", (pid, actor.id, kind, query), compute_totals)
+
+            def compute_totals():
                 groups = with_change_entity(
                     select(category, func.count(func.distinct(feed.c.identity)))
                     .select_from(feed)

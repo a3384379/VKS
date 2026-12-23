@@ -24,6 +24,12 @@ def test_combined_management_matches_full_and_stale_targets_without_duplicates(m
     assert response.status_code == 200, response.text
     page = response.json()["data"]
     combined = web.get(path, params=params, headers={"Prefer": "include-scan"}).json()["data"]
+    lazy = web.get(path, params=params, headers={"Prefer": "include-scan-lazy"}).json()["data"]
+    absent = lazy.pop("without_definitions")
+    assert set(absent) == {k for k, value in combined["reference_sources"].items() if "]:" not in value}
+    assert lazy == {**combined, "reference_sources": {
+        k: value for k, value in combined["reference_sources"].items() if k not in absent
+    }}
     assert {k: combined[k] for k in page} == page
     assert "scan" in combined and "scan" not in page
     for revision, content in combined["reference_sources"].items():

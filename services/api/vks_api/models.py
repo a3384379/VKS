@@ -114,7 +114,10 @@ class Analysis(Identified, Base):
 
 class Artifact(Identified, Base):
     __tablename__ = "artifact"
-    __table_args__ = (UniqueConstraint("project_id", "snapshot_id", "relative_path"),)
+    __table_args__ = (
+        UniqueConstraint("project_id", "snapshot_id", "relative_path"),
+        Index("ix_artifact_scope_facts", "id", "project_id"),
+    )
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     snapshot_id: Mapped[str] = mapped_column(String(36))
     relative_path: Mapped[str] = mapped_column(Text)

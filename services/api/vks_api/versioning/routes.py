@@ -603,6 +603,9 @@ def install_versioning(app, service, actor, envelope):
 
     @app.get("/api/v5/storage/summary")
     def storage_summary(request: Request, a: ActorDep):
+        preference = request.headers.get("prefer")
+        if preference in ("observed-storage", "refresh-storage"):
+            return envelope(request, storage.observed_summary(a, refresh=preference == "refresh-storage"))
         return envelope(request, storage.summary(a))
 
     @app.get(base + "/storage/summary")
@@ -637,6 +640,12 @@ def install_versioning(app, service, actor, envelope):
 
     @app.get("/api/v5/backups")
     def backups(request: Request, a: ActorDep):
+        if request.headers.get("prefer") == "include-schedule":
+            from ..reading import ReadingService
+
+            with ReadingService(service).db() as session:
+                return envelope(request, {"items": newest_records(service, a, session=session),
+                                          "schedule": schedule.read(service, a, session=session)})
         return envelope(request, {"items": newest_records(service, a)})
 
     @app.post("/api/v5/backups", status_code=202)

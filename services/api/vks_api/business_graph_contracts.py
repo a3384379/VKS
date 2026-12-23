@@ -243,6 +243,8 @@ class GraphNodeResult(GraphRecord):
 
 class GraphSummary(GraphRecord):
     initial_scene: GraphScenarioResult | None = None
+    initial_node: GraphNodeResult | None = None
+    initial_gaps: list[GraphGapState] | None = None
     graph_key: GraphKey
     title: GraphLabel
     menu: GraphMenu
@@ -313,7 +315,8 @@ class GraphReviewReceipt(GraphRecord):
     auto_evolution_triggered: Literal[False] = False
 
 
-class GraphGapOverviewItem(GraphGapState):
+class GraphGapReview(GraphGapState):
+    """Status and review evidence shared by comparison and the full overview."""
     review_conflict: GraphConflict | None = Field(default=None, exclude_if=lambda v: v is None)
     review_history: list[ReviewEvent] = Field(default_factory=list, exclude_if=lambda v: not v)
     first_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -324,6 +327,9 @@ class GraphGapOverviewItem(GraphGapState):
     gap_id: GraphDigest | None = Field(default=None, exclude_if=lambda v: v is None)
     review_reason: Literal["scope_changed", "proof_changed", "missing_answer", "conflicting_proofs", "undetermined"] | None = Field(default=None, exclude_if=lambda v: v is None)
     auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class GraphGapOverviewItem(GraphGapReview):
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText
     locations: list[GraphGapLocation]
@@ -389,6 +395,21 @@ class GraphGapOverview(GraphRecord):
     gap_count: int
     closed_gap_count: int
     modules: list[GraphGapOverviewModule]
+
+
+class GraphGapChange(GraphRecord):
+    graph_key: GraphKey
+    label: GraphLabel
+    before: GraphGapReview
+    gap: GraphGapReview
+
+
+class GraphGapComparison(GraphRecord):
+    analysis_set_id: UUID
+    release_id: UUID
+    matched: int
+    unmatched: int
+    changed: list[GraphGapChange]
 
 
 class WorkspaceGraphMenu(GraphRecord):

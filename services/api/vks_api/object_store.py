@@ -257,6 +257,9 @@ class ObjectStore:
 
     def iter_bytes(self, key, *, session=None, limit=None, row=None):
         """Yield bounded chunks. A consumer must exhaust the iterator to verify the raw hash."""
+        from .read_metrics import observe
+
+        observe("objects")
         key = _valid(key)
         if row is None and session is None and not self.legacy_path(key).exists():
             session = self.current.get()
@@ -268,6 +271,9 @@ class ObjectStore:
             row = session.get(ObjectCatalog, key)
         digest = hashlib.sha256()
         with self._raw_stream(key, row) as (stream, expected_size):
+            observe("raw_bytes", expected_size)
+            if row is not None and row.codec == "zstd":
+                observe("decompressions")
             if limit is not None and expected_size > limit:
                 raise ObjectLimitExceeded("Object exceeds the read limit")
             remaining = expected_size

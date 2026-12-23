@@ -1528,20 +1528,30 @@ def _index_data(service, s, analysis, release, *, condition=None, metadata_only=
         return "not_available", None, [], {}
     if not analysis:
         return "not_available", None, [], {}
-    header = s.get(DocumentReferenceGeneration, analysis.id)
+    from .models import InputEpoch
+
+    header, token, count = s.execute(
+        select(DocumentReferenceGeneration, select(InputEpoch.token).where(InputEpoch.id == 1).scalar_subquery(),
+               select(func.count()).select_from(DocumentReferenceIndex)
+               .where(DocumentReferenceIndex.analysis_set_id == analysis.id).scalar_subquery())
+        .where(DocumentReferenceGeneration.analysis_set_id == analysis.id)
+    ).first() or (None, None, 0)
     if header is None:
         state = "building" if _pending_rebuild(s, analysis) else "not_available"
         return state, None, [], {}
-    facts = _selection_facts(s, analysis)
-    if header.scope_fingerprint != _input_fingerprint(analysis, facts):
+
+    def fingerprint():
+        return _input_fingerprint(analysis, _selection_facts(s, analysis))
+
+    if metadata_only and token and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite":
+        # Cache the digest, never the decision or the reference generation.
+        # Both header and actual row count come from this transaction.
+        key = [RESOLVER_VERSION, analysis.project_id, analysis.id, token]
+        actual = service.projections.read("reference-input", key, fingerprint)
+    else:
+        actual = fingerprint()
+    if header.scope_fingerprint != actual:
         return "building", None, [], {}
-    count = s.scalar(
-        select(func.count())
-        .select_from(DocumentReferenceIndex)
-        .where(
-            DocumentReferenceIndex.analysis_set_id == analysis.id,
-        )
-    )
     if count != header.reference_count:
         return "error", None, [], {}
     if metadata_only:

@@ -62,6 +62,16 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
             return {}
 
     selected = set(choices.values())
+    from .document_references import _revisions_without_body
+
+    deferred = {str(rid) for ref in visible.values()
+                for rid in (ref.document_revision_id, ref.section_revision_id) if str(rid) not in selected}
+    rows = _revisions_without_body(s, deferred)
+    current_rows = _revisions_without_body(s, {choices[row.entity_id] for row in rows.values() if row.entity_id in choices})
+    section_ids = {str(ref.section_revision_id) for ref in visible.values()}
+    section_ids.update(choices[r.entity_id] for r in rows.values() if r.id in section_ids and r.entity_id in choices)
+    graphs.reading.preload_document_bodies(s, (r for r in (*rows.values(), *current_rows.values())
+                                               if r.project_id == pid and r.id in section_ids))
     candidates = {}
     for key, ref in visible.items():
         did, sid = str(ref.document_revision_id), str(ref.section_revision_id)

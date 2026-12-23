@@ -244,6 +244,16 @@ def graph_read_root(s, pid, release_id, aid):
     if release_id:
         release = s.get(Release, release_id)
         return release.root_hash if release and release.project_id == pid else None
+    if aid and s.info.get("vks_read_only"):
+        cache = s.info.setdefault("vks_workspace_graph_roots", {})
+        if (pid, aid) not in cache:
+            rows = s.execute(select(StudioWorkspace, ProjectHead, ProjectCommit)
+                             .join(ProjectHead, ProjectHead.project_id == StudioWorkspace.project_id)
+                             .join(ProjectCommit, ProjectCommit.id == ProjectHead.head_commit_id)
+                             .where(StudioWorkspace.project_id == pid, StudioWorkspace.analysis_set_id == aid,
+                                    ProjectCommit.project_id == pid)).first()
+            cache[pid, aid] = rows[2].root_hash if rows else None
+        return cache[pid, aid]
     workspace = s.get(StudioWorkspace, pid) if aid else None
     head = s.get(ProjectHead, pid) if workspace and workspace.analysis_set_id == aid else None
     commit = s.get(ProjectCommit, head.head_commit_id) if head else None

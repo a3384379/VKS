@@ -97,6 +97,12 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
     from .reading import ReadingService, artifact_policy, chunks
 
     documents = {}
+    compact = s.bind.dialect.name == "sqlite" and s.info.get("vks_read_only")
+    from sqlalchemy import func
+    metadata_fields = (
+        func.json_type(Revision.metadata_json, "$.section_revision_ids"),
+        Revision.metadata_json["section_revision_ids"], Revision.metadata_json["section_count"].as_integer(),
+    ) if compact else (Revision.metadata_json,)
     ids = [choices.get(eid) for eid in document_ids]
     if any(rid is None for rid in ids):
         return False
@@ -107,7 +113,7 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
                 Revision.entity_id,
                 Revision.project_id,
                 Revision.artifact_id,
-                Revision.metadata_json,
+                *metadata_fields,
                 Entity.project_id,
                 Entity.type,
                 Entity.stable_key,
@@ -117,8 +123,12 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
             .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
             .where(Revision.id.in_(batch))
         )
-        documents.update({row[0]: row for row in s.execute(query)})
-    members = set()
+        for row in s.execute(query):
+            if compact:
+                data = {} if row[4] is None else {"section_revision_ids": row[5], "section_count": row[6]}
+                row = (*row[:4], data, *row[7:])
+            documents[row[0]] = row
+    members = {}
     for eid in document_ids:
         row = documents.get(choices[eid])
         if not row:
@@ -137,7 +147,12 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
             or metadata.get("section_count") != len(mapping)
         ):
             return False
-        members.update(mapping)
+        # An exact section mapping cannot assign a revision to conflicting
+        # document keys or artifacts. Keep only that shared expected pair.
+        expected = artifact_id, _key
+        for rid in mapping:
+            if members.setdefault(rid, expected) != expected:
+                return False
     if permissions is not None and not all(permissions):
         for batch in chunks({row[3] for row in documents.values() if row[3]}):
             artifacts = list(s.scalars(select(Artifact).where(Artifact.id.in_(batch), Artifact.project_id == pid)))
@@ -147,8 +162,10 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
                 for art in artifacts
             ):
                 return False
+    keep = s.info.get("vks_read_only") and permissions and all(permissions)
     chapters = {}
-    from .reading import lookup_batches
+    seen = 0
+    from .reading import lookup_batches, revision_batch_filter
 
     for batch in lookup_batches(s, members):
         query = (
@@ -165,42 +182,31 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
             )
             .join(Entity, Entity.id == Revision.entity_id)
             .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
-            .where(Revision.id.in_(batch))
+            .where(revision_batch_filter(s, batch))
         )
-        chapters.update({row[0]: row for row in s.execute(query)})
-    for eid in document_ids:
-        document = documents[choices[eid]]
-        identities = set()
-        for rid in document[4]["section_revision_ids"]:
-            row = chapters.get(rid)
-            if not row:
+        for rid, entity_id, rpid, artifact, key, digest, epid, kind, apid in s.execute(
+            query.execution_options(yield_per=128)
+        ):
+            expected = members[rid]
+            # A single-valued selection plus unique revision IDs also proves
+            # distinct section identities. Reject missing rows after streaming.
+            if (rpid != pid or epid != pid or kind != "section" or (artifact and apid != pid)
+                    or (artifact, key) != expected or choices.get(entity_id) != rid):
                 return False
-            _rid, entity_id, rpid, artifact_id, document_key, _digest, epid, kind, apid = row
-            if (
-                rpid != pid
-                or epid != pid
-                or kind != "section"
-                or artifact_id != document[3]
-                or (artifact_id and apid != pid)
-                or document_key != document[7]
-                or choices.get(entity_id) != rid
-                or entity_id in identities
-            ):
-                return False
-            identities.add(entity_id)
-    if s.info.get("vks_read_only") and permissions and all(permissions):
-        checked = s.info.setdefault(("vks_mapped_chapters", pid), {})
-        checked.update({
-            rid: (eid, artifact_id, digest, key)
-            for rid, eid, _, artifact_id, key, digest, *_ in chapters.values()
-        })
+            seen += 1
+            if keep:
+                chapters[rid] = (entity_id, expected[0], digest, expected[1])
+    if seen != len(members):
+        return False
+    if keep:
+        s.info.setdefault(("vks_mapped_chapters", pid), {}).update(chapters)
     return True
 
 
 def prepare_packages(service, s, actor, pid, choices, packages):
     """Validate the union once. A failed union falls back to per-package checks."""
     from .materials import ROOT
-    from .reading import ReadingService, lookup_batches
+    from .reading import ReadingService, lookup_batches, lookup_ids
 
     if not s.info.get("vks_read_only") or len(packages) < 2:
         return set()
@@ -215,7 +221,8 @@ def prepare_packages(service, s, actor, pid, choices, packages):
     for batch in lookup_batches(s, members):
         for rid, owner, eid, project, kind in s.execute(
             select(Revision.id, Revision.project_id, Revision.entity_id, Entity.project_id, Entity.type)
-            .outerjoin(Entity, Revision.entity_id == Entity.id).where(Revision.id.in_(batch))
+            .outerjoin(Entity, Revision.entity_id == Entity.id).where(Revision.id.in_(lookup_ids(s, batch)))
+            .execution_options(yield_per=128)
         ):
             if owner == pid:
                 found[rid] = eid if project == pid and kind == "document" else None
@@ -228,9 +235,22 @@ def prepare_packages(service, s, actor, pid, choices, packages):
         if valid:
             documents.update(found[rid] for rid in ids if found[rid])
             allowed.add(package)
+    cached = _package_members(s)
+    for package in allowed:
+        ids = groups[package]
+        cached[pid, package, ids] = tuple(found[rid] for rid in dict.fromkeys(ids) if found[rid])
     if _complete_mapped_selection(s, pid, choices, documents, permissions=permissions):
         return allowed
     return set()
+
+
+def _package_members(s):
+    transaction = s.get_transaction()
+    state = s.info.get("vks_package_document_members")
+    if not state or state[0] is not transaction:
+        state = (transaction, {})
+        s.info["vks_package_document_members"] = state
+    return state[1]
 
 
 def package_documents(s, pid, package):
@@ -241,12 +261,7 @@ def package_documents(s, pid, package):
     cached = None
     key = None
     if s.info.get("vks_read_only"):
-        transaction = s.get_transaction()
-        state = s.info.get("vks_package_document_members")
-        if not state or state[0] is not transaction:
-            state = (transaction, {})
-            s.info["vks_package_document_members"] = state
-        cached = state[1]
+        cached = _package_members(s)
         key = (pid, package.id, tuple(members))
         if key in cached:
             return list(cached[key])
