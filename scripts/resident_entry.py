@@ -18,6 +18,13 @@ def smoke():
         link = folder / "test.lnk"
         app = resident_gui.Window(root, folder, link)
         root.update()
+        assert app.port is None
+        app.use_proxy.set(True)
+        app.save_network()
+        assert app.port == resident_gui.load_port(folder) == "7897"
+        app.use_proxy.set(False)
+        app.save_network()
+        assert app.port is None and resident_gui.load_port(folder) is None
         resident_windows.startup(True, link)
         assert link.exists()
         resident_windows.startup(False, link)

@@ -8,6 +8,7 @@ from uuid import UUID
 
 import httpx
 
+from .collector_http import collector_proxy
 from .sync import atomic_private
 
 
@@ -18,7 +19,7 @@ class ResidentClient:
     The caller owns scheduling and credential storage.
     """
 
-    def __init__(self, origin, source_id, token, *, verify=True, transport=None):
+    def __init__(self, origin, source_id, token, *, verify=True, transport=None, proxy_port=None):
         parsed = urlsplit(origin)
         if (
             parsed.scheme != "https"
@@ -33,7 +34,9 @@ class ResidentClient:
         self.binding = sha256(f"{UUID(source_id)}/{token}".encode()).hexdigest()
         self.executor = secrets.token_hex(16)
         self.lease = ""
-        self.http = httpx.Client(
+        self._origin = origin
+        self._proxy = collector_proxy(origin, proxy_port)
+        self._options = dict(
             base_url=f"{origin.rstrip('/')}/api/v3/collector/{UUID(source_id)}/",
             headers={"Authorization": "Bearer " + token},
             follow_redirects=False,
@@ -42,6 +45,17 @@ class ResidentClient:
             transport=transport,
             timeout=httpx.Timeout(90, connect=10),
         )
+
+        self.http = httpx.Client(proxy=self._proxy, **self._options)
+
+    def set_proxy_port(self, port):
+        # Only between ticks, after the upload and its renewal thread have finished.
+        proxy = collector_proxy(self._origin, port)
+        if proxy != self._proxy:
+            previous = self.http
+            self.http = httpx.Client(proxy=proxy, **self._options)
+            self._proxy = proxy
+            previous.close()
 
     def close(self):
         self.http.close()

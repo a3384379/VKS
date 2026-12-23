@@ -136,7 +136,8 @@ def synchronize(client, state, path, directory, stop, *, reader=read_windows_htm
 
 
 class Watch:
-    def __init__(self, client, path, kind, directory, report, *, reader=read_windows_html):
+    def __init__(self, client, path, kind, directory, report, *, reader=read_windows_html, proxy_port=None):
+        self.proxy_port = proxy_port
         self.client, self.path, self.kind = client, Path(path), kind
         self.directory = directory
         self.report, self.reader = report, reader
@@ -251,6 +252,8 @@ class Watch:
             while not self.stop.is_set():
                 self.wake.clear()
                 try:
+                    if self.proxy_port is not None:
+                        self.client.set_proxy_port(self.proxy_port())
                     delay = self.tick()
                     failures = 0
                 except Exception as exc:  # noqa: BLE001 - isolate each worker and never log secrets or local paths

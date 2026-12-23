@@ -62,3 +62,9 @@ VKS_COLLECTOR_ONLY=1 VKS_RESIDENT_SYNC=1 VKS_STUDIO_PORT=5193 VKS_SITES_GATEWAY_
 - 在 Mac 网关启用 VKS_RESIDENT_SYNC=1，设置 VKS_COLLECTOR_PROOF_FILE 指向独立的私有文件，内含随机 32 字节的小写十六进制表示。只将该值配置到设备 Worker 的 RELAY_KEY 机密。网关的证明路径只回答随机挑战，不读取业务数据。
 - 将两条到该网关的 HTTPS 隧道地址设置为设备 Worker 的 PRIMARY、STANDBY 机密。发送凭据前并行核验两条通道的主机名及随机挑战签名，仅向一个通过核验的通道发出写请求。没有通过核验的通道时返回 503，交由设备按原有断网恢复逻辑处理。
 - Studio 的 VKS_COLLECTOR_ORIGIN 填独立 Worker 固定地址。临时隧道地址变化后需更新 Worker 对应机密并重新发布。两条同时变化时，更新前会暂时离线，已配对设备不用改地址。平台的单请求大小限制仍适用。
+
+### Windows 本机代理
+
+默认直连。使用 Clash Verge 等本机 HTTP 代理时，在采集器主窗口勾选「采集入口使用本机 HTTP 代理」，填写实际 HTTP 或混合端口（预填 7897），点击「保存网络设置」，再添加文件。取消勾选并保存可恢复直连。已停止的来源可选中后点「立即检查」。正在传输的批次结束后才应用新设置。
+
+端口单独保存在当前用户采集器目录的 proxy.port。只有 https://vks-collector.tianmens.chatgpt.site 的配对、心跳及同步使用 127.0.0.1 的 HTTP CONNECT 代理。其他自建入口仍直连。保持 HTTPS 校验，忽略环境代理，不跟随重定向，代理失败时不回退直连。无需修改系统代理、TUN、设备凭据或同步计划。

@@ -9,6 +9,7 @@ import httpx
 
 from packages.analyzers.vks_ingest import MAX_TRANSPORT_BYTES
 
+from .collector_http import collector_proxy
 from .windows_files import read_windows_html
 
 
@@ -32,7 +33,7 @@ def parse_code(text):
     return fixed_origin("https://" + host), str(UUID(sid)), key
 
 
-def redeem(code, path, *, reader=read_windows_html, transport=None, verify=True):
+def redeem(code, path, *, reader=read_windows_html, transport=None, verify=True, proxy_port=None):
     origin, sid, key = parse_code(code)
     if not path.is_absolute() or path.suffix.lower() not in (".html", ".htm"):
         raise ValueError("请选择 HTML 文件")
@@ -48,6 +49,7 @@ def redeem(code, path, *, reader=read_windows_html, transport=None, verify=True)
         raise ValueError("必须验证 HTTPS")
     # No file contents or long-lived token are sent in this step.
     with httpx.Client(
+        proxy=collector_proxy(origin, proxy_port),
         verify=verify, transport=transport, trust_env=False, follow_redirects=False, timeout=15
     ) as client:
         response = client.post(

@@ -11,6 +11,7 @@ import httpx
 import pywintypes
 
 from . import resident_windows as windows
+from .collector_http import load_port, save_port
 from .pairing import parse_code, redeem
 from .resident import ResidentClient
 from .resident_watch import Watch
@@ -32,6 +33,21 @@ class Window:
         ttk.Label(frame, text="沿用 Studio 中各来源的同步计划。关闭窗口后继续运行，点击托盘图标可重新打开。").pack(
             anchor="w", pady=8
         )
+        network = ttk.Frame(frame)
+        network.pack(fill="x", pady=(0, 8))
+        try:
+            port = load_port(directory)
+        except (OSError, ValueError):
+            port = ""
+        self.port = port
+        self.use_proxy = tk.BooleanVar(value=port is not None)
+        self.port_input = tk.StringVar(value=port or "7897")
+        self.network_status = tk.StringVar()
+        self.show_network()
+        ttk.Checkbutton(network, text="采集入口使用本机 HTTP 代理  127.0.0.1", variable=self.use_proxy).pack(side="left")
+        ttk.Entry(network, width=6, textvariable=self.port_input).pack(side="left", padx=4)
+        ttk.Button(network, text="保存网络设置", command=self.save_network).pack(side="left")
+        ttk.Label(network, textvariable=self.network_status).pack(side="left", padx=8)
         self.table = ttk.Treeview(
             frame, columns=("kind", "path", "status"), show="headings", selectmode="browse", height=7
         )
@@ -52,6 +68,26 @@ class Window:
             except PROFILE_ERRORS:
                 self.table.insert("", "end", iid=path.stem, values=("—", path.stem, "记录无法读取，请重新配对"))
         root.after(300, self.refresh)
+
+    def show_network(self):
+        status = "直连" if self.port is None else f"代理端口 {self.port}" if self.port else "配置异常，请重新保存"
+        self.network_status.set(status)
+
+    def save_network(self):
+        port = self.port_input.get().strip() if self.use_proxy.get() else None
+        try:
+            save_port(self.directory, port)
+        except ValueError:
+            messagebox.showerror("代理端口无效", "请输入 1 到 65535 之间的端口号。", parent=self.root)
+            return
+        except OSError:
+            messagebox.showerror("网络设置未保存", "请检查采集器配置目录权限。", parent=self.root)
+            return
+        self.port = port
+        self.show_network()
+        for worker, thread in self.workers.values():
+            if thread.is_alive():
+                worker.wake.set()
 
     def toggle(self):
         try:
@@ -77,7 +113,8 @@ class Window:
         sid = data["source_id"]
         client = ResidentClient(data["origin"], sid, data["token"])
         worker = Watch(
-            client, data["path"], data["kind"], self.directory / sid, lambda msg: self.messages.put((sid, msg))
+            client, data["path"], data["kind"], self.directory / sid, lambda msg: self.messages.put((sid, msg)),
+            proxy_port=lambda: self.port,
         )
         thread = Thread(target=worker.run, daemon=True)
         self.workers[sid] = (worker, thread)
@@ -107,6 +144,9 @@ class Window:
             self.table.delete(sid)
 
     def add(self):
+        if self.port == "" or self.port != (self.port_input.get().strip() if self.use_proxy.get() else None):
+            messagebox.showerror("网络设置", "请先保存网络设置。", parent=self.root)
+            return
         dialog = tk.Toplevel(self.root)
         dialog.title("添加常驻采集文件")
         dialog.transient(self.root)
@@ -162,7 +202,15 @@ class Window:
 
             def prepare():
                 try:
-                    result.put(redeem(text, file))
+                    result.put(redeem(text, file, proxy_port=self.port))
+                except httpx.HTTPStatusError as exc:
+                    status = exc.response.status_code
+                    if status == 403:
+                        result.put("采集入口拒绝访问（403），请检查网络设置和代理规则。")
+                    else:
+                        result.put(f"配对请求失败（{status}），请核对文件名和配对码有效期。")
+                except httpx.TransportError:
+                    result.put("无法连接采集入口，请检查网络设置、代理端口和代理运行状态。")
                 except (httpx.HTTPError, *PROFILE_ERRORS):
                     result.put(None)
 
@@ -174,6 +222,9 @@ class Window:
                     return
                 button.configure(state="normal", text="配对并开始同步")
                 dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+                if isinstance(data, str):
+                    messagebox.showerror("配对未完成", data, parent=dialog)
+                    return
                 if not data:
                     messagebox.showerror(
                         "配对未完成", "请检查连接、文件名和配对码有效期。原配对未切换。", parent=dialog
