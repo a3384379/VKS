@@ -15,7 +15,7 @@ import {
   Settings2,
   Square,
 } from "lucide-react";
-import { api, bytes, date, mutation } from "../../web/src/api";
+import { api, bytes, mutation } from "../../web/src/api";
 import { uploadMaterialFiles } from "./materialUpload";
 import {
   checkTextFiles,
@@ -35,7 +35,6 @@ import { useDirectories } from "./DirectorySession";
 import "./MaterialSync.css";
 
 type Status = {
-  resident?: boolean;
   checked?: string;
   applied?: string;
   seen?: string;
@@ -85,7 +84,7 @@ function changeSummary(record: Source["history"][number], prototype: boolean) {
 
 type Kind = "documents" | "prototype";
 type Target = { id: string; revision_id: string; name: string; count: number; kind: Kind; format: string };
-type Overview = { installer?: boolean; draft: string; packages: Target[]; sources: Source[] };
+type Overview = { draft: string; packages: Target[]; sources: Source[] };
 const htmlOnly = (p: Target) => p.kind === "prototype" || p.format === "html-document";
 type Change = {
   path: string;
@@ -100,6 +99,11 @@ type Form = { package_id: string; source_id?: string; settings: Settings };
 const scanTime = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
+
+function localSyncTime(value?: string) {
+  const at = Date.parse(value || "");
+  return Number.isFinite(at) ? scanTime.format(at) : "—";
+}
 
 const schedules = { watch: "文件稳定后", interval: "定时检查", daily: "每天指定时间", weekly: "每周", monthly: "每月" };
 const days = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
@@ -492,7 +496,6 @@ export function MaterialSync({
               })
             }
             {...{ project, base, analysis, source, target, reload, onSaved }}
-            installer={data.installer}
             draft={data.draft}
             controls={(locked) => (
               <div className="ms-row">
@@ -536,7 +539,6 @@ export function MaterialSync({
 }
 
 function SourcePanel({
-  installer,
   project,
   analysis,
   source,
@@ -547,7 +549,6 @@ function SourcePanel({
   onSaved,
   controls,
 }: {
-  installer?: boolean;
   project: string;
   analysis: string;
   source: Source;
@@ -559,14 +560,6 @@ function SourcePanel({
   controls: (locked: boolean) => React.ReactNode;
 }) {
   const [tab, setTab] = useState<"manual" | "device" | "history">("device");
-  const [downloadFor, setDownloadFor] = useState<"windows" | "mac" | null>(null);
-  const [collectorOrigin, setCollectorOrigin] = useState("");
-  const [secret, setSecret] = useState("");
-  useEffect(() => {
-    if (!secret) return;
-    const timer = window.setTimeout(() => setSecret(""), 300000);
-    return () => window.clearTimeout(timer);
-  }, [secret]);
   const [batch, setBatch] = useState<Batch>();
   const [plan, show] = useState<Plan>();
   const [mapping, map] = useState<Record<string, string>>({});
@@ -578,12 +571,7 @@ function SourcePanel({
   const [working, setBusy] = useState(false);
   const { manager, jobs } = useDirectories();
   const local = jobs[source.id];
-  useEffect(() => {
-    if (!source.state.resident) return;
-    setSecret("");
-    if (local?.grant.project === project && local.grant.analysis === analysis) manager.forget(local.grant);
-  }, [source.state.resident, local, manager, project, analysis]);
-  const job = !source.state.resident && local?.grant.project === project && local.grant.analysis === analysis ? local : undefined;
+  const job = local?.grant.project === project && local.grant.analysis === analysis ? local : undefined;
   const device = job?.grant.device || "";
   const next = job?.next || 0;
   const paused = job?.phase === "paused" || (source.paired && !!source.state.paused);
@@ -604,7 +592,7 @@ function SourcePanel({
   const settings = source.settings;
   const state = source.state;
   const online = source.paired && state.seen && Date.now() - Date.parse(state.seen) < 90000;
-  const progress = source.paired && !paused && !busy && directoryProgress(state, !!online);
+  const progress = source.paired && !paused && !busy && (!job || job.phase === "running") && directoryProgress(state, !!online);
   const filePicker = useRef<HTMLInputElement>(null),
     folderPicker = useRef<HTMLInputElement>(null);
   const retry = useRef<{ version: string; paths: string; request: RequestInit } | undefined>(undefined);
@@ -722,6 +710,7 @@ function SourcePanel({
     if (receipt.count) onSaved();
     await reload();
   }
+  const refreshError = useRef("");
   const refresh = useRef(reload);
   refresh.current = reload;
   const saved = useRef(job?.saved);
@@ -740,8 +729,13 @@ function SourcePanel({
       refreshing = true;
       try {
         await refresh.current();
+        const recovered = refreshError.current;
+        if (recovered) fail((previous) => previous === recovered ? "" : previous);
+        refreshError.current = "";
       } catch (e) {
-        fail(message(e));
+        if (!navigator.onLine) return;
+        refreshError.current = message(e);
+        fail(refreshError.current);
       } finally {
         refreshing = false;
       }
@@ -763,18 +757,6 @@ function SourcePanel({
     } finally {
       setSavingTime(false);
     }
-  }
-  async function delegate() {
-    const prompt = source.paired
-      ? "Windows 连接成功后才会替换此来源的浏览器配对，保留原计划和历史。生成一次性配对码？"
-      : "仅授权所选文件。同步发生冲突时，来源文件将覆盖对应草稿内容。确认配对？";
-    if (!window.confirm(prompt)) return;
-    const result = await post<{ code: string; origin: string }>("pair-code", {
-      source_wins: true, transfer: source.paired,
-    });
-    setDownloadFor(null);
-    setCollectorOrigin(result.origin);
-    setSecret(result.code);
   }
   async function bind(fileMode = single) {
     if (!timingForm.current?.reportValidity()) return;
@@ -830,7 +812,6 @@ function SourcePanel({
     } finally {
       manager.wake(source.id);
     }
-    if (name === "disconnect") setSecret("");
     if (name === "disconnect" && job) {
       manager.forget(job.grant);
       clear();
@@ -850,6 +831,7 @@ function SourcePanel({
           running: "自动同步中",
           paused: "已暂停",
           permission: "待授权",
+          offline: "等待联网",
           error: "检查失败",
         }[job.phase];
   return (
@@ -879,8 +861,6 @@ function SourcePanel({
                   if (id !== tab) {
                     if (!device) clear();
                     setTab(id);
-                    setDownloadFor(null);
-                    setSecret("");
                     tell("");
                     fail("");
                     void reload().catch((e) => fail(message(e)));
@@ -891,57 +871,6 @@ function SourcePanel({
               </button>
             ))}
         </nav>
-        {tab !== "manual" && !state.resident && !paused && !secret &&
-          (!source.paired || (state.source_wins && (state.handbook || state.prototype))) && (
-          <section className="ms-resident" aria-label="常驻采集">
-            <div className="ms-row">
-              <strong>常驻采集</strong>
-              <button className="ms-primary" disabled={busy || savingTime || !!editTiming}
-                onClick={() => void run(delegate)}>
-                生成配对码
-              </button>
-              <button aria-expanded={!!downloadFor} onClick={() => setDownloadFor(downloadFor ? null : "windows")}>
-                下载采集器
-              </button>
-            </div>
-            <p>{source.paired
-              ? "在 Windows 采集器中点「添加文件」并粘贴配对码。连接成功前，浏览器继续按原计划同步。"
-              : "在 Windows 采集器中选择「添加文件」，粘贴配对码并选择本机 HTML 文件。"}</p>
-            {downloadFor && (
-              <div className="ms-download">
-                <div className="ms-row" role="group" aria-label="采集电脑的操作系统">
-                  <span>选择采集电脑的系统</span>
-                  <button aria-pressed={downloadFor === "windows"} onClick={() => setDownloadFor("windows")}>Windows</button>
-                  <button aria-pressed={downloadFor === "mac"} onClick={() => setDownloadFor("mac")}>macOS</button>
-                </div>
-                {downloadFor === "mac" ? (
-                  <p>macOS 暂无常驻安装包。请在 Mac 的 Chrome 或 Edge 中打开「自动同步」，选择本机 HTML 文件并保持页面打开，无需配对码。</p>
-                ) : installer ? (
-                  <p><a href="/api/v3/collector-installer" download>下载 Windows 安装包（64 位）</a> · 无需安装 Python</p>
-                ) : <p>当前 Studio 尚未提供 Windows 安装包。</p>}
-              </div>
-            )}
-          </section>
-        )}
-        {tab !== "manual" && secret && !state.resident && (
-          <div className="ms-resident">
-            <strong>Windows 一次性配对码</strong>
-            <p>{source.paired && <>请选择原文件 {state.label}。</>}请在 5 分钟内使用，核对客户端显示的地址为 {collectorOrigin}。不要把配对码发给他人。</p>
-            <div className="ms-row">
-              <input type="password" readOnly autoComplete="off" aria-label="Windows 一次性配对码"
-                value={secret} onFocus={e => e.currentTarget.select()} />
-              <button onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(secret);
-                  tell("已复制配对码。");
-                } catch {
-                  fail("请选中配对码并手动复制。");
-                }
-              }}>复制配对码</button>
-              <button onClick={() => setSecret("")}>完成</button>
-            </div>
-          </div>
-        )}
         {tab === "manual" && (
           <div className="ms-welcome">
             <FileUp size={26} />
@@ -985,17 +914,15 @@ function SourcePanel({
                     <Laptop size={21} />
                   </span>
                   <div>
-                    <h2>{device ? job?.grant.folder.name : state.resident ? "Windows 常驻采集" : "选择同步来源"}</h2>
+                    <h2>{device ? job?.grant.folder.name : "选择同步来源"}</h2>
                     {device ? (
                       <p>
-                        {!paused && !busy && next ? "下次检查 " + scanTime.format(next) : status}
+                        {job?.phase === "running" && !paused && next ? "下次检查 " + scanTime.format(next) : "浏览器同步"}
                       </p>
                     ) : (
                       <p>
                         {source.paired
-                          ? (state.label || "上次连接") + (paused ? " · 已暂停"
-                            : state.resident && !state.seen ? " · 等待 Windows 客户端连接"
-                            : online ? (state.resident ? " · 已连接" : " · 其他窗口在线") : " · 已离线")
+                          ? (state.label || "上次连接") + (online ? " · 其他窗口在线" : " · 已离线")
                           : "在资料电脑用 Chrome 或 Edge 打开本站"}
                       </p>
                     )}
@@ -1004,12 +931,13 @@ function SourcePanel({
                 {device && (
                   <strong
                     className="ms-state"
-                    data-inactive={paused || !!error || job?.phase === "permission" || job?.phase === "error"}
+                    data-inactive={paused || !!error || job?.phase === "offline" || job?.phase === "permission" || job?.phase === "error"}
                   >
                     {status}
                   </strong>
                 )}
               </div>
+              {source.paired && <p>最近检查 {localSyncTime(state.checked)}　最近应用 {localSyncTime(state.applied)}</p>}
               {progress && <p>{progress}</p>}
               <p>
                 {prototype
@@ -1027,7 +955,7 @@ function SourcePanel({
               {html && target.format === "charge-handbook" && source.state.original_pending && (
                 <div className="ms-row">
                   <span>正文已比对，离线 HTML 原件仍为旧版。</span>
-                  {(job || state.resident) && !paused && (
+                  {job && !paused && (
                     <button disabled={busy || working || source.state.request_original}
                       title="上传整份手册以更新离线页面、样式和导航"
                       onClick={() => void run(() => action("original"))}>
@@ -1097,14 +1025,6 @@ function SourcePanel({
                     {single ? "更换 " + htmlLabel : html ? "改用文件夹" : "改用 HTML 手册"}
                   </button>
                 </div>
-              ) : state.resident ? (
-                <div className="ms-row">
-                  <button disabled={busy || paused} onClick={() => void run(() => action("scan"))}>立即检查</button>
-                  <button disabled={busy} onClick={() => void run(() => action(paused ? "resume" : "pause"))}>
-                    {paused ? "恢复" : "暂停"}
-                  </button>
-                  <span>可在「设备与记录」中解绑。</span>
-                </div>
               ) : (
                 <div className="ms-row">
                   {!single && (
@@ -1148,26 +1068,20 @@ function SourcePanel({
                 <h2>定时任务</h2>
                 {savedTime && <span role="status">定时设置已保存</span>}
               </div>
-              {state.resident && settings.schedule === "manual" && !editTiming ? (
-                <div className="ms-row">
-                  <span>当前仅手动检查。</span>
-                  <button type="button" onClick={() => setTiming(schedule)}>设置自动检查</button>
-                </div>
-              ) : <TimingFields
+              <TimingFields
                 settings={editTiming || schedule}
                 set={(v) => {
                   setTiming(timing(v));
                   markSaved(false);
                 }}
-              />}
+              />
               <p>
-                {state.resident && settings.schedule === "manual" && !editTiming ? "点击立即检查可同步一次。" : (editTiming || schedule).schedule === "watch"
+                {(editTiming || schedule).schedule === "watch"
                   ? "约每 15 秒检查一次，文件稳定后同步。"
                   : "按资料电脑的当地时间执行。"}
                 {monthlyOrWeekly && device && calendar.daily && editTiming &&
                   "保存后首次检查 " + scanTime.format(nextScan(calendar)) + "。"}
-                {state.resident ? "Windows 客户端独立运行，关闭浏览器后仍按计划检查。" :
-                  "关闭所有本站页面后暂停采集。用同一浏览器和账号重新打开本站，授权有效时会自动补扫并按计划继续。"}
+                请在资料电脑保留一个本站标签页。重新打开本站或恢复联网后，原浏览器授权有效时会自动恢复。
                 {monthlyOrWeekly && "每周和每月仅补扫错过的计划，暂停后需手动恢复。"}
               </p>
               {editTiming && (
@@ -1183,7 +1097,7 @@ function SourcePanel({
             </form>
             {last && (
               <div className="ms-row ms-receipt">
-                <span>最近同步　{date(last.time)}</span>
+                <span>最近同步　{localSyncTime(last.time)}</span>
                 <span>
                   {changeSummary(last, prototype)} · 已解决冲突 <b>{last.resolved || 0}</b> 项 · {bytes(last.bytes)}
                 </span>
@@ -1204,20 +1118,20 @@ function SourcePanel({
           <>
             <div className="ms-row">
               <h2>{state.label || "尚未配对设备"}</h2>
-              <span>{!source.paired ? "未连接" : state.paused ? "已暂停" : online ? "在线" : "离线"}</span>
+              <span>{!source.paired ? "未连接" : status || (online ? "在线" : "等待原浏览器打开本站")}</span>
               {progress && <span>{progress}</span>}
             </div>
             <p>
-              最近检查 {date(state.checked)}　最近应用 {date(state.applied)}　待确认 {state.pending || 0}{" "}
+              最近检查 {localSyncTime(state.checked)}　最近应用 {localSyncTime(state.applied)}　待确认 {state.pending || 0}{" "}
               项　冲突 {state.conflicts || 0} 项
             </p>
             {source.paired && (
               <>
                 <p>
-                  {state.resident && settings.schedule === "manual" ? "仅手动" : state.source_wins ? schedules[schedule.schedule] : "旧设备"}
+                  {state.source_wins ? schedules[schedule.schedule] : "旧设备"}
                   {schedule.schedule === "weekly" && " · " + days[schedule.weekday - 1] + " " + schedule.daily}
                   {schedule.schedule === "monthly" && " · " + schedule.monthday + " 日 " + schedule.daily}
-                  {state.next_check && <>　下次检查 {scanTime.format(new Date(state.next_check))}</>}
+                  {state.next_check && <>　下次检查 {localSyncTime(state.next_check)}</>}
                   {"　"}
                   {state.source_wins ? "自动同步 · 来源优先" : "重新配对可启用来源优先"}
                 </p>
@@ -1247,7 +1161,7 @@ function SourcePanel({
             {source.history.map((h) => (
               <details key={h.time}>
                 <summary>
-                  {date(h.time)}　{h.mode === "documents" ? "文档增量 · " : h.mode === "original" ? "HTML 原件 · " : ""}{changeSummary(h, prototype)} · 已解决冲突 {h.resolved || 0} 项 · 保留 {h.kept || 0} 项 ·{" "}
+                  {localSyncTime(h.time)}　{h.mode === "documents" ? "文档增量 · " : h.mode === "original" ? "HTML 原件 · " : ""}{changeSummary(h, prototype)} · 已解决冲突 {h.resolved || 0} 项 · 保留 {h.kept || 0} 项 ·{" "}
                   {bytes(h.bytes)} · 草稿修订 {h.version}
                 </summary>
                 {h.migration && (

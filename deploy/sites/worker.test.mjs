@@ -589,3 +589,12 @@ test("no fallback for ambiguous identifiers, cancelled writes, or Studio busines
   assert.equal((await requestTool("save_workspace_snapshot", {idempotency_key: operation})).status, 503);
   assert.equal(requests, 1);
 });
+
+test("only browser sync can reach a mixed-version Studio gateway", () => {
+  const base = "/api/v3/projects/demo/materials/sync/";
+  for (const action of ["pair-code", "resident"]) assert.equal(isStudioApi(base + action, "POST"), false);
+  for (const action of ["command", "preview", "apply"]) assert.equal(isStudioApi(base + action, "POST"), true);
+  assert.equal(isStudioApi("/api/v3/collector-installer", "GET"), false);
+  for (const action of ["pair", "heartbeat", "preview", "upload", "apply"])
+    assert.equal(isStudioApi("/api/v3/collector/device/" + action, "POST"), false);
+});

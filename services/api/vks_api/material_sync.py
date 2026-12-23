@@ -127,7 +127,7 @@ def require(condition, message):
 
 
 def check_device(row, device):
-    require(device and secrets.compare_digest(row.device, sha(device)), "设备已断开，请重新配对。")
+    require(not row.state.get("resident") and device and secrets.compare_digest(row.device, sha(device)), "设备已断开，请重新配对。")
 
 
 def permitted(path, settings):
@@ -164,13 +164,14 @@ def syncable(meta):
 
 
 def public_state(state):
-    return {k: v for k, v in state.items() if k not in {"_resident", "_handoff"}}
+    # Old databases can contain private transfer data even on a browser pairing.
+    return {k: v for k, v in state.items() if not k.startswith("_") and k != "resident"}
 
 
 def source_summary(row):
     settings = {"html_mb": MAX_HTML_MB, "weekday": 1, "monthday": 1, **row.settings}
     return dict(id=row.id, package_id=row.package_id, settings=settings, state=public_state(row.state),
-                paired=bool(row.device), history=row.history)
+                paired=bool(row.device and not row.state.get("resident")), history=row.history)
 
 
 def unchanged_portal_routes(before, after):
@@ -290,10 +291,7 @@ class MaterialSync:
         return row
 
     def listing(self):
-        from .resident_sync import installer_available
-
         return {
-            "installer": installer_available(),
             "draft": self.analysis.name,
             "packages": [dict(id=k, name=r.name, revision_id=r.id, kind=r.metadata_json[ROOT]["kind"],
                               format=r.metadata_json[ROOT]["format"], count=r.metadata_json[ROOT].get("document_count", 0))
@@ -333,7 +331,11 @@ class MaterialSync:
 
     def command(self, form):
         row = self.source(form.source_id)
-        state = dict(row.state)
+        state = public_state(row.state)
+        if row.state.get("resident"):
+            # A retired device token must never become a browser credential.
+            row.device = row.pairing = row.expires = ""
+            state.update(seen="", next_check="", confirmed=False, scan=False)
         result = {}
         if form.action == "remove":
             self.s.delete(row)
@@ -345,10 +347,7 @@ class MaterialSync:
             row.settings = {**row.settings, **form.timing.model_dump()}
             state.update(next_check="", scheduled_at=now())
         if form.action == "original":
-            # The owner only queues a request. The resident device must still
-            # authenticate and hold its lease to transfer the original.
-            if form.device or not (self.actor.human and row.device and state.get("resident")):
-                check_device(row, form.device)
+            check_device(row, form.device)
             require(state.get("handbook") and state.get("source_wins") and not state.get("paused")
                     and self.packages[row.package_id].metadata_json[ROOT]["format"] == "charge-handbook",
                     "请先连接云收费手册并恢复同步。")
@@ -387,15 +386,8 @@ class MaterialSync:
         if form.action == "scan":
             require(row.device and not state.get("paused"), "请先连接并恢复设备。")
             state.update(scan=True)
-        if form.action in ("pair", "connect", "disconnect", "pause"):
-            state.pop("_handoff", None)
-        if form.action in ("connect", "disconnect"):
-            state.pop("_resident", None)
-            state.pop("resident", None)
-        if form.action == "pause" and "_resident" in state:
-            state["_resident"] = {"expires": state["_resident"]["expires"]}
         row.state = state
-        return {**result, "state": public_state(state)}
+        return {**result, "state": state}
 
     def snapshot(self, package, source_hashes=None):
         s = self.s
@@ -617,8 +609,7 @@ class MaterialSync:
 
         plan, matches, files, attachments = self.plan(row, form)
         if form.version != plan["version"]:
-            code = "VKS_SYNC_REPLAN" if form.device and row.state.get("resident") else "VKS_STATE_CONFLICT"
-            raise DomainError(code, "工作草稿或来源已变化，请重新比对。", 409)
+            raise DomainError("VKS_STATE_CONFLICT", "工作草稿或来源已变化，请重新比对。", 409)
         changes = {c["path"]: c for c in plan["changes"]}
         incremental = form.members is not None
         require(incremental or form.member_upload is None, "只有增量更新可提交正文包。")

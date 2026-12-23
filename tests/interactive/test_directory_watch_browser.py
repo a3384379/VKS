@@ -147,6 +147,12 @@ def test_paired_browser_syncs_immediately_and_reschedules_without_repairing(mate
             device.screenshot(path=tmp_path / f"running-{width}.png")
         expect(device.get_by_role("checkbox")).to_have_count(0)
         expect(device.get_by_text("比对差异")).to_have_count(0)
+        # Both the last and upcoming check use this browser's UTC timezone.
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        recent = sync_panel.get_by_text("最近检查", exact=False)
+        expect(recent).not_to_contain_text("最近检查 —")
+        assert any((now - timedelta(minutes=m)).strftime("%H:%M") in recent.inner_text() for m in range(3))
         expect(device.get_by_label("间隔（分钟）")).to_have_value("15")
         device.get_by_label("检查方式").select_option("daily")
         device.get_by_label("资料电脑当地时间").fill("17:42")
@@ -170,6 +176,14 @@ def test_paired_browser_syncs_immediately_and_reschedules_without_repairing(mate
             device.screenshot(path=tmp_path / f"{freq}.png")
             assert sync_panel.evaluate("el => el.scrollWidth <= el.clientWidth")
             device.set_viewport_size({"width": 1366, "height": 960})
+        # A future monthly run must not be pulled forward by a reconnect.
+        previews = []
+        device.on("request", lambda r: previews.append(r.url) if r.url.endswith("/materials/sync/preview") else None)
+        device.context.set_offline(True)
+        expect(sync_panel.get_by_text("等待联网", exact=True)).to_be_visible()
+        device.context.set_offline(False)
+        expect(sync_panel.get_by_text("自动同步中", exact=True)).to_be_visible()
+        assert not previews
         panel.get_by_text("设备与记录").click()
         device.evaluate("window.contents = '# Test\\n\\nAfter'")
         panel.get_by_text("立即检查", exact=True).click()
@@ -239,6 +253,19 @@ def test_directory_recovers_on_login_without_opening_sync_panel(materials, tmp_p
             panel.get_by_text("选择目录并开始同步").click()
             expect(panel).to_contain_text("已更新 1 项", timeout=15000)
             expect(panel).to_contain_text("此浏览器已记住目录")
+            expect(panel.get_by_text("下载采集器")).to_have_count(0)
+            expect(panel.get_by_text("生成配对码")).to_have_count(0)
+            submissions = []
+            page.on("request", lambda r: submissions.append(r.url) if r.url.endswith("/materials/sync/apply") else None)
+            first.set_offline(True)
+            expect(panel.get_by_text("等待联网", exact=True)).to_be_visible()
+            write(page, "While offline")
+            with page.expect_response("**/materials/sync/apply", timeout=12000) as recovered:
+                first.set_offline(False)
+                page.evaluate("() => { for (let i=0;i<3;i++) window.dispatchEvent(new Event('online')); }")
+            assert recovered.value.ok
+            expect(panel.get_by_text("自动同步中", exact=True)).to_be_visible()
+            assert len(submissions) == 1
             write(page, "While closed")
             # A different account on the same browser must not trigger a second heartbeat.
             page.evaluate("""() => new Promise((resolve, reject) => {

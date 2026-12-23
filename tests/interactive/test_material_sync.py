@@ -46,6 +46,13 @@ def test_partial_sync_and_paired_device(materials):
         sync.command(connect)
         with pytest.raises(DomainError):
             sync.command(connect)
+        existing = sync.source(row["id"])
+        existing.state = {**existing.state, "_handoff": {"digest": "expired"}}
+        before = (existing.device, existing.settings.copy(), existing.baseline.copy(), list(existing.history))
+        assert "_handoff" not in sync.listing()["sources"][0]["state"]
+        reply = sync.command(SyncCommand(**scope, action="heartbeat", device=connect.device))
+        assert "_handoff" not in reply["state"] and "_handoff" not in existing.state
+        assert before == (existing.device, existing.settings, existing.baseline, existing.history)
     scope["device"] = connect.device
     path = "docs/2.md"
     raw = b"# Title 2\n\nModified"
@@ -622,3 +629,36 @@ def test_directory_fallback_is_conservative():
     digest = sha(b"same")
     assert not moved_members({a:digest, b:digest}, {a:b"same", b:b"same"}, {c:digest})
     assert not moved_members({a:digest}, {a:b"edited"}, {c:digest})
+
+
+def test_retired_device_requires_browser_grant_and_preserves_plan(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    routes = {r.path for r in web.app.routes}
+    assert not any(path.startswith("/api/v3/collector") or path.endswith(("/sync/pair-code", "/sync/resident"))
+                   for path in routes)
+    item = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Test")
+    test_materials.activate(service, owner, manager, pid, aid, [item])
+    with service.db() as s:
+        sync = MaterialSync(service, s, owner, pid, aid)
+        source = sync.save(SyncUpdate(analysis_set_id=aid, package_id=item["package_id"],
+                                     settings={"name": "Office", "schedule": "daily", "daily": "09:00"}))
+        scope = dict(analysis_set_id=aid, source_id=source["id"])
+        row = sync.source(source["id"])
+        row.state = {"resident": True, "_resident": {"digest": "private"}, "source_wins": True}
+        row.device = sha("a"*32)
+        row.history = [{"count": 3}]
+        row.baseline = {"guide.md": "baseline"}
+        before = (row.settings.copy(), row.history.copy(), row.baseline.copy())
+        listing = sync.listing()
+        assert "installer" not in listing
+        assert not listing["sources"][0]["paired"]
+        assert listing["sources"][0]["state"] == {"source_wins": True}
+        with pytest.raises(DomainError):
+            sync.command(SyncCommand(**scope, action="heartbeat", device="a"*32))
+        code = sync.command(SyncCommand(**scope, action="pair"))["code"]
+        sync.command(SyncCommand(**scope, action="connect", code=code, label="Browser", device="b"*32,
+                                 source_wins=True))
+        assert row.device == sha("b"*32)
+        assert before == (row.settings, row.history, row.baseline)
+        assert not {"resident", "_resident", "_handoff"}.intersection(row.state)

@@ -568,6 +568,8 @@ export function Materials(props: Props) {
               const job = link?.source_id && jobs[link.source_id];
               const progress = job && job.phase === "checking" ? job.info : "";
               const syncLabel = !link?.paired ? "设置同步" : link.paused ? "同步已暂停" :
+                job && job.phase === "offline" ? "等待联网" :
+                job && job.phase === "permission" ? "等待浏览器授权" :
                 progress ? progress : job && job.phase === "error" ? "同步失败" :
                 link.pending ? `${link.pending} 项待同步` :
                 link.original_pending && link.applied_revision === item.active_revision_id ? "正文已同步 · 原件未更新" :

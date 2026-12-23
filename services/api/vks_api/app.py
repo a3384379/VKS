@@ -714,9 +714,6 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     install_materials(app, service, actor, envelope)
     install_material_sync(app, service, actor, envelope)
-    from .resident_sync import install_resident_sync
-
-    install_resident_sync(app, service, actor, envelope)
 
     from .versioning.routes import install_versioning
 

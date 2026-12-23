@@ -54,6 +54,9 @@ export const isPrototypeContent = (path) => PROTOTYPE_CONTENT.test(path) || V5_P
 // Keep the bootstrap token exchange on the Mac. The hosted Studio uses
 // the normal VKS account login and keeps the user's project permissions.
 export function isStudioApi(path, method) {
+  // During a rolling update the Mac may still expose the retired device endpoints.
+  if (/^\/api\/v3\/(?:collector(?:-installer)?(?:\/|$)|projects\/[^/]+\/materials\/sync\/(?:pair-code|resident)\/?$)/.test(path))
+    return false;
   const knowledge = path.match(KNOWLEDGE_PREFIX)?.[1];
   const v5 = path.match(V5_PROJECT)?.[1];
   const integration = v5?.match(/^integrations\/(.+)$/)?.[1];
@@ -66,7 +69,7 @@ export function isStudioApi(path, method) {
       !!(integration && V5_INTEGRATION_ROUTES.get(method)?.test(integration)) ||
       !!(graphEvolution && V5_GRAPH_EVOLUTION_ROUTES.get(method)?.some((route) => route.test(graphEvolution))) ||
       !!V5_INSTANCE_ROUTES.get(method)?.test(path)) &&
-    !path.includes("//") && !path.startsWith("/api/v3/collector/") &&
+    !path.includes("//") &&
     path.replace(/\/$/, "") !== internalMcpPath &&
     (method !== "POST" || path.replace(/\/$/, "") !== "/api/v1/auth/session")
   );
