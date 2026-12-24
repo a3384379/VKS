@@ -27,7 +27,7 @@ def same_chapter(doc, target, previous, current):
             or previous.content.rstrip("\r\n") != current.content.rstrip("\r\n")):
         return False
     if previous.id == current.id:
-        return True
+        return doc.name == target.name
 
     def scope(row):
         # Re-import may change source packaging and physical position. Keep
@@ -38,8 +38,31 @@ def same_chapter(doc, target, previous, current):
     return doc.name == target.name and scope(previous) == scope(current)
 
 
-def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False):
-    """Prior visibility is required. Recheck scope, membership and visibility at the destination."""
+def same_question_block(s, doc, target, previous, current, left, right):
+    """A blocked graph rewrite need not invalidate an unrelated intact question.
+
+    Both block indexes include only fully authorized question subtrees. A
+    matching excerpt alone is insufficient, even for a single-child change.
+    """
+    def owner(blocks, sid):
+        matches = [key for key, (ids, _) in blocks.items() if sid in ids]
+        return matches[0] if len(matches) == 1 else None
+
+    key = owner(left, previous.id)
+    if (not key or previous.entity_id != current.entity_id
+            or key != owner(right, current.id) or left[key][1] != right[key][1]):
+        return False
+    prior_ids, current_ids = left[key][0], right[key][0]
+    if len(prior_ids) != len(current_ids):
+        return False
+    prior = {row.entity_id: row for rid in prior_ids if (row := s.get(Revision, rid))}
+    latest = {row.entity_id: row for rid in current_ids if (row := s.get(Revision, rid))}
+    return (len(prior) == len(prior_ids) and prior.keys() == latest.keys()
+            and all(same_chapter(doc, target, row, latest[identity]) for identity, row in prior.items()))
+
+
+def question_blocks(graphs, s, actor, pid, choices):
+    """Cache authorized block membership for just one selection and principal."""
     from .business_graph_supplements import GraphSupplements
     from .graph_gap_migration import _blocks
     from .models import Entity
@@ -61,6 +84,12 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
                 raise
             return {}
 
+    return blocks
+
+
+def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False):
+    """Prior visibility is required. Recheck scope, membership and visibility at the destination."""
+    blocks = question_blocks(graphs, s, actor, pid, choices)
     selected = set(choices.values())
     from .document_references import _revisions_without_body
 
@@ -104,11 +133,9 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
         if identical_only and not equivalent:
             continue
         if graph_evidence(doc) or graph_evidence(target):
-            if previous.id != current.id or not (graph_evidence(doc) and graph_evidence(target)):
+            if not (graph_evidence(doc) and graph_evidence(target) and equivalent):
                 continue
-            old_blocks, new_blocks = blocks(doc.id), blocks(target.id)
-            owners = [name for name, (ids, _) in old_blocks.items() if previous.id in ids]
-            if len(owners) != 1 or old_blocks[owners[0]] != new_blocks.get(owners[0]):
+            if not same_question_block(s, doc, target, previous, current, blocks(doc.id), blocks(target.id)):
                 continue
         if equivalent or same_citation_context(
             previous, current, unique_passage(doc, previous, old.claim), unique_passage(target, current, old.claim),

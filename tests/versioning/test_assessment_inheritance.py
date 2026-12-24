@@ -1,0 +1,120 @@
+"""Verify effective citations, independent receipts and frozen gap provenance via HTTP."""
+
+import pytest
+
+from tests.documents.test_knowledge_maintenance import _data, _fixture
+from tests.versioning import test_gap_incremental as fixtures
+from tests.versioning.test_gap_incremental import ANSWER, direct, import_document, overview
+
+x, auto, materials, pilot = fixtures.x, fixtures.auto, fixtures.materials, fixtures.pilot
+pytestmark = pytest.mark.parametrize("auto", ["gap"], indirect=True)
+
+
+def test_frozen_effective_citation(x):
+    _, _, _, _, package = direct(x)
+    old = x.snapshot("original")
+    job = import_document(x.auto, "# 渠道处理\n\n" + ANSWER + "\n\n## 新章节\n\n独立内容\n",
+                          package_id=package["package_id"])
+    x.s.cancel_job(x.o, job, pid=x.pid)
+    before = x.read()["verification_evidence"]
+    saved = x.snapshot("new chapter")
+    assert overview(x, old)["gaps"][0]["verification_evidence"] != before
+    assert overview(x, saved)["gaps"][0]["verification_evidence"] == before
+
+
+def assess(x):
+    *_, auth, prefix, mutate = _fixture(x.p)
+    quote = "4. 审批退款超时时进入渠道回查原单。"
+    text = "# 渠道回查\n\n" + quote + "\n\n## 其他业务\n\n备注。\n"
+    job, package = import_document(x.auto, text, with_package=True)
+    x.s.process_job(job)
+    module = overview(x)
+    gap = module["gaps"][0]
+    pack = _data(mutate("/evidence-packs", {"analysis_set_id": x.aid, "question": gap["question"]}))
+    item = next(i for i in pack["items"] if quote in i["quote"])
+    saved = _data(mutate("/assessments", {
+        "graph_key": module["graph_key"], "gap_key": gap["key"], "graph_release_id": module["source_release_id"],
+        "pack_id": pack["pack_id"], "answerability": "answerable", "reason": "引文明确说明超时后回查原单。",
+        "quotes": [{"pack_id": pack["pack_id"], "item_id": item["item_id"], "quote": quote}],
+        "evaluator_version": "external-test",
+    }))
+    assert x.read()["assessment_state"]["assessment_id"] == saved["assessment_id"]
+    return text, package["package_id"], auth, prefix, saved
+
+
+@pytest.mark.parametrize("mode", ["title", "sibling", "changed", "scope", "snapshot"])
+def test_assessment_continuity(x, mode):
+    text, package, auth, prefix, receipt = assess(x)
+    initial = x.read()["assessment_state"]
+    original = x.snapshot("assessed")
+    if mode == "title":
+        x.change(original, lambda graph: graph.update(title="改标题"))
+    elif mode == "scope":
+        def edit(graph):
+            next(s for s in graph["steps"] if s["key"] == "secret_step")["action"] += "。仅限特定渠道。"
+        x.change(original, edit)
+        assert x.read().get("assessment_state") != initial
+    elif mode != "snapshot":
+        content = text.replace("备注", "记录") if mode == "sibling" else text.replace("进入", "禁止进入")
+        job = import_document(x.auto, content, package_id=package)
+        x.s.cancel_job(x.o, job, pid=x.pid)
+        if mode == "changed":
+            assert x.read()["status"] != "已核实"
+            assert x.read()["assessment_state"]["validity"] == "stale"
+    if mode not in ("changed", "scope"):
+        assert x.read()["assessment_state"] == initial
+        saved = x.snapshot("second")
+        assert overview(x, saved)["gaps"][0]["assessment_state"] == initial
+        assert x.read()["assessment_state"] == initial
+    assert overview(x, original)["gaps"][0]["assessment_state"] == initial
+    stored = _data(x.w.get(prefix + "/assessments/" + receipt["assessment_id"], headers=auth))
+    assert stored["evidence_refs"] == receipt["evidence_refs"]
+
+
+def test_inherited_assessment_visible_in_maintenance_and_frozen_permissions(x):
+    from vks_api.models import Artifact, Revision
+
+    _, _, auth, prefix, receipt = assess(x)
+    before = x.snapshot("checked")
+    x.change(before, lambda graph: graph.update(title="改图名"))
+    after = x.snapshot("after title")
+    for params in ({"analysis_set_id": x.aid}, {"release_id": after}):
+        rows = _data(x.w.get(prefix + "/maintenance-issues", params=params, headers=auth))
+        row = next(row for row in rows if row["gap_key"] == receipt["subject"]["gap_key"])
+        assert row["assessment"]["assessment_id"] == receipt["assessment_id"]
+        assert row["assessment"]["validity"] == "current"
+    with x.s.db() as db:
+        doc = db.get(Revision, receipt["evidence_refs"][0]["document_revision_id"])
+        db.get(Artifact, doc.artifact_id).sensitivity = "confidential"
+    limited = {"Authorization": "Bearer " + x.s.create_token(
+        x.o, x.pid, {"name": "Restricted", "scopes": ["knowledge:read", "knowledge:edit"]},
+    )["token"]}
+    for params in ({"analysis_set_id": x.aid}, {"release_id": after}):
+        result = x.w.get(x.path + "overview", params=params, headers=limited)
+        assert result.status_code in (200, 403, 404)
+        assert receipt["assessment_id"] not in result.text
+        assert receipt["quotes"][0]["quote"] not in result.text
+
+
+def test_repeated_carry_preserves_original_receipt_and_cannot_revive_changed_input(x):
+    text, package, auth, prefix, receipt = assess(x)
+    original = x.snapshot("first")
+    expected = x.read()["assessment_state"]
+    job = import_document(x.auto, text.replace("备注", "其他说明"), package_id=package)
+    x.s.cancel_job(x.o, job, pid=x.pid)
+    changed = x.snapshot("unrelated")
+    for i in range(2):
+        x.change(changed, lambda graph, n=i: graph.update(title=f"展示名称 {n}"))
+        assert x.read()["assessment_state"] == expected
+        changed = x.snapshot(f"renamed {i}")
+        saved = overview(x, changed)["gaps"][0]
+        assert saved["assessment_state"] == expected
+        assert saved["verification_evidence"] == x.read()["verification_evidence"]
+    job = import_document(x.auto, text.replace("进入", "禁止进入"), package_id=package)
+    x.s.cancel_job(x.o, job, pid=x.pid)
+    assert x.read()["status"] != "已核实"
+    assert x.read()["assessment_state"]["validity"] == "stale"
+    assert overview(x, original)["gaps"][0]["assessment_state"] == expected
+    assert overview(x, changed)["gaps"][0]["assessment_state"] == expected
+    result = _data(x.w.get(prefix + "/assessments/" + receipt["assessment_id"], headers=auth))
+    assert result["validity"] == "stale"

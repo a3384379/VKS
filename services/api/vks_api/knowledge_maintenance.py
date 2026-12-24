@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from .assessment_inheritance import scoped_assessments
 from .business_graph_overview import gap_overview
 from .business_graphs import BusinessGraphService
 from .graph_read_facts import read_facts
-from .knowledge_assessments import latest_assessments
 from .knowledge_maintenance_contracts import MaintenanceRuleFields
 from .knowledge_maintenance_models import KnowledgeMaintenanceRule, KnowledgeMaintenanceRun
 from .models import Analysis, Job, KnowledgeOriginEvent, Revision, now, uid
@@ -650,7 +650,10 @@ def issues(service, actor, pid, form, *, offset=0, limit=30):
             service, s, actor, pid, scope.get("analysis_set_id"), release_id=scope.get("release_id"),
             offset=offset, limit=limit, details=False,
         )
-        assessments = latest_assessments(service, s, actor, pid, ((rid, key, gap.key) for rid, key, gap in listed))
+        assessments = scoped_assessments(
+            service, s, actor, pid, ((rid, key, gap.key) for rid, key, gap in listed),
+            aid=scope.get("analysis_set_id"), release_id=scope.get("release_id"),
+        )
         return [
             {
                 "graph_release_id": release,
