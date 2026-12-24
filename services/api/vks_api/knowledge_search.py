@@ -1,6 +1,7 @@
 """Keyword and optional embedding retrieval over authorized, exact selections."""
 
 import re
+from copy import copy
 import json
 import struct
 import sys
@@ -8,7 +9,7 @@ from itertools import batched
 from array import array
 import socket
 import zlib
-from collections import Counter, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from threading import Event, Lock, Timer
@@ -22,7 +23,7 @@ from packages.analyzers.document_references import RANGE_BASIS, SourceLines
 
 from .read_metrics import stage
 from .interactive import InteractiveKnowledgeService
-from .interactive_ai import ChapterIndex, tokens
+from .interactive_ai import ChapterIndex, token_runs, tokens
 from .knowledge_locator import saved_scope
 from .models import Credential, Entity, now
 from .read_blocks import BlockEncoder, assemble
@@ -396,15 +397,16 @@ class KeywordLiterals:
         for rid, (direct, other, body) in self.fields.items():
             records.append([rid, direct, [x.decode() for x in other]])
             bodies.append(body)
-        self.batches.append((zlib.compress(json.dumps(records, ensure_ascii=False).encode(), 1), bodies))
+        self.batches.append((self.encoder.compress(json.dumps(records, ensure_ascii=False).encode()), bodies))
         self.fields.clear()
 
     def drain_fields(self):
         if self.fields:
             self.flush_fields()
+        decoder = zstandard.ZstdDecompressor()
         while self.batches:
             packed, bodies = self.batches.popleft()
-            for (rid, direct, other), body in zip(json.loads(zlib.decompress(packed)), bodies, strict=True):
+            for (rid, direct, other), body in zip(json.loads(decoder.decompress(packed)), bodies, strict=True):
                 if rid in self.rows:
                     yield rid, direct, other, body
 
@@ -442,38 +444,77 @@ class KeywordLiterals:
         return matches
 
 
-def _bucket(term):
-    return zlib.crc32(term.encode()) % 64
-
-
-class StoredPostings:
-    """Local row offsets change independently. Ranking always uses the entire authorized corpus."""
+class _RunIndex(ChapterIndex):
+    """Build exact per-term postings on demand, bounded to this authorized corpus."""
 
     def __init__(self):
+        super().__init__([], retain_content=False)
         self.segments = []
+        self._recent = OrderedDict()
+        self._bytes = 0
+        self._lock = Lock()
 
-    def get(self, term, default):
-        posting = array("I")
-        key = term.encode()
-        bucket = _bucket(term)
-        for offset, blocks in self.segments:
-            raw = zlib.decompress(blocks[bucket])
-            pos = 0
-            while pos < len(raw):
-                length, size = _ENTRY.unpack_from(raw, pos)
-                pos += _ENTRY.size
-                end = pos + length + size
-                if length == len(key) and raw.startswith(key, pos):
-                    start = len(posting)
-                    posting.frombytes(raw[pos + length:end])
-                    for i in range(start, len(posting), 2):
-                        posting[i] += offset
-                    break
-                pos = end
-        return posting if posting else default
+    def rank(self, query, *, label="", preferred=(), check=None):
+        # Queries never share ranking state. Reuse only complete, positive
+        # term postings from this instance. Never write user queries to disk.
+        local = copy(self)
+        local.postings = defaultdict(lambda: array("I"))
+        needles = {}
+        for term in query:
+            if re.fullmatch(r"[a-z0-9_]{2,}", term):
+                needles[term] = b" " + term.encode() + b" "
+            elif re.fullmatch(r"[\u3400-\u9fff]{2}", term):
+                needles[term] = term.encode()
+        keys = {term: sha(needle) for term, needle in needles.items()}
+        with self._lock:
+            for term, key in keys.items():
+                if key in self._recent:
+                    local.postings[term] = self._recent[key]
+                    self._recent.move_to_end(key)
+                    del needles[term]
+        if needles:
+            self._fill(local.postings, needles, check)
+            if check:
+                check()
+            with self._lock:
+                for term in needles:
+                    key = keys[term]
+                    posting = local.postings.get(term)
+                    if not posting or key in self._recent:
+                        continue
+                    self._recent[key] = posting
+                    self._bytes += len(posting) * posting.itemsize
+                    while len(self._recent) > 256 or self._bytes > 2 * 1024 * 1024:
+                        _, old = self._recent.popitem(last=False)
+                        self._bytes -= len(old) * old.itemsize
+        return ChapterIndex.rank(local, query, label=label, preferred=preferred, check=check)
 
-
-_ENTRY = struct.Struct("<II")
+    def _fill(self, postings, needles, check):
+        decoder = zstandard.ZstdDecompressor()
+        for offset, block in self.segments:
+            if check:
+                check()
+            # Runs are separated by two spaces, records by a newline.
+            # Neither delimiter can occur in the tokenizer's alphabet.
+            for i, line in enumerate(decoder.decompress(block).split(b"\n"), offset):
+                if len(needles) > 48:
+                    if check:
+                        check()
+                    counts = tokens(line.decode())
+                    for term in counts.keys() & needles.keys():
+                        postings[term].extend((i, counts[term]))
+                    continue
+                for term, needle in needles.items():
+                    if term[0] >= "\u3400" and term[0] == term[1]:
+                        # A doubled CJK character may overlap the next pair.
+                        n = pos = 0
+                        while (pos := line.find(needle, pos)) >= 0:
+                            n += 1
+                            pos += len(needle) // 2
+                    else:
+                        n = line.count(needle)
+                    if n:
+                        postings[term].extend((i, n))
 
 
 def _append_block(output, value):
@@ -481,8 +522,8 @@ def _append_block(output, value):
     _append_bytes(output, raw)
 
 
-def _append_bytes(output, raw):
-    block = zlib.compress(raw, 1)
+def _append_bytes(output, raw, encoder=None):
+    block = (encoder or BlockEncoder()).compress(raw)
     output.append(struct.pack("<I", len(block)))
     output.append(block)
 
@@ -498,36 +539,28 @@ def _blocks(saved, check):
 
 
 def _segment(chapters, check):
-    # Match array("I") native layout. Avoid creating and converting a full
-    # in-memory posting array for each distinct term of every disk partition.
-    pair = struct.Struct("@II").pack
-    postings = defaultdict(bytearray)
+    # Keep the exact tokenizer's runs instead of constructing postings for
+    # every distinct bigram. Native byte searches are sufficient for short
+    # queries. The old tokenizer remains the reference for larger batches.
+    output = deque()
+    encoder = BlockEncoder()
+    decoder = zstandard.ZstdDecompressor()
     lengths = []
-    def unpack():
-        decoder = zstandard.ZstdDecompressor()
-        for row in chapters:
+    for batch in batched(chapters, 128):
+        lines = []
+        for row in batch:
+            check()
             body = row["content"]
             if isinstance(body, _PackedChapter):
-                yield {**row, "content": decoder.decompress(body.body).decode()}
-            else:
-                yield row
-
-    for index, terms in enumerate(ChapterIndex.term_counts(unpack(), check)):
-        lengths.append(sum(terms.values()))
-        for term, frequency in terms.items():
-            postings[term].extend(pair(index, frequency))
-    output = deque()
-    _append_block(output, [ChapterIndex.labels(chapters), lengths])
-    buckets = [bytearray() for _ in range(64)]
-    for term, posting in postings.items():
-        key = term.encode()
-        bucket = buckets[zlib.crc32(key) % len(buckets)]
-        bucket.extend(_ENTRY.pack(len(key), len(posting)))
-        bucket.extend(key)
-        bucket.extend(posting)
-    for bucket in buckets:
-        _append_bytes(output, bucket)
-    return assemble(output)
+                body = decoder.decompress(body.body).decode()
+            runs = token_runs(row["document_name"] + " " + row["name"] + " " + body)
+            lengths.append(sum(1 if word[0] < "\u3400" else len(word) - 1 for word in runs))
+            lines.append(" " + "  ".join(runs) + " ")
+        _append_bytes(output, "\n".join(lines).encode(), encoder)
+    header = deque()
+    _append_block(header, [ChapterIndex.labels(chapters), lengths])
+    header.extend(output)
+    return assemble(header)
 
 
 @stage("segmented_index")
@@ -543,24 +576,23 @@ def _segmented_index(cache, check, *, chapters=None, keys=None):
                        c["content"].digest if isinstance(c["content"], _PackedChapter) else sha(c["content"].encode()))
                       for c in group]
             keys.append(sha(canonical([sys.byteorder, array("I").itemsize, inputs])))
-    index = ChapterIndex([], retain_content=False)
-    index.postings = StoredPostings()
+    index = _RunIndex()
     lengths = []
     batches = list(groups.values())
     for i, key in enumerate(keys):
         check()
-        block = cache.get("bm25-v2", key, binary=True)
+        block = cache.get("bm25-v4", key, binary=True)
         if block is None:
             if chapters is None:
                 return None
             raw = _segment(batches[i], check)
-            cache.put("bm25-v2", key, raw)
+            cache.put("bm25-v4", key, raw)
             block = memoryview(raw)
         if batches:
             batches[i].clear()
         parts = _blocks(block, check)
-        rows, counts = json.loads(zlib.decompress(next(parts)))
-        index.postings.segments.append((len(index.rows), list(parts)))
+        rows, counts = json.loads(zstandard.decompress(next(parts)))
+        index.segments.extend((len(index.rows) + i * 128, part) for i, part in enumerate(parts))
         index.rows.extend(rows)
         lengths.extend(counts)
     index.normalize(lengths)
@@ -578,13 +610,21 @@ def _literal_blocks(literals, *, consume=False):
     # Overflow rows are re-read from the authorized source using the header.
     for group in batched(fields, 128):
         records = []
+        labels = bytearray()
         bodies = bytearray()
         for rid, direct, other, body in group:
-            field = [direct, other, len(bodies), len(body)]
+            # FF cannot occur in UTF-8. Keep boundaries even for fields with
+            # NULs or newlines, and preserve the direct-before-fulltext rule.
+            exact = b"\xff".join(x.encode() for x in direct)
+            extra = b"\xff".join(x.encode() for x in other)
+            records.append([rid, len(exact), len(extra), len(body)])
+            labels.extend(exact)
+            labels.extend(extra)
             bodies.extend(body)
-            row = literals.rows.pop(rid) if consume else literals.rows[rid]
-            records.append([rid, vars(row), field])
         _append_block(output, records)
+        _append_bytes(output, labels)
+        _append_block(output, [vars(literals.rows.pop(rid) if consume else literals.rows[rid])
+                               for rid, *_ in records])
         output.append(struct.pack("<I", len(bodies)))
         output.append(bodies)
     return output
@@ -611,16 +651,28 @@ class StoredLiterals:
         needle = query.encode()
         decoder = zstandard.ZstdDecompressor()
         blocks = iter(self.blocks)
-        for block, bodies in zip(blocks, blocks, strict=True):
+        for header, labels, display, bodies in zip(blocks, blocks, blocks, blocks, strict=True):
             check()
-            for rid, row, field in json.loads(zlib.decompress(block)):
-                if not field:
-                    continue
-                direct, other, start, size = field
-                match = initial.get(rid) if initial is not None else KeywordLiterals._match(
-                    direct, (x.encode() for x in other), bodies[start:start + size], query, needle, decoder=decoder,
-                )
+            # Decode display metadata only for windows contributing candidates.
+            fields = decoder.decompress(labels) if initial is None else None
+            metadata = None
+            offset = start = 0
+            for i, (rid, direct, other, size) in enumerate(json.loads(decoder.decompress(header))):
+                split = offset + direct
+                end = split + other
+                if initial is not None:
+                    match = initial.get(rid)
+                elif fields.find(needle, offset, split) >= 0:
+                    match = "exact"
+                elif fields.find(needle, split, end) >= 0 or needle in decoder.decompress(bodies[start:start + size]):
+                    match = "fulltext"
+                else:
+                    match = None
+                offset, start = end, start + size
                 if match or rid in lexical:
+                    if metadata is None:
+                        metadata = json.loads(decoder.decompress(display))
+                    row = metadata[i]
                     row["direct"] = match
                     rows[rid] = SearchRow(**row)
         return rows
@@ -628,7 +680,7 @@ class StoredLiterals:
 
 def _restore_keyword(cache, saved, check, index=None):
     parts = _blocks(saved, check)
-    keys, overflow = json.loads(zlib.decompress(next(parts)))
+    keys, overflow = json.loads(zstandard.decompress(next(parts)))
     if index is None:
         index = _segmented_index(cache, check, keys=keys)
     if index is None:
@@ -652,7 +704,7 @@ def release_large_keyword_index(service):
         literals, index = entry
         if not isinstance(literals, StoredLiterals) or sum(map(len, literals.blocks)) < 4 * 1024 * 1024:
             continue
-        if cache.on_disk("keywords-v5", key) and all(cache.on_disk("bm25-v2", k) for k in index.segment_keys):
+        if cache.on_disk("keywords-v6", key) and all(cache.on_disk("bm25-v4", k) for k in index.segment_keys):
             with assistant.lock:
                 if assistant.keyword_indexes.get(key) is entry:
                     del assistant.keyword_indexes[key]
@@ -681,15 +733,29 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
     if not assistant or payload.get("service_key") or "section" not in kinds or kinds - {"section", "document"}:
         return None
     visible = view[4]
-    key = "keyword:" + sha(canonical([pid, actor.id, baseline[0], sorted(visible.values()), sorted(view[5]),
-                                      baseline[-1], sorted(kinds)]))
     from .read_projections import generation, owner
 
     cache = reader.service.projections
     stamp = generation(s, pid, material=True)
-    if stamp:
-        key = sha(canonical(["zstd-literals-v1", key, stamp, KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
     durable = stamp and cache.enabled and owner(reader.service, actor) and all(baseline[-1])
+    complete = durable and view[0] and not view[1] and visible == view[2] and len(visible) <= 20000
+    # Reuse only content, never a baseline or a visibility decision. Equality
+    # includes every entity/revision pair, not just a version number or count.
+    # A restored draft can share this index while its reference header, view
+    # filters and credential still have to be resolved in the new snapshot.
+    if complete and view[5] == set(visible.values()):
+        # This identity is unique even after a rollback. A version change is
+        # resolved through the content manifest below, never via an old grant.
+        aid, raw = s.info.get("vks_owned_selection_raw", (None, None))
+        identity = sha(raw) if aid == view[0].id else sha(canonical(visible))
+        key = sha(canonical(["selection-v1", pid, actor.id, baseline[0], stamp, identity, s.info["vks_source_token"],
+                             baseline[-1], sorted(kinds), KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
+    else:
+        complete = False
+        key = "keyword:" + sha(canonical([pid, actor.id, baseline[0], sorted(visible.values()), sorted(view[5]),
+                                          baseline[-1], sorted(kinds)]))
+        if stamp:
+            key = sha(canonical(["zstd-literals-v1", key, stamp, KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
     folded = query.casefold()
 
     # The builder sees uncompressed text once. Keep its hits request-local:
@@ -698,14 +764,26 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
 
     def build():
         nonlocal initial
-        if durable and (stored := cache.get("keywords-v5", key, binary=True)):
+        if durable and (stored := cache.get("keywords-v6", key, binary=True)):
             control.check()
             if restored := _restore_keyword(cache, stored, control.check):
                 return restored
         literals = KeywordLiterals()
-        if durable and view[0] and not view[1] and visible == view[2] and len(visible) <= 20000:
+        manifest = None
+        if complete:
+            from sqlalchemy import text
+
             from .read_corpus import collect
 
+            epoch = s.scalar(text("SELECT token FROM read_generation WHERE project='@mapped-corpus'"))
+            if epoch:
+                manifest = sha(canonical([pid, actor.id, epoch, stamp[1], visible, baseline[-1],
+                                          sorted(kinds), KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
+                previous = cache.get("corpus-version", manifest)
+                if previous and previous != key and (stored := cache.get("keywords-v6", previous, binary=True)):
+                    control.check()
+                    if restored := _restore_keyword(cache, stored, control.check):
+                        return restored
             collect(s, reader._selection_key(s, view[0]), view[2])
         rows, chapters = _collect(reader, s, actor, pid, payload, folded, view, control, literals=literals, pack=durable)
         if query:
@@ -732,7 +810,11 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
         if sum(map(len, blocks)) < 24 * 1024 * 1024:
             archive = _save_keyword(literals, index, blocks)
             del blocks
-            cache.put("keywords-v5", key, archive)
+            cache.put("keywords-v6", key, archive)
+            # Legacy documents may depend on a frozen manifest. Only publish
+            # the alias after the whole explicit membership pass completed.
+            if manifest and s.info.pop("vks_corpus_mapped", False):
+                cache.put("corpus-version", manifest, key)
             return _restore_keyword(cache, memoryview(archive), control.check, index)
         return StoredLiterals(list(_blocks(memoryview(assemble(blocks)), control.check)), literals.unindexed), index
 

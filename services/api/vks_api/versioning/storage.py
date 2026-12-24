@@ -160,16 +160,100 @@ def next_digest(packed):
     return step(packed) if step is not None else None
 
 
+class _ClosureBase:
+    """Sorted exact object IDs for an immutable prefix of retained versions."""
+
+    def __init__(self, identity, data):
+        self.identity = identity
+        self.data = data
+
+    def contains(self, value):
+        lo, hi = 0, len(self.data) // 32
+        while lo < hi:
+            mid = (lo + hi) // 2
+            item = bytes(self.data[32 * mid:32 * (mid + 1)])
+            if item == value:
+                return True
+            if item < value:
+                lo = mid + 1
+            else:
+                hi = mid
+        return False
+
+    @classmethod
+    def build(cls, s, roots):
+        """Visit each sorted frontier in one SQLite snapshot. Bound the
+        temporary native sets; very large walks keep the streaming path.
+        """
+        from ..object_store import CorruptObject
+        from .object_links import decode_children
+
+        if not all(HASH.fullmatch(key) for key in roots):
+            raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现无效对象标识", 409)
+        seen = set(map(bytes.fromhex, roots))
+        batch, children = list(seen), set()
+        overflow = False
+        error = None
+
+        def step(packed):
+            nonlocal overflow, error
+            if packed is not None:
+                if len(packed) > 4096 * 32:
+                    overflow = True
+                    return None
+                try:
+                    children.update(decode_children(packed, binary=True))
+                except CorruptObject as exc:
+                    error = exc
+                    return None
+            if len(children) > 131072:
+                overflow = True
+                return None
+            if not batch and children:
+                children.difference_update(seen)
+                if len(seen) + len(children) > 320000:
+                    overflow = True
+                    return None
+                batch.extend(children)
+                seen.update(children)
+                children.clear()
+                batch.sort(reverse=True)
+            return batch.pop().hex() if batch else None
+
+        token = _NEXT_DIGEST.set(step)
+        try:
+            count, raw, inline, files = s.execute(_STREAM_TOTALS).one()
+        finally:
+            _NEXT_DIGEST.reset(token)
+        if error:
+            raise error
+        if overflow:
+            return None
+        if batch or children or count != len(seen):
+            raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
+        ordered = sorted(seen)
+        seen.clear()
+        data = bytearray()
+        for group in batched(ordered, 4096):
+            data.extend(b"".join(group))
+        base = cls(hashlib.sha256(data).hexdigest(), memoryview(data).toreadonly())
+        return base, {"objects": count, "raw_bytes": raw, "inline_encoded_bytes": inline,
+                      "file_encoded_bytes": files}
+
+
 class _DigestQueue:
     """Exact membership plus a sequential queue. Links store one-based offsets."""
-    def __init__(self, prior=None):
+    def __init__(self, prior=None, *, base=None):
         from array import array
 
+        self.base = prior.base if prior else base
         self.data = bytearray(prior.data) if prior else bytearray()
         self.heads = prior.heads[:] if prior else array("I", [0]) * 262144
         self.links = prior.links[:] if prior else array("I")
 
     def contains(self, value):
+        if self.base is not None and self.base.contains(value):
+            return True
         pos = self.heads[hash(value) & (len(self.heads) - 1)]
         while pos:
             if self.data.startswith(value, (pos - 1) * 32):
@@ -178,6 +262,8 @@ class _DigestQueue:
         return False
 
     def add(self, value):
+        if self.base is not None and self.base.contains(value):
+            return
         bucket = hash(value) & (len(self.heads) - 1)
         pos = self.heads[bucket]
         while pos:
@@ -194,16 +280,26 @@ class _DigestQueue:
         from .object_links import decode_children, packed_hashes
 
         offset, batch, error = start, [], None
+        # Many version roots share subtrees. Deduplicate one bounded window
+        # in C before probing the full, exact queue for each distinct child.
+        children = set()
 
         def step(packed):
             nonlocal offset, error
             if packed is not None:
                 try:
-                    for digest in decode_children(packed, binary=True):
-                        self.add(digest)
+                    if len(packed) <= 4096 * 32:
+                        children.update(decode_children(packed, binary=True))
+                    else:
+                        for digest in decode_children(packed, binary=True):
+                            self.add(digest)
                 except CorruptObject as exc:
                     error = exc
                     return None
+            if children and (not batch or len(children) >= 8192):
+                for digest in children:
+                    self.add(digest)
+                children.clear()
             if not batch and offset < len(self.data):
                 # Sort only the next window to keep catalogue lookups local.
                 end = min(len(self.data), offset + 32768 * 32)
@@ -531,7 +627,7 @@ class StorageService:
                 }
         return report
 
-    def version_summary(self, actor, pid, *, commit_id=None, release_id=None):
+    def version_summary(self, actor, pid, *, commit_id=None, release_id=None, _prepare=False):
         from .service import VersionService
 
         versions = VersionService(self.service)
@@ -591,13 +687,46 @@ class StorageService:
             else:
                 totals = self.service.projections.read(
                     "retained", key if epoch else None,
-                    lambda: self._retained_totals(s, pid, epoch, roots)
+                    lambda: self._indexed_totals(s, key, roots)
                     if epoch and not commit_id and not release_id and self.service.projections.enabled
                     else self._object_totals(s, roots),
                 )
                 if epoch:
                     self.service._storage_projection = key, totals
-            return {**totals, "commit_id": commit_id, "release_id": release_id}
+        if (_prepare and epoch and not commit_id and not release_id
+                and self.service.projections.enabled and not self.service.projections.running):
+            self._publish_totals(key, totals)
+        return {**totals, "commit_id": commit_id, "release_id": release_id}
+
+    def _indexed_totals(self, s, key, roots):
+        # The caller already authorized this transaction and selected every
+        # retained root. Never consult this display index for backup or GC.
+        pid, epoch, root_hash = key
+        row = s.execute(text("""SELECT totals, digest FROM retained_project_total
+            WHERE project=:pid AND epoch=:epoch AND roots=:roots"""),
+            {"pid": pid, "epoch": epoch, "roots": root_hash}).first()
+        if row and row.digest == _hash([*key, row.totals]):
+            totals = json.loads(row.totals)
+            if totals["root_count"] == len(roots):
+                return totals
+        return self._retained_totals(s, pid, epoch, roots)
+
+    def _publish_totals(self, key, totals):
+        # Idle worker only, after releasing the read snapshot. A simultaneous
+        # root change cannot match the old root hash; an epoch change cancels
+        # publication. A stale row is harmless and replaced at the next pass.
+        pid, epoch, root_hash = key
+        payload = json.dumps(totals, sort_keys=True, separators=(",", ":"))
+        with self.service.engine.begin() as connection:
+            connection.execute(text("""INSERT INTO retained_project_total(project, epoch, roots, totals, digest)
+                SELECT :pid, :epoch, :roots, :totals, :digest FROM storage_read_epoch
+                WHERE id=1 AND token=:epoch AND EXISTS (SELECT 1 FROM project WHERE id=:pid)
+                ON CONFLICT(project) DO UPDATE SET epoch=excluded.epoch, roots=excluded.roots,
+                    totals=excluded.totals, digest=excluded.digest
+                WHERE retained_project_total.digest!=excluded.digest
+                   OR retained_project_total.totals!=excluded.totals"""),
+                {"pid": pid, "epoch": epoch, "roots": root_hash, "totals": payload,
+                 "digest": _hash([*key, payload])})
 
     def _retained_totals(self, s, pid, epoch, roots):
         """Extend only if all previously counted objects and their links remain intact."""
@@ -608,38 +737,54 @@ class StorageService:
     def _walk_retained(self, s, pid, epoch, roots):
         marker = s.info.get("retained_marker")
         cache = self.service.projections
-        slot = ["v1", pid]
+        slot = ["v2" if len(roots) >= 64 else "v1", pid]
         prior = getattr(self.service, "_retained_closure", None)
         if marker and (not prior or prior[0] != pid):
             data = cache.get("closure", slot, binary=True)
             if data and len(data) >= 4:
                 end = len(data) - 4 - int.from_bytes(data[-4:], "big")
                 if 0 <= end < len(data) - 4 and end % 32 == 0:
-                    saved_epoch, saved_roots, totals, saved_marker = json.loads(bytes(data[end:-4]))
-                    if set(saved_roots) <= roots and totals["objects"] * 32 == end:
-                        restored = _DigestQueue()
+                    saved_epoch, saved_roots, totals, saved_marker, *prefix = json.loads(bytes(data[end:-4]))
+                    if set(saved_roots) <= roots:
                         from .object_links import packed_hashes
 
-                        for digest in packed_hashes(data[:end]):
-                            restored.add(digest)
-                        prior = pid, saved_epoch, frozenset(saved_roots), restored, totals, tuple(saved_marker)
+                        base = None
+                        if prefix:
+                            raw = cache.get("closure-base", [pid, prefix[0]], binary=True)
+                            if raw and len(raw) % 32 == 0 and hashlib.sha256(raw).hexdigest() == prefix[0]:
+                                base = _ClosureBase(prefix[0], raw)
+                        if (not prefix or base) and totals["objects"] * 32 == end + (len(base.data) if base else 0):
+                            restored = _DigestQueue(base=base)
+                            for digest in packed_hashes(data[:end]):
+                                restored.add(digest)
+                            prior = pid, saved_epoch, frozenset(saved_roots), restored, totals, tuple(saved_marker)
             del data
         extend = prior and prior[0] == pid and prior[2] <= roots
         if extend and prior[1] != epoch:
             extend = marker and prior[5] and self._unchanged(s, prior[3], prior[5], marker)
         if extend and prior[2] == roots:
+            self.service._retained_closure = prior
             return dict(prior[4])
         # Exclusive accounting lock. A failed extension must not leave a
         # partially populated queue reachable by the next request.
         self.service._retained_closure = None
-        queue = prior[3] if extend else _DigestQueue()
-        delta = queue.extend_roots(s, roots - prior[2] if extend else roots, sizes=True, stream=True)
+        prepared = None
+        if not extend and marker and s.info.get("vks_packed_only") and 64 <= len(roots) <= 4096:
+            prepared = _ClosureBase.build(s, roots)
+        if prepared:
+            base, delta = prepared
+            cache.put("closure-base", [pid, base.identity], base.data)
+            queue = _DigestQueue(base=base)
+        else:
+            queue = prior[3] if extend else _DigestQueue()
+            delta = queue.extend_roots(s, roots - prior[2] if extend else roots, sizes=True, stream=True)
         result = {k: n + (prior[4][k] if extend else 0) for k, n in delta.items()}
         result["root_count"] = len(roots)
-        if len(queue.links) <= 320000 and len(roots) <= 4096:
+        if result["objects"] <= 320000 and len(roots) <= 4096:
             self.service._retained_closure = (pid, epoch, frozenset(roots), queue, result, marker)
             if marker:
-                header = json.dumps([epoch, sorted(roots), result, marker]).encode()
+                prefix = [queue.base.identity] if queue.base else []
+                header = json.dumps([epoch, sorted(roots), result, marker, *prefix]).encode()
                 # Write the queue without duplicating the entire digest buffer.
                 queue.data.extend(header)
                 queue.data.extend(len(header).to_bytes(4, "big"))

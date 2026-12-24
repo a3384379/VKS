@@ -705,7 +705,9 @@ class InteractiveKnowledgeService:
                 "diagram_count": diagram_count,
                 "graph_documents": self.document_entries(s, evidence, native_locations, modified),
             }
-            if key and diagram_count is not None:
+            # Do not let a cached response hide a deferred backfill when
+            # another writer holds the lock. Retry on the next catalog read.
+            if key and diagram_count is not None and not backfill:
                 builds.callback(self.service.projections.put, "catalog", key, result)
         remember_document_counts(self.service, backfill)
         return result

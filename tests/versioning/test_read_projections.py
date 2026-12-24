@@ -140,8 +140,8 @@ def test_incremental_postings_keep_full_corpus_scores(materials):
     chapters[0] = dict(chapters[0], content="退款支付 " * 30)
     cold = Projections(service)
     delta = _segmented_index(cold, lambda: None, chapters=chapters)
-    assert cold.stats["bm25-v2", "miss"] == 1
-    assert cold.stats["bm25-v2", "hit"] == len(delta.segment_keys) - 1
+    assert cold.stats["bm25-v4", "miss"] == 1
+    assert cold.stats["bm25-v4", "hit"] == len(delta.segment_keys) - 1
     expected = ChapterIndex(chapters, retain_content=False)
     for query in ["退款", "办理", "支付", "不存在"]:
         assert delta.rank(tokens(query)) == expected.rank(tokens(query))
@@ -378,14 +378,14 @@ def test_graph_memory_relief_only_drops_recoverable_index(materials):
     key = "large"
     entry = StoredLiterals([bytes(4 * 1024 * 1024)], []), SimpleNamespace(segment_keys=["shard"])
     service._search_assistant = SimpleNamespace(lock=Lock(), keyword_indexes={key: entry})
-    cache.put("keywords-v5", key, b"header")
+    cache.put("keywords-v6", key, b"header")
     release_large_keyword_index(service)
     assert service._search_assistant.keyword_indexes[key] is entry
-    cache.put("bm25-v2", "shard", b"index")
+    cache.put("bm25-v4", "shard", b"index")
     release_large_keyword_index(service)
     assert not service._search_assistant.keyword_indexes
     assert len(entry[0].blocks[0]) == 4 * 1024 * 1024
-    assert bytes(cache.get("bm25-v2", "shard", binary=True)) == b"index"
+    assert bytes(cache.get("bm25-v4", "shard", binary=True)) == b"index"
 
 
 def test_audit_snapshot_legacy_and_grouped_counts():
@@ -742,11 +742,11 @@ def test_large_index_buffers_survive_eviction_and_mapping_failure(materials, mon
     data = assemble(deque(pieces))
     expected = b"".join(pieces)
     cache = service.projections
-    cache.put("bm25-v2", "large", data)
-    assert bytes(cache.get("bm25-v2", "large", binary=True)) == expected
+    cache.put("bm25-v4", "large", data)
+    assert bytes(cache.get("bm25-v4", "large", binary=True)) == expected
     active = memoryview(data)[199999:200001]
     del data
-    (cache.root / cache._slot("bm25-v2", "large")).unlink()
+    (cache.root / cache._slot("bm25-v4", "large")).unlink()
     assert bytes(active) == b"ab"
 
     def unavailable(*args):
@@ -754,3 +754,119 @@ def test_large_index_buffers_survive_eviction_and_mapping_failure(materials, mon
 
     monkeypatch.setattr(mmap, "mmap", unavailable)
     assert assemble(deque(pieces)) == expected
+
+
+def test_persistent_selection_requires_same_snapshot_and_full_owner(materials, monkeypatch):
+    from vks_api.models import Analysis
+    from vks_api.read_projections import Projections
+
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    reader = ReadingService(service)
+
+    def read():
+        with reader.db() as session:
+            analysis = session.get(Analysis, aid)
+            pair = reader._selected_visibility(session, actor, pid, analysis, None)
+            return pair, reader._selection_key(session, analysis)
+
+    expected, key = read()
+    assert expected[0] and expected[0] == expected[2]
+    cache = service.projections = Projections(service)
+    assert read() == (expected, key)
+    assert cache.stats["owned-selection-v2", "hit"] == 1
+    with reader.db() as session:
+        analysis = session.get(Analysis, aid)
+        assert reader._draft_selection(session, replace(actor, credential_id="oauth:limited"), analysis) is None
+        assert reader._draft_selection(session, replace(actor, id="someone-else"), analysis) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(reader, "permissions", lambda *args: (True, False))
+        patch.setattr(reader, "_draft_selection", lambda *args: pytest.fail("restricted selection reuse"))
+        read()
+    # A damaged file is disposable; it must not change the set of visible IDs.
+    (cache.root / cache._slot("owned-selection-v2", key)).write_bytes(b"truncated")
+    service.projections = Projections(service)
+    assert read() == (expected, key)
+    first, second = list(expected[0])[:2]
+    with service.engine.begin() as conn:
+        conn.execute(text("UPDATE analysis_set_entity SET entity_revision_id=:revision "
+                          "WHERE analysis_set_id=:aid AND entity_id=:entity"),
+                     {"aid": aid, "entity": first, "revision": expected[0][second]})
+    service.projections = Projections(service)
+    changed, other = read()
+    assert key != other and first not in changed[2]
+    assert service.projections.get("owned-selection-v2", other) is None
+
+
+def test_embed_lookup_plan_and_missing_index_fallback(materials):
+    from vks_api.knowledge_reference_traversal import _embed_query
+
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    with ReadingService(service).db() as session:
+        statement = _embed_query(session, pid, aid)
+        query = statement.compile(session.bind, compile_kwargs={"literal_binds": True})
+        plan = session.connection().exec_driver_sql("EXPLAIN QUERY PLAN " + str(query))
+        assert any("ix_vks_embed_candidates" in row[-1] for row in plan.all())
+        expected = list(session.execute(statement))
+    with service.engine.begin() as conn:
+        conn.exec_driver_sql("DROP INDEX ix_vks_embed_candidates")
+    with ReadingService(service).db() as session:
+        assert list(session.execute(_embed_query(session, pid, aid))) == expected
+
+
+def test_literal_frames_preserve_unicode_boundaries_and_match_priority(materials):
+    from vks_api.knowledge_search import (
+        KeywordLiterals, SearchRow, _restore_keyword, _save_keyword, _segmented_index,
+    )
+
+    _, service, *_ = materials
+    literals = KeywordLiterals()
+    for i in range(261):
+        rid = str(i)
+        literals.rows[rid] = SearchRow({"entity_id": rid}, "", None)
+        literals.add(rid, ("A\x00ß", "中", "文", "Straße 首行\n末行", "左", "右", "x\x00y"))
+    index = _segmented_index(service.projections, lambda: None, chapters=[])
+    saved = memoryview(_save_keyword(literals, index))
+    restored, _ = _restore_keyword(service.projections, saved, lambda: None)
+    for query in ["中文", "左 右", "左右", "文左", "ss", "strasse", "\x00", "行\n末", "x\x00y"]:
+        expected = literals.matches(query, lambda: None)
+        got = restored.candidates(query, {"0", "260"}, lambda: None)
+        assert set(got) == set(expected) | {"0", "260"}
+        assert {key: row.direct for key, row in got.items() if row.direct} == expected
+
+
+def test_retained_sql_rollup_is_authorized_exact_and_disposable(materials, monkeypatch, tmp_path):
+    from vks_api.read_projections import Projections
+    from vks_api.versioning.storage import StorageService
+
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    storage = StorageService(service)
+    expected = storage.version_summary(actor, pid, _prepare=True)
+
+    def cold(name):
+        service.projections = Projections(service)
+        service.projections.root = tmp_path / name
+        service._storage_projection = None
+        service._retained_closure = None
+
+    cold("fresh")
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_walk_retained", lambda *args: pytest.fail("unneeded full walk"))
+        assert storage.version_summary(actor, pid) == expected
+        with pytest.raises(DomainError):
+            storage.version_summary(replace(actor, scopes=frozenset()), pid)
+    previous, totals = service._storage_projection
+    with service.engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE retained_project_total SET totals='{}'")
+    cold("damaged")
+    assert storage.version_summary(actor, pid, _prepare=True) == expected
+    assert service._retained_closure
+    with service.db() as session:
+        service.objects.put(session, b"new-object-outside-closure")
+    cold("changed")
+    storage._publish_totals(previous, totals)
+    assert storage.version_summary(actor, pid) == expected
+    assert service._retained_closure
+    assert service._storage_projection[0] != previous

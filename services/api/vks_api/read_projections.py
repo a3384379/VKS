@@ -23,6 +23,31 @@ def install(connection):
     connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS read_generation (
         project TEXT PRIMARY KEY, token TEXT NOT NULL
     ) WITHOUT ROWID""")
+    # Only a complete, explicit document map can cross versions. A fresh
+    # identity cannot change a verified row. Cover all UNIQUE conflicts before
+    # REPLACE, even when SQLite's recursive delete triggers are disabled.
+    connection.exec_driver_sql("""INSERT OR IGNORE INTO read_generation(project,token)
+        VALUES ('@mapped-corpus', hex(randomblob(16)))""")
+    identities = {
+        "entity": ("project_id", "type", "stable_key"),
+        "entity_revision": ("entity_id", "content_sha256"),
+        "artifact": ("project_id", "snapshot_id", "relative_path"),
+    }
+    for table, fields in identities.items():
+        conflict = " AND ".join(f"{field}=NEW.{field}" for field in fields)
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            when = f"WHEN EXISTS (SELECT 1 FROM {table} WHERE id=NEW.id OR ({conflict}))" if op == "INSERT" else ""
+            connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS mapped_corpus_{table}_{op}
+                BEFORE {op} ON {table} {when} BEGIN
+                UPDATE read_generation SET token=hex(randomblob(16)) WHERE project='@mapped-corpus';
+                END""")
+    connection.exec_driver_sql("""INSERT OR IGNORE INTO read_generation(project,token)
+        VALUES ('@reference-rows', hex(randomblob(16)))""")
+    for op in ("INSERT", "UPDATE", "DELETE"):
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS reference_rows_{op}
+            AFTER {op} ON document_reference_index BEGIN
+            UPDATE read_generation SET token=hex(randomblob(16)) WHERE project='@reference-rows';
+            END""")
     # Dependencies for a successful text read cannot include a future object.
     # Unlike storage totals, those reads survive unrelated append-only writes.
     # BEFORE INSERT covers SQLite REPLACE even with recursive triggers disabled.
@@ -35,7 +60,8 @@ def install(connection):
             UPDATE read_generation SET token=hex(randomblob(16)) WHERE project='@object-integrity';
             END""")
     for table in ("entity", "entity_revision", "artifact", "source_snapshot", "analysis_set", "analysis_set_entity",
-                  "document_presentation", "prototype_settings", "studio_workspace", "material_trash"):
+                  "document_presentation", "prototype_settings", "studio_workspace", "material_trash",
+                  "document_diagram_count"):
         for operation in ("INSERT", "DELETE", "UPDATE"):
             records = ("OLD", "NEW") if operation == "UPDATE" else ("NEW" if operation == "INSERT" else "OLD",)
             actions = []
@@ -43,6 +69,8 @@ def install(connection):
                 pid = f"{row}.project_id"
                 if table in ("analysis_set_entity", "document_presentation"):
                     pid = f"(SELECT project_id FROM analysis_set WHERE id={row}.analysis_set_id)"
+                elif table == "document_diagram_count":
+                    pid = f"(SELECT project_id FROM entity_revision WHERE id={row}.revision_id)"
                 actions.append(f"""INSERT INTO read_generation(project,token)
                     SELECT {pid}, hex(randomblob(16)) WHERE {pid} IS NOT NULL
                     ON CONFLICT(project) DO UPDATE SET token=excluded.token;""")
@@ -284,7 +312,7 @@ class Projections:
                                                        node=args[2], compact=True)
             elif stage == "retained":
                 from .versioning.storage import StorageService
-                StorageService(service).version_summary(actor, pid)
+                StorageService(service).version_summary(actor, pid, _prepare=True)
         except DomainError as exc:
             if stage == "keywords" and exc.code == "VKS_CANCELLED" and not service.stop.is_set():
                 # Completed partitions are immutable. Retry through the same

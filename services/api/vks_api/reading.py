@@ -1010,10 +1010,7 @@ class ReadingService:
                     .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
                     .where(Selection.analysis_set_id == analysis.id)
                 ).one()
-                if self.service.projections.enabled and len(value) <= 2 * 1024 * 1024:
-                    self.service.projections.last_selection = (
-                        self._selection_key(s, analysis), value, value if value == allowed else allowed
-                    )
+                self._remember_selection(s, analysis, value, allowed)
                 s.info["vks_catalog_documents"] = set(json.loads(documents))
                 s.info["vks_catalog_composition"] = composition
                 s.info["vks_catalog_roots"] = (analysis.project_id, tuple(json.loads(roots)))
@@ -1843,22 +1840,62 @@ class ReadingService:
         if stamp:
             return [analysis.project_id, analysis.id, analysis.selection_version, stamp, s.info["vks_source_token"]]
 
+    def _remember_selection(self, s, analysis, raw, owned):
+        """Persist only a complete, ownership-checked mapping, never an ACL or a filtered view."""
+        cache = self.service.projections
+        if not cache.enabled or len(raw) > 2 * 1024 * 1024:
+            return
+        key = self._selection_key(s, analysis)
+        if key:
+            cache.last_selection = (key, raw, raw if raw == owned else owned)
+            if raw == owned:
+                from .read_blocks import BlockEncoder
+
+                # The mapping is already JSON. Avoid quoting it as a JSON
+                # string a second time and then decoding it twice on restart.
+                cache.put("owned-selection-v2", key, BlockEncoder().compress(raw.encode()))
+
     def _draft_selection(self, s, actor, analysis):
         from .read_projections import owner
 
         if not self.service or not owner(self.service, actor) or not self.service.projections.enabled:
             return
-        if not getattr(self.service.projections, "last_selection", None):
-            return
+        cache = self.service.projections
         key = self._selection_key(s, analysis)
-        previous, raw, allowed = getattr(self.service.projections, "last_selection", (None, None, None))
-        if key is not None and previous == key:
-            choices = json.loads(raw)
-            hints = getattr(self.service.projections, "reference_inputs", None)
-            if hints and hints[0] == key and raw == allowed:
-                s.info["vks_reference_inputs"] = analysis.id, hints[1], hints[2]
-            s.info.setdefault("vks_selection_maps", {})[analysis.id] = choices
-            return dict(choices), dict(choices) if raw == allowed else json.loads(allowed)
+        if not key:
+            return
+        previous, raw, allowed = getattr(cache, "last_selection", (None, None, None))
+        if previous != key:
+            import zstandard
+
+            packed = cache.get("owned-selection-v2", key, binary=True)
+            if not packed:
+                return
+            try:
+                if not 0 < zstandard.frame_content_size(packed) <= 2 * 1024 * 1024:
+                    return
+                raw = zstandard.decompress(packed).decode()
+            except (zstandard.ZstdError, UnicodeError):
+                return
+            allowed = raw
+        if raw == allowed:
+            s.info["vks_owned_selection_raw"] = analysis.id, raw
+        choices = json.loads(raw)
+        if previous != key:
+            cache.last_selection = key, raw, allowed
+        hints = getattr(cache, "reference_inputs", None)
+        if raw == allowed and (not hints or hints[0] != key):
+            from .document_references import RESOLVER_VERSION
+
+            saved = cache.get("reference-endpoints", [RESOLVER_VERSION, key])
+            if saved:
+                fingerprint, exceptions = saved
+                hints = key, fingerprint, set(choices.values()).difference(exceptions)
+                cache.reference_inputs = hints
+        if hints and hints[0] == key and raw == allowed:
+            s.info["vks_reference_inputs"] = analysis.id, hints[1], hints[2]
+        s.info.setdefault("vks_selection_maps", {})[analysis.id] = choices
+        return dict(choices), dict(choices) if raw == allowed else json.loads(allowed)
 
     def _selected_visibility(self, s, actor, pid, analysis, release):
         if (analysis and not release and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
@@ -1876,6 +1913,12 @@ class ReadingService:
                 .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
                 .where(Selection.analysis_set_id == analysis.id)
             ).one()
+            from .read_projections import owner
+
+            if owner(self.service, actor):
+                self._remember_selection(s, analysis, raw, allowed)
+            if raw == allowed:
+                s.info["vks_owned_selection_raw"] = analysis.id, raw
             choices = json.loads(raw)
             s.info.setdefault("vks_selection_maps", {})[analysis.id] = choices
             return dict(choices), None, (dict(choices) if raw == allowed else json.loads(allowed))
@@ -2253,8 +2296,18 @@ class ReadingService:
                             hit["studio_url"] = url
         refs = defaultdict(set)
         if analysis:
+            if index is None and not release and ids and len(ids) <= 400 and s.bind.dialect.name == "sqlite":
+                # Two directional seeks avoid scanning a project's entire
+                # relationship table. Count an edge between two hits just once.
+                columns = (Relation.id, Relation.from_revision_id, Relation.to_revision_id, Relation.evidence_ids)
+                edges = select(*columns).where(Relation.analysis_set_id == analysis.id)
+                outgoing = edges.where(Relation.from_revision_id.in_(ids))
+                incoming = edges.where(Relation.to_revision_id.in_(ids), Relation.from_revision_id.not_in(ids))
+                rows = s.execute(outgoing.union_all(incoming)).mappings()
+            else:
+                rows = self.edge_rows(s, analysis.id, index, frontier=ids)
             candidates = [
-                relation for relation in self.edge_rows(s, analysis.id, index, frontier=ids)
+                relation for relation in rows
                 if relation["from_revision_id"] in visible_endpoints
                 and relation["to_revision_id"] in visible_endpoints
                 and (not release or not relation["excluded"])

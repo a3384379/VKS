@@ -1,9 +1,10 @@
 """Authorized online adapter for exact, bounded reference traversal."""
 
+import json
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
-from sqlalchemy import JSON, and_, func, literal, or_, select, union_all
+from sqlalchemy import JSON, and_, func, literal, or_, select, text, union_all
 
 from .connector_source import ROOT  # noqa: F401 - register connector source tree
 from .document_embeds import EMBED_VERSION, TraversalEmbeds
@@ -30,16 +31,27 @@ class _Endpoint:
     metadata_json: dict = field(default_factory=dict)
 
 
-def _draft_embed_selectors(s, analysis_id, readable_revisions, check):
-    by_target = defaultdict(set)
-    statement = (
-        select(Revision.id, Revision.metadata_json["document_embeds"]["items"])
-        .join(Selection, Selection.entity_revision_id == Revision.id)
-        .where(
-            Selection.analysis_set_id == analysis_id,
-            Revision.metadata_json["document_embeds"]["version"].as_integer() == EMBED_VERSION,
-        )
+def _embed_query(s, pid, analysis_id):
+    statement = select(Revision.id, Revision.metadata_json["document_embeds"]["items"]).where(
+        Revision.metadata_json["document_embeds"]["version"].as_integer() == EMBED_VERSION
     )
+    if s.bind.dialect.name == "sqlite":
+        from .query_indexes import EMBED_CANDIDATE
+
+        # Start at the sparse set of revisions with embed declarations. A
+        # regular join lets SQLite visit every selected chapter's JSON first.
+        member = select(1).select_from(Selection).where(
+            Selection.analysis_set_id == analysis_id, Selection.entity_revision_id == Revision.id
+        ).exists()
+        return statement.where(Revision.project_id == pid, text(EMBED_CANDIDATE), member)
+    return statement.join(Selection, Selection.entity_revision_id == Revision.id).where(
+        Selection.analysis_set_id == analysis_id
+    )
+
+
+def _draft_embed_selectors(s, pid, analysis_id, readable_revisions, check):
+    by_target = defaultdict(set)
+    statement = _embed_query(s, pid, analysis_id)
     check()
     for revision, declarations in s.execute(statement).yield_per(RELATED_SCAN_PAGE):
         check()
@@ -197,14 +209,27 @@ def related_paths(
         selectors = None
         if direction != "outgoing":
             selectors = {} if readable_revisions <= plain else _draft_embed_selectors(
-                s, analysis.id, readable_revisions, check
+                s, pid, analysis.id, readable_revisions, check
             )
 
         prepared = {}
+        layer = 0
+        from .read_projections import owner
+
+        # A page of raw occurrences is not a path. Resolve every edge,
+        # including embedded and pinned targets, with this request's grants.
+        cache = service.projections
+        version = None
+        if (cache.enabled and s.info.get("vks_read_only") and owner(service, actor)
+                and not incoming_filters and all(ReadingService(service).permissions(s, actor, pid))):
+            version = s.scalar(text("SELECT token FROM read_generation WHERE project='@reference-rows'"))
+
 
         def prepare_layer(nodes):
             # Keep the original round robin and permission checks. Only cache
             # complete, bounded sets of raw occurrences for the current layer.
+            nonlocal layer
+            layer += 1
             prepared.clear()
             if not nodes:
                 return
@@ -230,17 +255,65 @@ def related_paths(
                 if whole:
                     condition = or_(condition, doc.in_(whole))
                 # This path uses only the reference. Avoid materializing every occurrence detail.
-                stmt = select(literal(travel).label("travel"), doc, section, index.payload["reference"], index.reference_id).where(
-                    index.analysis_set_id == analysis.id, index.reference_id > "", doc.in_({did for did, _ in keys} | whole), condition, *filters,
-                ).order_by(index.reference_id).limit(2049)
+                # SQLite can otherwise scan every reference in ID order for
+                # a handful of documents. Sort the exact text keys after the
+                # endpoint seek. Keep the same direction-specific limit.
+                order = index.reference_id
+                if s.bind.dialect.name == "sqlite":
+                    order = order + literal("")
+                reference = index.payload["reference"]
+                if version:
+                    # JSON_EXTRACT validates the source JSON in SQLite. Keep
+                    # its exact JSON object text through sorting and packing.
+                    reference = func.json_array(literal(travel), doc, section,
+                                                func.json_extract(index.payload, "$.reference"))
+                stmt = select(literal(travel).label("travel"), doc, section, reference, index.reference_id).where(
+                    index.analysis_set_id == analysis.id, order > "", doc.in_({did for did, _ in keys} | whole), condition, *filters,
+                ).order_by(order).limit(2049)
                 # Limit each direction independently. SQLite needs the ordered
                 # limits inside subqueries for a compound select.
                 queries.append(select(stmt.subquery()))
                 groups[travel] = (keys, [])
             if not queries:
                 return
-            combined = union_all(*queries).subquery()
-            for travel, did, sid, payload, _ in s.execute(select(combined).order_by(combined.c.reference_id)):
+            # Bound the number of page slots so browsing many different
+            # documents cannot evict every corpus shard. Validate the exact
+            # endpoint set even when two readers choose the same slot.
+            page = None
+            if version:
+                from .service import canonical, sha
+
+                identity = sha(canonical([pid, analysis.id, generation, version, direction, sorted(whole),
+                                          sorted((did, sid) for did, sid in nodes if sid)]))
+                import zstandard
+
+                slot = [pid, layer, int(identity[:2], 16) % 4]
+                entry = cache.get("reference-page-v2", slot, binary=True)
+                if entry and entry[:64] == identity.encode():
+                    try:
+                        page = json.loads(zstandard.decompress(entry[64:], max_output_size=8 * 1024 * 1024))
+                    except (ValueError, zstandard.ZstdError):
+                        page = None
+            if page is None:
+                combined = union_all(*queries).subquery()
+                rows = s.execute(select(combined).order_by(combined.c.reference_id))
+                if version:
+                    # A single ordered JSON array avoids thousands of separate
+                    # decoders. Recheck all roles, exclusions and endpoints below.
+                    raw = bytearray(b"[")
+                    page = []
+                    for _, _, _, record, _ in rows:
+                        page.append(json.loads(record))
+                        if len(raw) <= 8 * 1024 * 1024:
+                            if len(page) > 1:
+                                raw.extend(b",")
+                            raw.extend(record.encode())
+                    raw.extend(b"]")
+                    if len(raw) <= 8 * 1024 * 1024:
+                        cache.put("reference-page-v2", slot, identity.encode() + zstandard.compress(raw, 1))
+                else:
+                    page = [(travel, did, sid, payload) for travel, did, sid, payload, _ in rows]
+            for travel, did, sid, payload in page:
                 groups[travel][1].append((did, sid, payload))
             for travel, (keys, batch) in groups.items():
                 if len(batch) > 2048:

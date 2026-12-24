@@ -119,6 +119,30 @@ def matches_effect(change):
     return (not change.condition or change.condition in proof or all(part in proof for part in change.condition.split("且"))) and change.label in writes(body)
 
 
+def _menu_matcher(labels):
+    prefixes = {label: min(aliases(label), key=len) for label in labels if len(label) >= 2}
+    if len(prefixes) < 16:
+        return lambda text: (label for label, prefix in prefixes.items() if prefix in text)
+
+    # One scan for possible starts. Look ahead without consuming the second
+    # character: adjacent matches may overlap. Verify the full prefix for
+    # every candidate and retain all labels sharing the same alias.
+    grouped = defaultdict(list)
+    for label, prefix in prefixes.items():
+        grouped[prefix[:2]].append((label, prefix))
+    first, second = (re.escape("".join(sorted({key[i] for key in grouped}))) for i in (0, 1))
+    pattern = re.compile(f"[{first}](?=[{second}])")
+
+    def matches(text):
+        starts = {text[m.start():m.start() + 2] for m in pattern.finditer(text)}
+        for start in starts:
+            for label, prefix in grouped.get(start, ()):
+                if prefix in text:
+                    yield label
+
+    return matches
+
+
 class OutcomeSources:
     def __init__(self, sources, labels, *, include_hints=True):
         self.by_menu = defaultdict(list)
@@ -127,7 +151,7 @@ class OutcomeSources:
         self.by_document = defaultdict(list)
         # All aliases are prefixes of the menu. The shortest therefore
         # matches the same sections as testing every alias independently.
-        labels = {label: min(aliases(label), key=len) for label in labels if len(label) >= 2}
+        match_labels = _menu_matcher(labels)
         code = re.compile(r"(?<![a-zA-Z0-9_])[A-Za-z][a-zA-Z0-9_]{2,80}(?:ServiceImpl|Job|Controller|Mapper|Service)(?![a-zA-Z0-9_])")
         for (did, sid), (doc, section) in sources.items():
             self.sections[did, sid] = doc.name, section.name
@@ -138,9 +162,7 @@ class OutcomeSources:
                 for line in text.splitlines():
                     if hints := code.findall(line):
                         self.by_document[did].append((line, hints))
-            for label, prefix in labels.items():
-                if prefix not in context:
-                    continue
+            for label in match_labels(context):
                 if len(content) > LIMIT:
                     self.limited.add(label)
                 self.by_menu[label].append((doc, section, text))
