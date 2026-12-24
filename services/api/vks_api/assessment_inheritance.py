@@ -1,0 +1,165 @@
+"""Cross-version receipt pins. They never replace or mutate an original assessment."""
+
+from .graph_proofs import proof_keys, proof_map
+from .models import Entity, Revision
+from .service import DomainError
+
+
+def equivalent_ref(service, s, actor, pid, choices, ref):
+    """Relocate only an entire unchanged chapter within the same logical document."""
+    from .documents import DocumentService
+    from .graph_material import graph_evidence
+    from .graph_review_sources import question_blocks, same_chapter, same_question_block
+
+    if not (sid := ref.get("section_revision_id")) or ref.get("scope_relation") != "root":
+        return ref
+    did = ref["document_revision_id"]
+    old = s.get(Revision, sid)
+    if not old or old.project_id != pid:
+        return ref
+    new_doc = choices.get(ref["document_id"])
+    new_section = choices.get(old.entity_id)
+    if not new_doc or not new_section or (new_doc, new_section) == (did, sid):
+        return ref
+    doc, target, chapter = (s.get(Revision, rid) for rid in (did, new_doc, new_section))
+    if not all(service._visible_revision(s, actor, pid, row) for row in (doc, target, old, chapter)):
+        return ref
+    if (doc.entity_id != ref["document_id"] or doc.name != target.name
+            or any(row.metadata_json.get("status") == "removed" for row in (doc, target, old, chapter))
+            or old.semantic_content_sha256 != ref["content_sha256"]
+            or chapter.semantic_content_sha256 != ref["content_sha256"]
+            or not same_chapter(doc, target, old, chapter)):
+        return ref
+    if graph_evidence(doc) or graph_evidence(target):
+        from .business_graphs import BusinessGraphService
+
+        if not (graph_evidence(doc) and graph_evidence(target)):
+            return ref
+        blocks = question_blocks(BusinessGraphService(service), s, actor, pid, choices)
+        if not same_question_block(s, doc, target, old, chapter, blocks(did), blocks(new_doc)):
+            return ref
+    entity = s.get(Entity, doc.entity_id)
+    if sid not in DocumentService.section_members(s, entity, doc, {sid}):
+        return ref
+    # The caller still validates selection, membership, quote offsets, content,
+    # composite fingerprint and authorization on the replacement.
+    return dict(ref, document_revision_id=new_doc, section_revision_id=new_section)
+
+
+def carry_receipts(s, before, after, previous, selection, index):
+    """Follow only a continuous identity with unchanged assertion and full proof set."""
+    from .business_graph_generation import review_contexts
+    from .graph_review_sources import same_review_input
+
+    pins = review_pins(index, previous).get("assessment_pins", {})
+    keep = {}
+    if (not pins or before.menu.package_key != after.menu.package_key
+            or before.menu.page_ref != after.menu.page_ref):
+        return
+    old, new = review_contexts(before), review_contexts(after)
+    prior, current = proof_map(previous), proof_map(selection)
+    left, right = ({e.key: e for e in graph.evidence} for graph in (before, after))
+    for key, pin in pins.items():
+        if (key not in old or old[key] != new.get(key)
+                or not selection["gap_ids"].get(key)
+                or selection["gap_ids"][key] != previous.get("gap_ids", {}).get(key)
+                or prior.get(key) != current.get(key)
+                or key in selection.get("gap_judgments", {})):
+            continue
+        inputs = set(old[key][1]) | set(proof_keys(prior.get(key)))
+        if inputs and all(same_review_input(s, key, k, left.get(k), right.get(k), {}) for k in inputs):
+            keep[key] = pin
+    return keep
+
+
+def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=None):
+    from .knowledge_assessments import _authorize_receipt_inputs, _project_receipt, _stored_receipt
+
+    try:
+        rid = pin["assessment_id"]
+        subject = {"graph_key": graph, "gap_key": gap}
+        if not frozen:
+            mapped = [] if mappings is not None else None
+            result = _project_receipt(service, s, actor, pid, rid, mapped=mapped)
+            if mappings is not None:
+                mappings[rid] = mapped
+            return result if result["subject"] == subject else None
+        record = _stored_receipt(service, s, actor, pid, rid)
+        receipt = record["receipt"]
+        if receipt["subject"] != subject:
+            return None
+        # Freeze freshness, never authority. No live model or workspace freshness
+        # checks here: the saved version must not drift with later edits.
+        from .versioning.service import VersionService
+
+        versions = VersionService(service)
+        versions.authorize_read_scope(s, actor, pid, record["graph_release_id"])
+        versions._named(s, pid, record["graph_release_id"])
+        _authorize_receipt_inputs(service, s, actor, pid, record)
+        if not all(service._visible_revision(s, actor, pid, s.get(Revision, key))
+                   for pair in pin.get("mapped_revisions", ()) for key in pair[2:]):
+            return None
+        return dict(receipt, validity=pin["validity"])
+    except DomainError as error:
+        if error.status not in (403, 404):
+            raise
+        return None
+
+
+def scoped_assessments(service, s, actor, pid, subjects, *, aid=None, release_id=None):
+    """Use the same immutable links in maintenance and the graph overview."""
+    from .business_graphs import BusinessGraphService
+    from .knowledge_assessments import latest_assessments
+
+    subjects = list(subjects)
+    if not subjects:
+        return {}
+    selection = BusinessGraphService(service)._selected_graphs(s, actor, pid, release_id, aid)
+    if not selection:
+        return latest_assessments(service, s, actor, pid, subjects)
+    tree, root = selection
+    index = review_index(tree, pid, root)
+    refs = tree.find_many(pid, root, "graphs", {key for _, key, _ in subjects})
+    records = tree.record_values(ref for ref in refs.values() if ref)
+    found = {} if release_id else latest_assessments(service, s, actor, pid, subjects)
+    for subject in subjects:
+        rid, graph, gap = subject
+        record = records.get(refs.get(graph))
+        if not record or subject in found or (not release_id and record["release_id"] != rid):
+            continue
+        pin = review_pins(index, record).get("assessment_pins", {}).get(gap)
+        if pin and (result := pinned_receipt(service, s, actor, pid, graph, gap, pin, frozen=bool(release_id))):
+            found[subject] = result
+    return found
+
+
+def review_index(tree, pid, root):
+    from .versioning.graphs import GRAPH_WORKSPACE
+
+    ref = tree.find(pid, root, "workspace", GRAPH_WORKSPACE)
+    return tree.record(ref).get("review_pins", {}) if ref else {}
+
+
+def review_pins(index, record):
+    entry = index.get(record["graph_key"], {})
+    return entry if entry.get("revision_id") == record["revision_id"] else {}
+
+
+def update_index(tree, pid, root, updates, entries):
+    """Keep local assessment provenance separate from portable graph replay packets."""
+    from .versioning.graphs import GRAPH_WORKSPACE
+
+    marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
+    index = dict(marker.get("review_pins", {}))
+    for key, entry in entries.items():
+        if entry.get("assessment_pins") or entry.get("citation_pins"):
+            index[key] = entry
+        else:
+            index.pop(key, None)
+    if index == marker.get("review_pins", {}):
+        return
+    updated = dict(marker, review_pins=index)
+    if not index:
+        updated.pop("review_pins")
+    dependencies = [marker["gap_state_ref"]] if marker.get("gap_state_ref") else []
+    updates["workspace"] = {GRAPH_WORKSPACE: tree.put_record(updated, dependencies=dependencies)}

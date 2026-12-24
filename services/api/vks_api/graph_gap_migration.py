@@ -103,7 +103,7 @@ def _blocks(service, s, actor, pid, choices, doc):
     """Index the authorized section membership once for each document revision."""
     from .business_graph_supplements import _supplement_blocks, parse_gap
 
-    manifest, _, blocks = _supplement_blocks(doc.content.encode())
+    manifest, header, blocks = _supplement_blocks(doc.content.encode())
     ordered, visible = service._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
     anchors = defaultdict(list)
     for row in ordered:
@@ -115,7 +115,7 @@ def _blocks(service, s, actor, pid, choices, doc):
             continue
         sections = {row.id for row in service._gap_sections(ordered, rows[0])}
         if sections and sections <= visible:
-            result[(manifest[0], manifest[1], manifest[3], key)] = sections, blocks[key]
+            result[(manifest[0], manifest[1], manifest[3], key)] = sections, (header, blocks[key])
     return result
 
 
