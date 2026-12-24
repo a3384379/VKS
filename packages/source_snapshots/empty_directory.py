@@ -14,7 +14,7 @@ SHA = re.compile(r"[a-f0-9]{64}")
 
 
 def empty_receipt(project, baseline, source, previous_snapshot):
-    """The regular collector bundle intentionally requires material files."""
+    """The regular source bundle intentionally requires material files."""
     manifest = {
         "version": 1,
         "kind": KIND,

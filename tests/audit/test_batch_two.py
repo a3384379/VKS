@@ -6,7 +6,7 @@ import pytest
 from pypdf import PdfReader
 from sqlalchemy import select
 
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from vks_api.models import Artifact, Evidence, Relation
 from vks_api.service import DomainError
 

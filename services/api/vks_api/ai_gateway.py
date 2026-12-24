@@ -879,7 +879,7 @@ class AiService:
 
     def finalize_document(self, s, job, result):
         from packages.analyzers.vks_ingest import parse_bundle
-        from packages.collector.snapshots import Snapshot, bundle_bytes
+        from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 
         from .jobs import current_actor
         from .knowledge import persist_bundle

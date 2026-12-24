@@ -455,7 +455,7 @@ def _processor_version():
         root / "packages/analyzers/reference_bundle.py",
         root / "packages/analyzers/embed_bundle.py",
         root / "packages/analyzers/portable_embed_origins.py",
-        root / "packages/collector/empty_directory.py",
+        root / "packages/source_snapshots/empty_directory.py",
         root / "packages/contracts/document_embed_manifest.schema.json",
         root / "packages/contracts/studio_manifest.schema.json",
         root / "packages/contracts/document_reference_manifest.schema.json",
@@ -826,7 +826,7 @@ def _execute_job(service, jid):
                             source_sync = payload.get("_source_sync", {})
                             if source_sync.get("empty_directory"):
                                 from packages.analyzers.vks_ingest import BundleError, _read_zip
-                                from packages.collector.empty_directory import parse_empty_receipt
+                                from packages.source_snapshots.empty_directory import parse_empty_receipt
 
                                 try:
                                     parsed = parse_empty_receipt(

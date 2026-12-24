@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
 
 from test_frontend_browser import chromium_path
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from vks_api.journeys import JourneyService
 from vks_api.models import Evidence, Relation, uid
 

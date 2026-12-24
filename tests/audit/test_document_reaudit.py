@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from packages.analyzers.vks_ingest import canonical_json, source_digest
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from vks_api.documents import DocumentService, canonical, digest
 from vks_api.knowledge import KnowledgeService
 from vks_api.models import Analysis, Artifact, Entity, Evidence, Release, Revision, Selection, uid

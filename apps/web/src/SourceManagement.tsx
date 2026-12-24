@@ -6,14 +6,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import {
-  Check,
-  Copy,
-  FolderGit2,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { FolderGit2, Plus, RefreshCw } from "lucide-react";
 import { api, mutation } from "./api";
 import {
   Button,
@@ -110,7 +103,7 @@ export function SourceManagement() {
       if (currentScope.current !== scope) return;
       setOpen(false);
       setSecretRef("");
-      notify("只读来源已登记；采集在你指定的客户端目录执行");
+      notify("只读来源已登记");
       await reload();
     } catch (e) {
       setError((e as Error).message);
@@ -118,7 +111,6 @@ export function SourceManagement() {
       setBusy(false);
     }
   }
-  const command = `PYTHONPATH=. uv run python -m packages.collector --provider directory --root /你授权的项目目录 --project ${w.project.key} --baseline import-v2 --service backend --output project.vksbundle.zip`;
   return (
     <Panel
       title="来源连接与不可变快照"
@@ -174,7 +166,7 @@ export function SourceManagement() {
                   </small>
                   <code>{c.remote_locator || "离线上传"}</code>
                 </section>
-                <Tag value="static">客户端只读</Tag>
+                <Tag value="static">只读来源</Tag>
               </div>
             ))}
           </div>
@@ -223,48 +215,6 @@ export function SourceManagement() {
           </div>
         </>
       )}
-      <details className="collector-guide">
-        <summary>从本地目录、Git 或 SVN 采集资料</summary>
-        <Notice>
-          <ShieldCheck size={16} />
-          采集器在你授权的客户端运行，仅读取资料，不运行 npm、Maven、hooks
-          或仓库脚本。先采集，再上传生成的包。
-        </Notice>
-        <pre className="config-block">{command}</pre>
-        <Button
-          kind="small"
-          onClick={() => {
-            void navigator.clipboard
-              .writeText(command)
-              .then(() =>
-                notify("命令模板已复制，请替换为自己的授权路径与版本"),
-              );
-          }}
-        >
-          <Copy size={14} />
-          复制目录采集模板
-        </Button>
-        <ul className="collector-notes">
-          <li>
-            <Check size={14} />
-            Git：使用{" "}
-            <code>--provider git --root 本地仓库 --revision 固定ref</code>
-            ，包内记录解析后的 commit。
-          </li>
-          <li>
-            <Check size={14} />
-            SVN：使用{" "}
-            <code>
-              --provider svn --revision 数字 --allow-svn-root 明确允许的仓库URL
-            </code>
-            ，并安装本地 SVN 客户端。
-          </li>
-          <li>
-            <Check size={14} />
-            凭据保留在客户端受控配置；来源地址不得包含密码或 token。
-          </li>
-        </ul>
-      </details>
       {open && canManage && (
         <Modal title="登记只读来源" onClose={() => setOpen(false)}>
           <form
@@ -325,7 +275,7 @@ export function SourceManagement() {
               />
             </label>
             <Notice>
-              这里保存登记信息。实际读取由客户端采集器在明确授权范围内执行，不把本地路径映射为服务器路径。
+              这里只登记来源。服务器不会读取本机路径，请勿在来源地址中填写密码或令牌。
             </Notice>
             <div className="modal-actions">
               <Button onClick={() => setOpen(false)}>取消</Button>

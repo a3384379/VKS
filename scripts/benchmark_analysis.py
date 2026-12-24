@@ -30,7 +30,7 @@ from packages.analyzers.vks_ingest import (
     _read_zip,
     parse_bundle,
 )
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 
 
 def percentile(values, p):

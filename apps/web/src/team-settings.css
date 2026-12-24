@@ -113,43 +113,6 @@
 .source-snapshot-table {
   margin-top: 20px;
 }
-.collector-guide {
-  margin-top: 20px;
-  border-top: 1px solid #e6edf8;
-  padding-top: 18px;
-}
-.collector-guide summary {
-  font-weight: 600;
-  color: #2563eb;
-  cursor: pointer;
-}
-.collector-guide .notice {
-  margin-top: 16px;
-}
-.collector-guide .notice > div {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.collector-notes {
-  list-style: none;
-  padding: 0;
-  display: grid;
-  gap: 9px;
-  margin-top: 15px;
-}
-.collector-notes li {
-  display: flex;
-  gap: 7px;
-  align-items: baseline;
-  line-height: 1.8;
-  font-size: 12px;
-  color: #667a96;
-}
-.collector-notes code {
-  font-size: 11px;
-  color: #536680;
-}
 .draft-import-target {
   display: flex;
   gap: 10px;

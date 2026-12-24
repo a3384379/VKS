@@ -1,8 +1,8 @@
 from hashlib import sha256
 import os
 import pytest
-from packages.collector.snapshots import CollectionError
-from packages.collector.sync import collect_authorized, inventory, snapshot_delta
+from packages.source_snapshots.snapshots import CollectionError
+from packages.source_snapshots.sync import collect_authorized, inventory, snapshot_delta
 
 
 def test_sync_scope_bytes_moves_and_missing_file_storm(tmp_path):
@@ -31,3 +31,13 @@ def test_sync_scope_bytes_moves_and_missing_file_storm(tmp_path):
         snapshot_delta({}, {}, scope_before="old", scope_after="new")
     storm = snapshot_delta({str(i): str(i) for i in range(30)}, {"0": "0"}, scope_before="scope", scope_after="scope")
     assert storm["scope_anomaly"] and storm["has_changes"]
+
+
+def test_directory_delta_distinguishes_ambiguous_move_from_add_and_delete():
+    result = snapshot_delta(
+        {"old.md": "digest", "unchanged.md": "digest"},
+        {"new.md": "digest", "unchanged.md": "digest"},
+        scope_before="same", scope_after="same",
+    )
+    assert result["moved"] == []
+    assert result["added"] == ["new.md"] and result["removed"] == ["old.md"]

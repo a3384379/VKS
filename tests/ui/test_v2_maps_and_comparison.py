@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 from test_audit_navigation import signed_page
 from vks_api.scenarios import ScenarioService
 from vks_api.knowledge import KnowledgeService
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 

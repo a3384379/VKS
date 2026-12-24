@@ -4,7 +4,7 @@ import os
 import secrets
 import subprocess
 import pytest
-from packages.collector.snapshots import collect_svn, bundle_bytes
+from packages.source_snapshots.snapshots import collect_svn, bundle_bytes
 from packages.analyzers.vks_ingest import parse_bundle
 
 

@@ -99,7 +99,6 @@ test("proxies only the registered v4 routes with Site identity and same-origin w
     [project + "/knowledge/autopilot", "POST"],
     [project + "/knowledge/maintenance-rules?offset=30&limit=31", "GET"],
     [project + "/knowledge/change-sets", "POST"],
-    ["/api/v2/collector-agent", "GET"],
   ];
   for (const [path, method] of routes) {
     const response = await call(path, method);
@@ -119,7 +118,9 @@ test("proxies only the registered v4 routes with Site identity and same-origin w
   assert.equal((await call(references + "query", "GET")).status, 404);
   assert.equal((await call(project + "/map-context", "POST")).status, 404);
   assert.equal((await call(project + "/unknown", "GET")).status, 404);
-  assert.equal((await call("/api/v2/collector-agent", "POST")).status, 404);
+  for (const method of ["GET", "HEAD", "POST"]) {
+    assert.equal((await call("/api/v2/collector-agent", method)).status, 404);
+  }
   assert.equal((await call("/api/v2/projects/project-fixture/source-syncs", "POST")).status, 404);
   assert.equal(forwarded.length, routes.length);
 });

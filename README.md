@@ -55,7 +55,7 @@ API 位于 [127.0.0.1:8000](http://127.0.0.1:8000/docs)。本地 Web 和 Studio 
 | 范围 | 行为 |
 | --- | --- |
 | 项目与团队 | 项目资料、业务模块树及多对多成员映射，本地团队账户、成员角色、独立敏感权限、禁用/撤销、审计筛选 |
-| 资料接入 | ZIP、独立 Markdown/OpenAPI、HTML/图片原型，上传预检、编码/哈希/来源版本和原始字节保留；目录/Git/SVN 只读客户端采集 |
+| 资料接入 | ZIP、独立 Markdown/OpenAPI、HTML/图片原型，上传预检、编码/哈希/来源版本和原始字节保留；浏览器目录同步、Git/SVN 来源版本登记 |
 | 静态分析 | Tree-sitter Java 声明/保守调用候选，Spring 条件路由/Feign，MyBatis namespace/id、片段、SQL与表；歧义和动态部分明确报告 |
 | 场景与热点 | 不可变 DSL、有限状态/分支、静态安全讲解、DOM/区域热点新修订；已有发布版和原始 HTML 保持不变 |
 | 受控采集 | 登记测试/Mock 环境、数据集和固定场景修订，真实 Chromium、出站来源/IP限制、原始页面与截图、来源对齐状态 |
@@ -71,15 +71,7 @@ API 位于 [127.0.0.1:8000](http://127.0.0.1:8000/docs)。本地 Web 和 Studio 
 
 在“接入与任务”选择类型并上传，先预检再确认。独立文档和原型写入选定草稿；正式 bundle 的 `project_key` 必须匹配项目，引用与哈希必须闭合。[契约](packages/contracts/README.md) 和 [原始设计样例](docs/design/contracts/examples/README.md) 保持可查。
 
-在仓库可访问的本机采集，服务器不会把客户端路径当作服务器目录：
-
-```bash
-PYTHONPATH=. uv run python -m packages.collector --provider git \
-  --root /path/to/repository --revision COMMIT \
-  --project your-project --baseline baseline-v1 --output /path/to/snapshot.vksbundle.zip
-```
-
-`--provider directory` 固定目录内容摘要；SVN 使用数字 revision，并要求 `--allow-svn-root` 的明确范围。采集不 checkout、不 commit、不执行 Maven/项目脚本，排除链接、凭据和常见构建目录。
+目录同步请在 Studio 的「知识工作台 → 资料同步」中选择目标包。手动同步可选择文件夹或 ZIP，比对差异后应用所选项。自动同步需要在资料所在设备的浏览器中授权目录并保持页面运行。服务器不会根据登记的路径读取本机文件。Git、SVN 来源可登记版本并上传符合契约的材料包。
 
 较大的合成验证基线可在本地明确加载：
 

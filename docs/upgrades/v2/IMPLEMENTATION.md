@@ -59,7 +59,7 @@
 | 同版技术路径与返回动作 | `ActionChain.tsx`、`BusinessReferences.tsx`；动作到知识、源码到动作，3 跳/100 节点，关系路径上限 120，前端先显示 8 条 | 默认 confirmed+valid；有界知识关联路径，不保证完整执行链；未知 Trace/运行版本独立提示 |
 | 知识任务 | `knowledge_tasks.py`、`task_checkpoints.py`、`AgentWorkspace.tsx`；Plan→Collect→Analyze→Propose→Validate→Review，私有检查点、阶段边界暂停/继续。自然语言 Plan 后先暂停，人员核对准确输入与计划摘要后复用同一次模型结果执行 | 普通继续不能绕过计划确认；每次恢复重查当前权限、固定基线、模型策略和 attempt。五种固定应用工具，不接受自由工具执行，真实提供方效果待验收 |
 | 模块发现与采用 | 按准确页面动作、显式服务内路由前缀、源码/文档目录提出可重叠分组；报告理由、范围和修订；人员采用或批量拒绝绑定报告摘要 | 不按名称合并、不自动确认业务知识；独立 Gold 和复杂跨服务自动发现未验收 |
-| 增量维护 | `collector/sync.py` 输出完整验证包及 delta；`incremental.py` 建当前类型/Mapper/适配器依赖摘要，复用同项目语法及语义分片，只分析变化依赖上下文；流程绑定纳入影响报告 | 完整包校验、解码和摘要索引仍执行；保守依赖闭包可能扩大，报告实际重算文件数。冲突或不闭合缓存回退冷分析；指定硬件容量结论仍待验收 |
+| 增量维护 | `packages/source_snapshots/sync.py` 比对来源清单；`incremental.py` 建当前类型/Mapper/适配器依赖摘要，复用同项目语法及语义分片，只分析变化依赖上下文；流程绑定纳入影响报告 | 完整包校验、解码和摘要索引仍执行；保守依赖闭包可能扩大，报告实际重算文件数。冲突或不闭合缓存回退冷分析；指定硬件容量结论仍待验收 |
 | 录制与状态转流程 | `capture_proposals.py`、`CaptureJourneyBuilder.tsx`；从保存的状态图或最多 10 条成功录制生成独立 DAG 候选，节点打开准确状态/脱敏快照 | 录制边只代表快照顺序；多录制的选择分支不代表真实业务条件。循环状态需先拆为有限轨迹；不修改场景、审批或因果 |
 | 审核与发布 | `review_inbox.py`、`ReviewInbox.tsx` 统一关系/文档/迁移/流程的权限过滤、分页、筛选、精确修订令牌及原子混合批次；复用同一应用服务并逐项留审计 | 文档先提交再批准；业务解释/运行因果或失效关系逐条核对；迁移及其目标关联分批审核。拒绝不自动重开，批准不升级有效性或因果；现有发布门禁保留 |
 | MCP 增量 | `propose_journey`、`create_knowledge_task`、`get_knowledge_task`、`get_knowledge_coverage`、`get_change_impact_report` | 23 个工具；无 approve/publish。普通 get_job/cancel_job 继续复用 |
@@ -85,18 +85,9 @@
 
 流程写入、人员决策、知识任务、影响任务均要求幂等键；流程保存/审核要求准确 If-Match。预检/DSL 校验只有读取和验证，不改变业务知识。
 
-## 本机显式同步
+## 来源同步
 
-在 VKS 自身环境运行。`--root` 和 `--consent-root` 必须为本次明确授权的同一目录；SVN 使用既有只读允许根及固定数字修订，Git 显式固定 ref。以下为使用格式，不是已执行的业务采集记录：
-
-```sh
-uv run python -m packages.collector.sync --provider directory \
-  --root /已授权的目录 --consent-root /已授权的目录 \
-  --project project-key --baseline fixed-baseline --source-key source-key \
-  --state .vks/sync/source.json --output .vks/sync/source.vksbundle.zip
-```
-
-首次及后续报告包含变化分母、未变化数、移动/新增/修改/删除。缺失至少占旧清单 25% 且旧分母 ≥10 时仅写私有诊断，不生成新包、不推进游标。服务端大规模实体缺失也拒绝直接生成漂移提案。没有执行任意仓库构建、hooks 或材料中的脚本。
+当前用户入口见 [README](../../../README.md#接入自己的材料)。浏览器在用户授权的目录中比对差异。服务端继续校验已上传来源包的范围、摘要、前次成功游标和缺失比例，保留历史同步记录。
 
 ## 阶段与剩余工作
 
@@ -104,7 +95,7 @@ uv run python -m packages.collector.sync --provider directory \
 | --- | --- | --- |
 | T00 / S0 | R01/R02 回归；1.0 固定二进制建 PG 库→V2 读取/任务→备份恢复→旧二进制回滚读取一致，无 DDL | 无唯一历史映射时保持明确 409；未迁移生产库 |
 | T01 / S1 | 五入口、真实数据驾驶舱、设计 token/Surface、响应式和键盘回归 | 独立人工 UX/对比度测评；旧页后续拆分属于重构，不是功能缺口 |
-| T02 / S1 | 五步向导、原生 Agent、显式调度、回执恢复、DOM/模块候选、接入报告、分发包 | Windows 原生执行以 CI 结果为准；企业目录/SVN 授权试点待提供 |
+| T02 / S1 | 来源登记、上传预检、导入任务、接入报告 | 旧版桌面程序已移除 |
 | T03 / S1 | Journey DSL/CAS/人员批准/冻结/导出，自动排布、字段级三方合并及显式保存 | 真实复杂长流程和独立 UX 测评 |
 | T04 / S2 | 保存状态/录制转候选、准确快照回看；角色/前置条件/双轨迹范围比较；十步 Mock 脱敏保存剖面 | 真实业务三分支采集和分支条件 Gold |
 | T05 / S2 | 同版双向引用、有界路径、Kafka 字面发送/监听、XXL handler 及歧义缺口 | 跨集群投递和有效运行 Trace 必须由真实环境另证 |
@@ -128,7 +119,6 @@ uv run python -m packages.collector.sync --provider directory \
 
 ## 2026-10-28 完整开发轮次补充
 
-- `collector/agent.py`、`agent_gui.py`、`windows_files.py`：本机显式授权、Win32 无重解析点读取、RAM 凭据、上传前预检、确定性回执/失败游标、可选同步事件；`distribution.py` 和构建脚本提供含哈希锁依赖的 Windows 启动分发包。调度只在窗口打开且本次授权有效时运行。
 - `ui_discovery.py`：没有 UI sidecar 时读取可见静态 DOM。显式逻辑 key 优先，唯一 DOM ID/来源路径可形成候选；重复 key、隐藏元素、没有稳定锚点和超限材料留下缺口。不执行页面脚本，不按相同名称合并。原始 HTML 字节不变。
 - `source_alignment.py`：来源 `version_labels` 加性保留，当前选择内分别比较代码 revision/build id。声明一致与运行已核对分开；不借相同 topic/路由合并 API 身份。
 - `async_topology.py`：KafkaTemplate/KafkaListener 字面静态候选、XXL handler 与歧义/动态缺口；同名 topic 不证明共用集群或成功投递。接口依据见 [Spring Kafka](https://docs.spring.io/spring-kafka/reference/kafka/sending-messages.html)、[XXL-Job 官方文档](https://github.com/xuxueli/xxl-job/blob/master/doc/XXL-JOB%E5%AE%98%E6%96%B9%E6%96%87%E6%A1%A3.md)。

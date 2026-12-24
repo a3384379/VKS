@@ -1,6 +1,5 @@
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const ASSET = /^\/assets\/[A-Za-z0-9_.-]+$/;
-const COLLECTOR_ARCHIVE = "/api/v2/collector-agent";
 const API = /^\/api\/v(?:1|3)\/[A-Za-z0-9_./-]+$/;
 const V4_DOCUMENT_REFERENCE = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/document-references\/(?:query|check|comparison|rebuild|section-identity\/preview)$/;
 const V4_KNOWLEDGE = new Map([
@@ -62,7 +61,7 @@ export function isStudioApi(path, method) {
   const integration = v5?.match(/^integrations\/(.+)$/)?.[1];
   const graphEvolution = v5?.match(/^graph-evolution\/(.+)$/)?.[1];
   return (
-    (API.test(path) || (path === COLLECTOR_ARCHIVE && (method === "GET" || method === "HEAD")) ||
+    (API.test(path) ||
       (method === "POST" && V4_DOCUMENT_REFERENCE.test(path)) ||
       (method === "GET" && V4_MAP.test(path)) || !!(knowledge && V4_KNOWLEDGE.get(method)?.test(knowledge)) ||
       !!(v5 && V5_PROJECT_ROUTES.get(method)?.test(v5)) ||
