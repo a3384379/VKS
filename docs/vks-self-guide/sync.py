@@ -307,6 +307,52 @@ def bind_targets(call, path, scope, package, docs, controls, modules, pages):
     return [row for row, _ in expected if not row["excluded"]]
 
 
+def explanation_targets(bindings, limit):
+    return sorted(bindings, key=lambda row: row["target"]["selector"] != "body")[:limit]
+
+
+def review_evidence(call, path, aid, bindings, limit, docs, journal, prior_id):
+    targets = explanation_targets(bindings, limit)
+    if not targets:
+        return docs, bindings
+    scope = "?analysis_set_id=" + aid
+    version = call("GET", path + "/catalog" + scope)["selection_version"]
+    payload = {"analysis_set_id": aid, "binding_ids": [row["id"] for row in targets]}
+    try:
+        result = call("POST", path + "/explanation-batches/renew-evidence", payload, version=version)
+    except RuntimeError as error:
+        if error.args[0] not in {"VKS_MODEL_NOT_CONFIGURED", "VKS_CHATGPT_RECONNECT"}:
+            raise
+        return docs, bindings
+    if not result["added"]:
+        return docs, bindings
+    additions = result["documents"]
+    if additions:
+        # A failed later graph or version save can resume with precisely this receipt.
+        receipt = {"analysis": aid, "prior": prior_id, "documents": additions}
+        if journal.exists():
+            previous = read_json(journal)
+            if previous["analysis"] == aid and previous["prior"] == prior_id:
+                receipt["documents"] = {**previous["documents"], **additions}
+        with NamedTemporaryFile("w", dir=journal.parent, delete=False) as temporary:
+            json.dump(receipt, temporary)
+        Path(temporary.name).replace(journal)
+    catalog = call("GET", path + "/catalog" + scope)
+    updated = resolved_docs(call, catalog)
+    if (catalog["selection_version"] != result["selection_version"]
+            or any(updated.get(name) != value for name, value in docs.items())
+            or retained_observations(updated, additions, docs).keys() != additions.keys()):
+        raise RuntimeError("复核期间文档或关联范围发生变化")
+    live = {row["id"]: row for row in call("GET", path + "/bindings" + scope)}
+    for row in bindings:
+        current = live.get(row["id"])
+        if (not current or any(current[k] != row[k] for k in (
+                "target", "package_id", "point_revision_id", "origin", "validity_status", "excluded"))
+                or any(section not in current["sections"] for section in row["sections"])):
+            raise RuntimeError("复核期间原关联或引用发生变化")
+    return updated, [live[row["id"]] for row in bindings]
+
+
 def warm_explanations(call, path, aid, bindings, limit):
     page_titles = {row["target"]["route"]: row["target"]["label"] for row in bindings if row["target"]["selector"] == "body"}
 
@@ -323,13 +369,7 @@ def warm_explanations(call, path, aid, bindings, limit):
             },
         }
         try:
-            result = call("POST", path + "/explain", body, extra={"X-VKS-Save-Bound-Explanation": "1"})
-            if (
-                result.get("retrieval") != "已保存 AI 讲解"
-                and result.get("sections")
-                and result.get("confidence", 0) >= 0.7
-            ):
-                result = call("POST", path + "/explain", body)
+            result = call("POST", path + "/explain", body, extra={"X-VKS-Save-Bound-Explanation": "verify"})
             if result.get("retrieval") == "已保存 AI 讲解":
                 return {"target": row["target"], "model": result["model_id"], "saved": True}
             if not result.get("sections"):
@@ -345,7 +385,7 @@ def warm_explanations(call, path, aid, bindings, limit):
                 "code": error.args[0] if isinstance(error, RuntimeError) else "VKS_HTTP_FAILED",
             }
 
-    candidates = sorted(bindings, key=lambda row: row["target"]["selector"] != "body")[:limit]
+    candidates = explanation_targets(bindings, limit)
     results = []
     with ThreadPoolExecutor(max_workers=3) as pool:
         for start in range(0, len(candidates), 3):
@@ -389,6 +429,11 @@ def sync(studio, args):
     draft = call("GET", inter + "/catalog" + scope)
     baseline = call("GET", inter + "/catalog?release_id=" + prior_id)
     prior = {row["path"]: row["revision_id"] for row in baseline["documents"]}
+    journal = args.report.with_suffix(".review.json")
+    if journal.exists():
+        receipt = read_json(journal)
+        if receipt["analysis"] == aid and receipt["prior"] == prior_id:
+            prior = {**receipt["documents"], **prior}
     desired = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "manual").glob("*.md")}
     current = resolved_docs(call, draft)
     # Machine-generated prototype observations belong to the workspace, not
@@ -485,6 +530,7 @@ def sync(studio, args):
     pages = get_pages(scope)
     controls = read_json(PROTOTYPE / "bindings.json")
     bindings = bind_targets(call, inter, scope, package, docs, controls, plan["modules"], pages)
+    docs, bindings = review_evidence(call, inter, aid, bindings, args.explain_limit, docs, journal, prior_id)
     views = sync_views(call, knowledge, aid, plan["views"])
     explanations = warm_explanations(call, inter, aid, bindings, args.explain_limit)
     print(f"同一草稿核对完成：{len(docs)} 篇文档、{len(bindings)} 条有效关联、{len(views)} 个视图", flush=True)
@@ -576,6 +622,7 @@ def sync(studio, args):
         "explanations_pending": len(bindings) - verified,
     }
     args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    journal.unlink(missing_ok=True)
     print(f"已保存 {release['release_no']}，图谱 {len(plans)} 张，已确认讲解 {verified}/{len(bindings)} 条", flush=True)
 
 
