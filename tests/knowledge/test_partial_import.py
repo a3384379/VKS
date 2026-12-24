@@ -4,7 +4,7 @@ import json
 import zipfile
 import pytest
 from fastapi.testclient import TestClient
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from packages.analyzers.vks_ingest import parse_bundle, BundleError
 from vks_api.app import create_app
 from vks_api.models import Artifact

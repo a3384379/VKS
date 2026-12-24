@@ -6,7 +6,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import select
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from vks_api.ai_gateway import AiService, ModelPolicy, PolicyInput
 from vks_api.documents import DocumentService
 from vks_api.knowledge import KnowledgeService, SourceSnapshot

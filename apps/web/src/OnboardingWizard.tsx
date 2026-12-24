@@ -81,14 +81,9 @@ export function OnboardingWizard() {
           <div className="v2-wizard-body">
             <h2>固定每一种来源的版本</h2>
             <p>
-              Git/SVN/目录采集在你明确授权的本机执行。此页面只登记来源；服务器不会读取本机路径。
+              此页面只登记来源。请在资料管理中上传文件或授权浏览器同步目录。
             </p>
             <SourceManagement />
-            <p>
-              <a className="button" href="/api/v2/collector-agent" download>
-                下载本机只读采集 Agent（Windows）
-              </a>
-            </p>
           </div>
         ) : step === 2 ? (
           <div className="v2-wizard-body">

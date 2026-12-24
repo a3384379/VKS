@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup
 import pytest
 
 from packages.analyzers.vks_ingest import parse_bundle
-from packages.collector.snapshots import Snapshot
+from packages.source_snapshots.snapshots import Snapshot
 from scripts import build_ruoyi_pilot as pilot
 
 

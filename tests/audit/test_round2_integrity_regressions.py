@@ -23,7 +23,7 @@ from vks_api.service import DomainError, Service
 from vks_api.source_sync import SourceSyncService
 from vks_api.versions import VersionService
 from packages.analyzers.vks_ingest import parse_bundle, source_digest
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 
 
 @pytest.fixture

@@ -4,14 +4,14 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from typing import Any, Literal
 from uuid import UUID
-from fastapi import Depends, Header, Request, Response
+from fastapi import Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from .models import Analysis, Artifact, Audit, Entity, Job, Project, Revision, Selection
 from .service import DomainError, sha
 from .v2_contracts import Envelope, JobOutput
-from packages.collector.empty_directory import KIND as EMPTY_DIRECTORY_KIND, parse_empty_receipt
-from packages.collector.sync import snapshot_delta
+from packages.source_snapshots.empty_directory import KIND as EMPTY_DIRECTORY_KIND, parse_empty_receipt
+from packages.source_snapshots.sync import snapshot_delta
 from packages.analyzers.vks_ingest import _read_zip, _json, _schema, safe_path, BundleError
 
 
@@ -473,26 +473,6 @@ class SourceSyncService:
 
 def install_source_sync(app, service, actor, envelope):
     sync = SourceSyncService(service)
-
-    @app.get(
-        "/api/v2/collector-agent",
-        response_class=Response,
-        responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}},
-    )
-    def download(a=Depends(actor)):
-        from packages.collector import ARCHIVE_NAME
-        from packages.collector.distribution import distribution
-
-        raw = distribution()
-        return Response(
-            raw,
-            media_type="application/zip",
-            headers={
-                "Content-Disposition": f'attachment; filename="{ARCHIVE_NAME}"',
-                "X-Content-SHA256": sha(raw),
-                "Cache-Control": "no-store",
-            },
-        )
 
     @app.post("/api/v2/projects/{pid}/source-syncs", status_code=202, response_model=Envelope[SyncAccepted])
     def create(pid: str, payload: SyncInput, request: Request, a=Depends(actor), idempotency_key: str = Header(...)):

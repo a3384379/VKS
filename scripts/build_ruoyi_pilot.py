@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 from bs4 import BeautifulSoup
-from packages.collector.snapshots import collect_git
+from packages.source_snapshots.snapshots import collect_git
 from packages.analyzers.vks_ingest import canonical_json, parse_bundle, source_digest
 from scripts.build_flowtest_pilot import pack
 

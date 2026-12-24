@@ -60,7 +60,6 @@ WORKSPACE_CAPABILITIES = (
     "immutable_scenarios",
     "controlled_browser_runner",
     "source_snapshots",
-    "client_readonly_collectors",
     "document_workflow",
     "version_proposals",
     "optional_model_gateway",

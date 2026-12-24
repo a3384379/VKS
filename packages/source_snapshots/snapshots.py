@@ -1,4 +1,4 @@
-"""Read-only collectors. A client path is never accepted by the server API.
+"""Read-only source snapshots. A client path is never accepted by the server API.
 
 Git uses immutable blobs, not checkout/build/hooks. SVN uses a pinned revision
 through the user's local client. Commands never use a shell or pass secrets.

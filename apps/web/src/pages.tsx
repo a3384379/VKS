@@ -1887,7 +1887,6 @@ export function Settings({
     immutable_releases: "不可变知识发布",
     scoped_tokens: "按项目授权的令牌",
     mcp_stdio: "MCP stdio 接入",
-    source_connectors: "目录 / Git / SVN 只读采集",
     direct_import: "独立文档与原型导入",
     java_ast: "Java AST 保守静态解析",
     java_static_analysis: "Java AST 保守静态解析",
@@ -1900,7 +1899,6 @@ export function Settings({
     immutable_scenarios: "不可变录制与讲解场景",
     controlled_browser_runner: "按环境配置的浏览器录制",
     source_snapshots: "正规化不可变来源快照",
-    client_readonly_collectors: "目录 / Git / SVN 客户端只读采集",
     optional_model_gateway: "使用项目模型连接的辅助功能",
   };
   const capabilities = Array.isArray(w.capabilities)

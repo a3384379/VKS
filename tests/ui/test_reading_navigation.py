@@ -4,7 +4,7 @@ from playwright.sync_api import expect
 
 from test_audit_navigation import audit_site as audit_site, signed_page  # pytest fixture registration
 from test_frontend_browser import site as site  # pytest fixture registration
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from vks_api.documents import DocumentService
 from vks_api.knowledge import KnowledgeService
 

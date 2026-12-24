@@ -1,6 +1,6 @@
 from test_journeys import store as store  # pytest fixture registration
 from fastapi.testclient import TestClient
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 
 
 def add_map(service, actor, pid, aid, count=150):

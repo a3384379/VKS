@@ -431,7 +431,6 @@ def session_data(service, actor):
             "live_capture": True,
             "platform_llm": True,
             "remote_connectors": False,
-            "client_collectors": True,
         },
     }
 

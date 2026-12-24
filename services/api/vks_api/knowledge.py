@@ -1065,7 +1065,7 @@ class ImportService:
         from packages.analyzers.offline_prototype import offline_bundle
         from packages.analyzers.prototype_manifest import uploaded_png_bundle
         from packages.analyzers.vks_ingest import BundleError, _read_zip
-        from packages.collector.snapshots import CollectionError, Snapshot, bundle_bytes
+        from packages.source_snapshots.snapshots import CollectionError, Snapshot, bundle_bytes
 
         service = self.service
         with service.db() as s:

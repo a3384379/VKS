@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 import zipfile
-from packages.collector.snapshots import collect_git
+from packages.source_snapshots.snapshots import collect_git
 from packages.analyzers.vks_ingest import canonical_json, source_digest, parse_bundle, _headings
 
 PROJECT = "flowtest"

@@ -6,14 +6,14 @@ import json
 from pathlib import Path
 import tempfile
 import time
-from packages.collector.snapshots import collect_directory, bundle_bytes
+from packages.source_snapshots.snapshots import collect_directory, bundle_bytes
 from packages.analyzers.vks_ingest import source_digest
 
 
 def run(output):
     records = []
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="vks2-synthetic-collector-") as directory:
+    with tempfile.TemporaryDirectory(prefix="vks2-synthetic-snapshot-") as directory:
         root = Path(directory)
         size, remainder = divmod(100 * 1024 * 1024, 5000)
         for index in range(5000):

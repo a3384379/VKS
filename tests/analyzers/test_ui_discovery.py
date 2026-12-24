@@ -1,6 +1,6 @@
 from hashlib import sha256
 from packages.analyzers.vks_ingest import parse_bundle
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 
 
 def parse(files):

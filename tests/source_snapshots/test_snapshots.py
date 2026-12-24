@@ -1,7 +1,7 @@
 import subprocess
 import os
 import pytest
-from packages.collector.snapshots import collect_directory, collect_git, collect_svn, bundle_bytes, CollectionError
+from packages.source_snapshots.snapshots import collect_directory, collect_git, collect_svn, bundle_bytes, CollectionError
 from packages.analyzers.vks_ingest import parse_bundle
 
 
@@ -83,7 +83,7 @@ def test_svn_requires_explicit_client_root_and_pinned_numeric_revision():
 
 
 def test_svn_readonly_commands_keep_revision_and_reject_links(monkeypatch):
-    import packages.collector.snapshots as module
+    import packages.source_snapshots.snapshots as module
 
     commands = []
 
@@ -114,7 +114,7 @@ def test_svn_readonly_commands_keep_revision_and_reject_links(monkeypatch):
     ],
 )
 def test_svn_rejects_encoded_path_escape_before_client_invocation(path, monkeypatch):
-    import packages.collector.snapshots as module
+    import packages.source_snapshots.snapshots as module
 
     def forbidden(*args, **kwargs):
         raise AssertionError("SVN 客户端不得读取越界地址")

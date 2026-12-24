@@ -1074,25 +1074,6 @@
         }
       }
     },
-    "/api/v2/collector-agent": {
-      "get": {
-        "summary": "Download",
-        "operationId": "download_api_v2_collector_agent_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/zip": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v2/projects/{pid}/source-syncs": {
       "post": {
         "summary": "Create",

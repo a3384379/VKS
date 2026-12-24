@@ -163,7 +163,7 @@
 ```bash
 # 使用另外建立的隔离测试资源，不能填写现有业务数据库或消息队列地址。
 VKS_TEST_BROKER_URL='<隔离RabbitMQ测试URL>' uv run pytest -q tests/jobs/test_rabbitmq.py
-VKS_TEST_SVN_DOCKER=1 uv run pytest -q tests/collector/test_svn_container.py
+VKS_TEST_SVN_DOCKER=1 uv run pytest -q tests/source_snapshots/test_svn_container.py
 VKS_TEST_COMPOSE=1 uv run pytest -q tests/deployment/test_compose.py
 ```
 

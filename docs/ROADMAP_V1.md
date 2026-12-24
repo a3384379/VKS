@@ -11,7 +11,7 @@
 | PRJ-01 | 项目资料、唯一key、业务域/负责人/分析语言、CAS | 成员可见；`tests/identity` |
 | PRJ-02 | 模块树、来源/实体多对多映射、权限内计数 | `tests/modules` |
 | PRJ-03 | 多来源快照、组合草稿、不可变发布manifest | `tests/backend`、`tests/versions` |
-| PRJ-04 | ZIP/独立材料、目录/Git/SVN客户端、登记测试Web环境 | 不提供任意URL或服务器路径读取；`tests/collector` |
+| PRJ-04 | ZIP/独立材料、浏览器目录同步、Git/SVN 来源快照、登记测试Web环境 | 不提供任意URL或服务器路径读取；`tests/source_snapshots` |
 | PRJ-05 | 预检、编码/哈希/秘密/配额与引用闭合 | 原始字节保留；`tests/ingest` |
 | PRJ-06 | 阶段/问题、独立文件部分成功、重试/取消/租约/检查点 | `tests/jobs`、`tests/knowledge` |
 | PRJ-07 | 操作者/资源/动作/结果/日期/分页审计 | `tests/identity/test_audit_filters.py` |

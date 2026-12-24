@@ -1,5 +1,5 @@
 from packages.analyzers.vks_ingest import parse_bundle
-from packages.collector.snapshots import Snapshot, bundle_bytes
+from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 import json
 
 

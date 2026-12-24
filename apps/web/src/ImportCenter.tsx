@@ -567,7 +567,7 @@ export function ImportCenter() {
         <div>
           <Panel
             title="接入项目资料"
-            action={<Tag value="static">只读采集与导入</Tag>}
+            action={<Tag value="static">资料上传与导入</Tag>}
           >
             <p className="section-description">
               上传资料包，或直接导入文档、接口规范、原型和云收费离线

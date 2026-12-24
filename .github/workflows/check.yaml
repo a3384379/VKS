@@ -6,8 +6,6 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    uses: ./.github/workflows/collector.yaml
   connector:
     uses: ./.github/workflows/vks-connector.yaml
   frontend:

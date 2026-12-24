@@ -24,7 +24,7 @@
 
 ## 数据与行为闭环
 
-创建项目/团队 → 登记来源 → 客户端只读采集或上传 → 预检 → 固定来源快照 → 解析知识/候选 → 场景和被动热点 → 受控测试采集 → 文档与关系审核 → 固定manifest发布 → Web/MCP按同一版本读取 → 克隆草稿、检测变更、审核迁移提案。
+创建项目/团队 → 登记来源 → 浏览器目录同步或上传 → 预检 → 固定来源快照 → 解析知识/候选 → 场景和被动热点 → 受控测试采集 → 文档与关系审核 → 固定manifest发布 → Web/MCP按同一版本读取 → 克隆草稿、检测变更、审核迁移提案。
 
 `entity` 是稳定逻辑身份；`entity_revision`、原始artifact与证据修订不可覆盖；`analysis_set_entity` 是草稿选择；发布冻结完整manifest。草稿编辑、热点、场景和章节更新只创建新修订。审核状态、有效性、证据类别和因果依据分别保存；确认静态候选不会生成运行证据。
 
@@ -32,7 +32,7 @@
 
 - React/TypeScript/Vite + FastAPI/Pydantic/SQLAlchemy，Python3.12；依赖由两个锁文件固定。开发SQLite自动新增表，部署PostgreSQL先执行Alembic。数据库和对象目录必须属于同一个实例，所有API/Worker共享owner-id及对象卷。
 - 单机默认本地Dispatcher；正式Compose使用数据库outbox、RabbitMQ和独立index/model/browser队列。任务执行在事务外，提交前重新验证attempt、lease、取消、身份与基线；重复投递不产生重复可见结果。解析检查点使用JSON和内容摘要，不使用pickle。
-- ZIP安全边界包括路径、大小、条目、压缩比、链接、摘要、编码、秘密和跨文件引用。材料不落地执行。目录/Git/SVN采集在客户端固定内容/revision，不读服务器任意路径，不执行仓库构建。
+- ZIP安全边界包括路径、大小、条目、压缩比、链接、摘要、编码、秘密和跨文件引用。材料不落地执行。浏览器只读取授权资料，来源包固定内容和版本，不读服务器任意路径，不执行仓库构建。
 - Tree-sitter负责Java语法定位，不等同完整Java编译器。类/方法/重载、直接可解调用、Spring条件映射、Feign及MyBatis桥接生成静态候选；歧义、外部依赖、动态SQL/分派保留缺口。API规范与处理器来源独立，不能靠相同路径自动合并身份。
 - Markdown使用CommonMark AST生成章节；唯一heading/body可迁移身份，多候选不合并。编辑产生新artifact，原始字节和附件保留；人工锁不能被机器清除。提交/审核绑定准确修订与摘要，发布时重新检查。
 - 讲解预览为允许的React被动元素，不执行来源脚本或外联。热点使用规范化区域或严格单一DOM选择器，冲突/隐藏目标拒绝。场景保存有限DSL与声明/模拟/观察出处，分支不触发业务写操作。
@@ -76,4 +76,4 @@ Mermaid/PlantUML代码块在客户端隔离iframe内渲染，以过滤后的SVG�
 
 开发分支在 PR 上执行快速验证。同一 PR 更新后自动取消旧检查。Python 静态检查、契约和少量业务冒烟用例每次执行，涉及前端代码或依赖时再执行 TypeScript 类型检查。合并前在本地获取最新 main，用 git merge-tree --write-tree HEAD origin/main 检查冲突，运行受影响的回归并复核 PR 当前提交和审查意见。
 
-本地完整回归使用 make check。GitHub 完整回归在 Actions 手动运行 VKS full checks，含全部 Python 分片、前端、RabbitMQ 和两类跨平台打包。核心按文件路径拆成四组，图谱和版本交互单独分组，前端测试、构建和依赖审计独立运行。主线仅在相关路径变更时打包 Windows 采集器或 VKL 连接器，也可以分别手动打包。
+本地完整回归使用 make check。GitHub 完整回归在 Actions 手动运行 VKS full checks，含全部 Python 分片、前端、RabbitMQ 和连接器跨平台打包。核心按文件路径拆成四组，图谱和版本交互单独分组，前端测试、构建和依赖审计独立运行。主线仅在相关路径变更时打包 VKL 连接器，也可以手动打包。
