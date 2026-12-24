@@ -3,7 +3,6 @@
 import os
 import re
 import sys
-from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import anyio
@@ -12,15 +11,19 @@ from mcp.server.lowlevel.helper_types import ReadResourceContents
 
 from .config import validate_url
 from .sidebar_contract import (
-    MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI, UI_EXTENSION, is_sidebar_uri, markdown_assets, sidebar_action_data, sidebar_page,
+    IMAGE_MAX_BYTES as IMAGE_MAX_BYTES,
+    RASTER_TYPES as RASTER_TYPES,
+    SIDEBAR_TOOL as SIDEBAR_TOOL,
+    SIDEBAR_URI as SIDEBAR_URI,
+    UI_EXTENSION as UI_EXTENSION,
+    markdown_assets as markdown_assets,
+    MIME_TYPE, is_sidebar_uri, sidebar_action_data, sidebar_page,
     sidebar_resource, sidebar_resource_meta, sidebar_tool_data,
     supports_ui_extensions,
 )
 
 STUDIO_TOOL = "open_vks_studio"
 IMAGE_TOOL = "read_vks_document_image"
-RASTER_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
-IMAGE_MAX_BYTES = 2 * 1024 * 1024
 ID_PATTERN = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 STUDIO_FRAGMENT = re.compile(
     rf"project={ID_PATTERN}&release={ID_PATTERN}&view=documents"

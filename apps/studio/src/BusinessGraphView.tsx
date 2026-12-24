@@ -986,7 +986,7 @@ export default function BusinessGraphView({
   const [entry, setEntry] = useState({ graphPath, combine: !route.scenario });
   if (entry.graphPath !== graphPath) setEntry({ graphPath, combine: !route.scenario });
   const readScope = `${route.project}?${query}`;
-  const summaryRequest = useGraphResource<GraphSummary>(
+  const summaryRequest = useGraphResource<GraphSummary & { initial_node?: NodeResult; initial_gaps?: GraphScenario["gaps"] }>(
     entry.combine ? graphPath + "&canvas=true" : graphPath, requestKey, 0, onRead, readScope,
   );
   const summary =
@@ -1061,10 +1061,15 @@ export default function BusinessGraphView({
     evidence: extra.evidence, impacts: extra.impacts,
   }), [topology, extra]);
   // Gap reassessment changes neither the canvas object nor the selected node.
+  const gapOrigin = useRef({ summary, assessmentRevision });
+  if (gapOrigin.current.summary !== summary) gapOrigin.current = { summary, assessmentRevision };
+  const initialGaps = combined && !quickLook && gapOrigin.current.assessmentRevision === assessmentRevision
+    ? summary?.initial_gaps : undefined;
   const gapRead = useGraphResource<GraphScenario>(
-    topology && !quickLook ? resource + "&part=gaps" : "", requestKey, assessmentRevision, onRead, readScope,
+    topology && !quickLook && !initialGaps ? resource + "&part=gaps" : "", requestKey, assessmentRevision, onRead, readScope,
   );
-  const openGaps = gapRead.phase === "ready" ? gapRead.data.gaps.filter(({ status }) => status !== "已核实") : [];
+  const openGaps = (initialGaps ?? (gapRead.phase === "ready" ? gapRead.data.gaps : []))
+    .filter(({ status }) => status !== "已核实");
   const viewportKey = `${graphPath}:${encodeURIComponent(scenarioKey)}:${showImpacts}`;
   const detailSlot = useGraphDetailsSlot();
   const [hideDetails, setHideDetails] = useState(false);
@@ -1146,34 +1151,22 @@ export default function BusinessGraphView({
   );
   const nodePath = selectedStep && !route.edge && !route.impact && !route.effect
       ? `${scenarioPath}/nodes/${encodeURIComponent(selectedStep.key)}?${query}&compact=true` : "";
-  const nextStep = selectedStep && scene?.main_path[scene.main_path.indexOf(selectedStep.key) + 1];
-  const adjacent = nodePath && nextStep && scene?.transitions.some(edge =>
-    edge.from_step === selectedStep?.key && edge.to_step === nextStep && forwardTransitions.has(edge.kind))
-    ? `${scenarioPath}/nodes/${encodeURIComponent(nextStep)}?${query}&compact=true` : "";
-  const node = useGraphResource<NodeResult>(
-    nodePath, requestKey, 0, onRead, readScope, adjacent,
+  const embedded = combined && nodePath && summary?.initial_node?.step.key === selectedStep?.key
+    ? summary.initial_node : undefined;
+  const requestedNode = useGraphResource<NodeResult>(
+    embedded ? "" : nodePath, requestKey, 0, onRead, readScope,
   );
+  const node = embedded ? { phase: "ready" as const, data: embedded } : requestedNode;
   const firstDocument = node.phase === "ready" ? node.data.evidence[0] : undefined;
-  const documentId = node.phase === "ready" && firstDocument
-    ? node.data.document_ids?.[firstDocument.document_revision_id] : undefined;
-  const savedRelease = summary?.source_release_id;
   useEffect(() => {
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (connection?.saveData || connection?.effectiveType?.includes("2g") || quickLook ||
-        node.phase !== "ready") return;
-    // Keep preview parsing and its fetches off the canvas critical path.
-    const warm = window.setTimeout(() => {
-      if (!document.hidden) onWarmPreview?.(!!firstDocument);
-    }, 300);
-    if (!savedRelease || !firstDocument || !documentId) return () => window.clearTimeout(warm);
-    const timer = window.setTimeout(() => {
-      if (!document.hidden) void excerpts({ ...firstDocument, document_id: documentId }, savedRelease).catch(() => {});
-    }, 1250);
-    return () => {
-      window.clearTimeout(warm);
-      window.clearTimeout(timer);
+    if (quickLook || !nodePath || node.phase !== "ready") return;
+    const warm = () => {
+      if (!document.hidden && !(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) onWarmPreview?.(!!firstDocument);
     };
-  }, [node.phase, nodePath, firstDocument, documentId, savedRelease, excerpts, quickLook, onWarmPreview]);
+    const panel = details.current;
+    panel?.addEventListener("pointerenter", warm, { once: true });
+    return () => panel?.removeEventListener("pointerenter", warm);
+  }, [node.phase, nodePath, firstDocument, quickLook, onWarmPreview]);
   const selectedEdge = scene?.transitions.find((row) => row.key === route.edge);
   const selectedEffect = scene?.effects.find((row) => row.key === route.effect);
   const selectedImpact = scene?.impacts?.find((row) => row.key === route.impact);

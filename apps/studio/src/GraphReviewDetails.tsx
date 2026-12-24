@@ -9,7 +9,7 @@ const correctionLabels: Record<string, string> = {
 const outcomes = { answerable: "可回答", insufficient: "资料不足", conflicting: "依据冲突", unknown: "尚无法判断" };
 const changes = { reassessed: "已重新核实", scope_changed: "问题范围变化", proof_changed: "依据或关联步骤变化" };
 
-export function GraphReviewDetails({ gap }: { gap: GraphGapItem }) {
+export function GraphReviewDetails({ gap }: { gap: Pick<GraphGapItem, "review_conflict" | "first_issue" | "review_receipt" | "review_history"> }) {
   const pair = gap.review_conflict;
   const first = gap.first_issue ?? gap.review_receipt?.first_issue;
   return <>

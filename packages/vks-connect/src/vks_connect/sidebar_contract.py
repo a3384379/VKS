@@ -10,6 +10,8 @@ from .version import CONNECTOR_VERSION
 SIDEBAR_TOOL = "open_vks_workspace"
 SIDEBAR_URI = f"ui://vks/workspace-{CONNECTOR_VERSION}.html"
 SIDEBAR_URI_PATTERN = re.compile(r"ui://vks/workspace(?:-[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)?\.html")
+RASTER_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+IMAGE_MAX_BYTES = 2 * 1024 * 1024
 MIME_TYPE = "text/html;profile=mcp-app"
 UI_EXTENSION = "io.modelcontextprotocol/ui"
 MARKDOWN_ASSETS = ("markdown-vendor.js", "markdown-vendor.css", "markdown-licenses.txt")

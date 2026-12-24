@@ -54,6 +54,44 @@ def install_sqlite(connection):
         UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
     END""")
 
+    # Workspace root and input_epoch cover selection changes. History
+    # availability can change independently of both, including via raw SQL.
+    for table in ("material_trash", "v5_retention_root", "project_commit", "knowledge_release",
+                  "studio_workspace", "analysis_set", "prototype_settings"):
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS graph_scope_{table}_{op.lower()}
+                AFTER {op} ON {table} BEGIN
+                UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
+            END""")
+
+
+def workspace_key(graphs, s, actor, pid, aid):
+    """Authorize this transaction first. Only the local full-access owner can reuse a projection."""
+    from .business_graph_supplements import GraphSupplements
+    from .versioning.graphs import graph_read_root
+
+    service = graphs.links.service
+    facts = active(s, pid)
+    if not (facts and aid and actor.human and actor.id == service.owner_id and s.info.get("vks_read_only")):
+        return None
+    analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
+    if release or analysis.state == "frozen" or not all(graphs.reading.permissions(s, actor, pid)):
+        return None
+
+    s.info["vks_skip_provenance_prefetch"] = True
+    # Legacy sidecar updates are outside the database change stamp.
+    try:
+        stat = GraphSupplements(graphs)._path(pid).stat()
+        sidecar = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    except FileNotFoundError:
+        sidecar = None
+    except OSError:
+        return None
+    root = graph_read_root(s, pid, None, aid)
+    if root:
+        return actor.id, actor.scopes, pid, aid, analysis.selection_version, root, facts.stamp, sidecar
+    return None
+
 
 def active(s, project):
     facts = s.info.get(_STATE)
@@ -61,13 +99,13 @@ def active(s, project):
 
 
 @contextmanager
-def read_facts(s, project, *, enabled=True):
+def read_facts(s, project, *, enabled=True, actor=None, aid=None):
     """Scope the immutable lookup cache to a single authorized snapshot."""
     if not enabled or s.bind.dialect.name != "sqlite":
         yield None
         return
     previous = s.info.get(_STATE)
-    facts = active(s, project) or GraphReadFacts(s, project)
+    facts = active(s, project) or GraphReadFacts(s, project, actor=actor, aid=aid)
     s.info[_STATE] = facts
     try:
         yield facts
@@ -79,9 +117,41 @@ def read_facts(s, project, *, enabled=True):
 
 
 class GraphReadFacts:
-    def __init__(self, s, project):
+    def __init__(self, s, project, *, actor=None, aid=None):
         self.project = project
-        self.token = s.scalar(text(_TOKEN))
+        if s.info.get("vks_read_only"):
+            from sqlalchemy import select, column
+            from .materials import StudioWorkspace
+            from .versioning.models import ProjectHead, ProjectCommit
+
+            # Retain the ORM identities used by status and review readers in
+            # this transaction. No permission decision is shared across reads.
+            epoch = text("""
+                SELECT g.token AS graph_token, i.token AS source_token, z.token AS storage_token
+                FROM graph_read_fact_epoch g CROSS JOIN input_epoch i CROSS JOIN storage_read_epoch z
+                WHERE g.id=1 AND i.id=1 AND z.id=1
+            """).columns(*(column(name) for name in ("graph_token", "source_token", "storage_token"))).subquery()
+            from .reading import prime_read_scope
+
+            self.token, source, storage, workspace, head, commit = prime_read_scope(
+                s, actor, project, aid, query=select(epoch, StudioWorkspace, ProjectHead, ProjectCommit).select_from(epoch)
+                .outerjoin(StudioWorkspace, StudioWorkspace.project_id == project)
+                .outerjoin(ProjectHead, ProjectHead.project_id == StudioWorkspace.project_id)
+                .outerjoin(ProjectCommit, (ProjectCommit.id == ProjectHead.head_commit_id)
+                           & (ProjectCommit.project_id == project))
+            )
+            s.info["vks_source_token"] = source
+            if workspace:
+                s.info.setdefault("vks_workspace_graph_roots", {})[project, workspace.analysis_set_id] = (
+                    commit.root_hash if commit else None
+                )
+        else:
+            self.token, source, storage = s.execute(text("""
+                SELECT g.token, i.token, z.token FROM graph_read_fact_epoch g
+                CROSS JOIN input_epoch i CROSS JOIN storage_read_epoch z
+                WHERE g.id=1 AND i.id=1 AND z.id=1
+            """)).one()
+        self.stamp = self.token, source, storage
         self.selections = {}
         self.members = set()
         self.new_selections = {}
@@ -89,9 +159,23 @@ class GraphReadFacts:
         self.new_outlines = {}
         self.new_evidence = set()
         self.releases = {}
+        self.prefetched_roots = set()
         self.purged = set()
         self.revisions = {}
         self.witnesses = {}
+
+    def remember_tree(self, service, actor_id, root, tree, *, directory=False):
+        # Only immutable source facts; never retain ORM objects, grants or a rendered node.
+        identity = (actor_id, self.project, root)
+        keys = tree.read_keys()
+        service._graph_tree_hint = identity, keys
+        if directory and keys and actor_id == service.owner_id:
+            service.projections.put("tree-hashes", identity, keys)
+        if len(self.revisions) <= 8192 and sum(map(len, self.witnesses.values())) <= 32768:
+            service._graph_evidence_hint = (
+                (actor_id, self.project, self.stamp), dict(self.revisions),
+                {key: frozenset(values) for key, values in self.witnesses.items()},
+            )
 
     def prefetch_tree(self, service, s, actor_id, root):
         # The last overview contributes hashes only. Re-read the catalogue in
@@ -99,8 +183,20 @@ class GraphReadFacts:
         from sqlalchemy import select
         from .object_store import ObjectCatalog
 
+        proof = getattr(service, "_graph_evidence_hint", None)
+        if proof and proof[0] == (actor_id, self.project, self.stamp):
+            self.revisions.update(proof[1])
+            self.witnesses.update(proof[2])
         previous, keys = getattr(service, "_graph_tree_hint", (None, ()))
-        if previous == (actor_id, self.project, root) and keys:
+        if not previous and actor_id == service.owner_id:
+            previous = (actor_id, self.project, root)
+            keys = service.projections.get("tree-hashes", previous)
+            if not (isinstance(keys, list) and len(keys) <= 512
+                    and all(isinstance(k, str) and len(k) == 64 for k in keys)):
+                keys = ()
+        if previous and previous[:2] == (actor_id, self.project) and keys:
+            # A saved version shares immutable subtrees with its workspace.
+            keys = (*keys, root)
             s.info["vks_graph_catalog"] = {row.hash: row for row in s.scalars(
                 select(ObjectCatalog).where(ObjectCatalog.hash.in_(keys), ObjectCatalog.stored_size <= 65536)
             )}
@@ -125,8 +221,12 @@ class GraphReadFacts:
                 .where(Release.project_id == self.project, Release.id.in_(
                     select(text("value")).select_from(text("json_each(:ids)"))))
                 .options(defer(Release.manifest_json)))
-        roots = set()
-        for release, commit, retention, purged in s.execute(stmt, {"ids": canonical(sorted(release_ids))}):
+        requested = set(release_ids)
+        known = requested & self.releases.keys()
+        roots = {row.root_hash for rid in known if (row := self.releases[rid][0]).storage_format == "state_root"}
+        missing = requested - known
+        rows = s.execute(stmt, {"ids": canonical(sorted(missing))}) if missing else ()
+        for release, commit, retention, purged in rows:
             self.releases[release.id] = (release, commit, retention)
             if purged:
                 self.purged.add(release.id)
@@ -134,12 +234,13 @@ class GraphReadFacts:
                 roots.add(release.root_hash)
         # Bound speculative memory. Missing pairs still go through _select,
         # which checks the index and then resolves the actual tree.
-        if roots and selections:
+        if selections and (pending := roots - self.prefetched_roots):
+            self.prefetched_roots.update(pending)
             for root, entity, revision in s.execute(text("""
                 SELECT root, entity, revision FROM graph_read_selection
                 WHERE project=:project AND root IN (SELECT value FROM json_each(:roots))
                 LIMIT 50000
-            """), {"project": self.project, "roots": canonical(sorted(roots))}):
+            """), {"project": self.project, "roots": canonical(sorted(pending))}):
                 self.selections.setdefault(root, {})[entity] = revision
         return roots
 

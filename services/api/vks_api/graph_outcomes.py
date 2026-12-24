@@ -120,24 +120,28 @@ def matches_effect(change):
 
 
 class OutcomeSources:
-    def __init__(self, sources, labels):
+    def __init__(self, sources, labels, *, include_hints=True):
         self.by_menu = defaultdict(list)
         self.limited = set()
         self.sections = {}
         self.by_document = defaultdict(list)
-        labels = {label: aliases(label) for label in labels if len(label) >= 2}
+        # All aliases are prefixes of the menu. The shortest therefore
+        # matches the same sections as testing every alias independently.
+        labels = {label: min(aliases(label), key=len) for label in labels if len(label) >= 2}
         code = re.compile(r"(?<![a-zA-Z0-9_])[A-Za-z][a-zA-Z0-9_]{2,80}(?:ServiceImpl|Job|Controller|Mapper|Service)(?![a-zA-Z0-9_])")
         for (did, sid), (doc, section) in sources.items():
             self.sections[did, sid] = doc.name, section.name
-            text = section.content[:LIMIT]
+            content = section.content
+            text = content[:LIMIT]
             context = section.name + "\n" + text
-            for line in text.splitlines():
-                if hints := code.findall(line):
-                    self.by_document[did].append((line, hints))
-            for label, names in labels.items():
-                if not any(name in context for name in names):
+            if include_hints:
+                for line in text.splitlines():
+                    if hints := code.findall(line):
+                        self.by_document[did].append((line, hints))
+            for label, prefix in labels.items():
+                if prefix not in context:
                     continue
-                if len(section.content) > LIMIT:
+                if len(content) > LIMIT:
                     self.limited.add(label)
                 self.by_menu[label].append((doc, section, text))
 

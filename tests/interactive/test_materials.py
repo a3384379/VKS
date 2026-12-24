@@ -417,6 +417,35 @@ def test_static_site_resources_and_no_server_execution(materials):
     assert b"vks-site" in raw and b"__prototypePack" in raw
 
 
+def test_workspace_open_limits_queries_and_rechecks_actor_scopes(materials):
+    from dataclasses import replace
+
+    from sqlalchemy import event
+    from vks_api.service import DomainError
+
+    _, service, owner, manager, ((pid, aid), (_, other)) = materials
+    install(service, owner, manager, pid, aid)
+    queries = []
+
+    def observe(*args):
+        queries.append(args[2])
+
+    event.listen(service.engine, "before_cursor_execute", observe)
+    try:
+        assert manager.open(owner, pid, aid)["editable"]
+    finally:
+        event.remove(service.engine, "before_cursor_execute", observe)
+    assert len(queries) <= 6
+    viewer = replace(owner, scopes=frozenset({"knowledge:read"}))
+    assert not manager.open(viewer, pid, aid)["editable"]
+    with pytest.raises(DomainError) as forbidden:
+        manager.open(replace(owner, scopes=frozenset()), pid, aid)
+    assert forbidden.value.status == 403
+    with pytest.raises(DomainError) as missing:
+        manager.open(owner, pid, other)
+    assert missing.value.status == 404
+
+
 def test_disable_all_does_not_resurrect_packages_on_reopen(materials):
     _, service, owner, manager, projects = materials
     pid, aid = projects[0]

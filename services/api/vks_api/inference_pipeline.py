@@ -122,10 +122,7 @@ class InferencePipeline:
                 # Ready independent requests share ONE current read snapshot.
                 # No permission decision survives this transaction or batch.
                 with ReadingService(self.service).db() as session:
-                    from sqlalchemy import event
-
-                    retained = set()
-                    event.listen(session, "loaded_as_persistent", lambda _s, row, kept=retained: kept.add(row))
+                    # ReadingService.db owns the transaction-local identity set.
                     session.info["vks_read_batch"] = True
                     if self.scope and self.service.personal_mode and session.bind.dialect.name == "sqlite":
                         from .association_snapshot import load
@@ -197,6 +194,7 @@ class InferencePipeline:
             pending.sort(key=lambda entry: entry[:2])
             outcomes = []
             session = None
+            retained = set()
             after_commit = []
             try:
                 # Batch size is a ceiling. Stop after 250ms of work so new user
@@ -209,7 +207,6 @@ class InferencePipeline:
                         # Keep loaded rows alive so repeated per-item checks do
                         # not lose them from SQLAlchemy's weak identity map.
                         # This holds objects, never authorization decisions.
-                        retained = set()
                         event.listen(session, "loaded_as_persistent", lambda _s, row, kept=retained: kept.add(row))
                         event.listen(session, "pending_to_persistent", lambda _s, row, kept=retained: kept.add(row))
                         session.info["vks_completion_batch"] = True
@@ -279,6 +276,7 @@ class InferencePipeline:
             except Exception as exc:  # noqa: BLE001 - never acknowledge a failed commit
                 outcomes = [(False, exc)] * len(pending)
             finally:
+                retained.clear()
                 if session:
                     session.info.clear()
             # Only committed items wake callers or enter in-memory reuse caches.

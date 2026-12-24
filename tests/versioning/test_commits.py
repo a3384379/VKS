@@ -156,6 +156,10 @@ def test_v1_roots_remain_readable_and_compare_to_new_layout(project, monkeypatch
         }
         ids = ["relation-0", "relation-1", "absent", "relation-222"]
         requests = {root: ids for root in (old, new, updated)}
+        assert StateTree(service.objects, s).first_items(pid, requests, "relations") == {
+            root: next(tree.items(pid, root, "relations")) for root in requests
+        }
+        assert tree.first_items(pid, requests, "graphs") == {}
         assert StateTree(service.objects, s).find_across(pid, "relations", requests) == {
             root: {key: tree.find(pid, root, "relations", key) for key in ids} for root in requests
         }

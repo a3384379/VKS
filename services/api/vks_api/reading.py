@@ -17,7 +17,7 @@ from operator import itemgetter
 from threading import RLock
 
 from sqlalchemy import Text, case, cast, func, inspect, literal, or_, select
-from sqlalchemy.orm import defer, load_only, undefer
+from sqlalchemy.orm import Bundle, defer, load_only, undefer
 
 from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
 from .object_store import ObjectCatalog
@@ -522,15 +522,61 @@ def explanation_relation(row, policy):
     raise ValueError("Unknown explanation relation policy")
 
 
-def lookup_batches(session, values):
+def lookup_batches(session, values, *, limit=10000):
     """Bound IN lists for scalar lookups, respecting older SQLite builds."""
     size = 500
     if session.bind.dialect.name == "sqlite":
         import sqlite3
 
         db = session.connection().connection.driver_connection
-        size = max(1, min(10000, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 100))
+        size = max(1, min(limit, db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 100))
     return chunks(values, size)
+
+
+def lookup_ids(s, batch):
+    """Use one stable statement for large SQLite lists, including the final short page."""
+    if len(batch) <= 500 or s.bind.dialect.name != "sqlite":
+        return batch
+    values = func.json_each(json.dumps(batch, separators=(",", ":"))).table_valued("value")
+    return select(values.c.value)
+
+
+def revision_batch_filter(s, batch):
+    """For unordered bulk reads, gather SQLite rowids before visiting body pages."""
+    if len(batch) <= 500 or s.bind.dialect.name != "sqlite":
+        return Revision.id.in_(batch)
+    from sqlalchemy import literal_column
+
+    source = Revision.__table__.alias("corpus")
+    return literal_column("entity_revision.rowid").in_(
+        select(literal_column("corpus.rowid")).select_from(source).where(source.c.id.in_(lookup_ids(s, batch)))
+    )
+
+
+def cached_read(s, slot, key, compute):
+    """One bounded, serialized projection per connection and slot, after authorization."""
+    import json
+
+    if not s.info.get("vks_read_only") or s.bind.dialect.name != "sqlite":
+        return compute()
+    connection = s.connection()
+    stamp = sqlite_read_stamp(connection)
+    entry = connection.info.get(slot)
+    if entry and entry[:2] == (stamp, key):
+        return json.loads(entry[2])
+    result = compute()
+    encoded = json.dumps(result, ensure_ascii=False)
+    if len(encoded.encode()) <= 1024 * 1024 and stamp == sqlite_read_stamp(connection):
+        connection.info[slot] = stamp, key, encoded
+    return result
+
+
+def sqlite_read_stamp(connection):
+    """Only compare on one physical connection, inside an established read transaction."""
+    return (
+        connection.exec_driver_sql("PRAGMA main.data_version").scalar_one(),
+        connection.connection.driver_connection.total_changes,
+    )
 
 
 def chunks(values, size=500):
@@ -657,6 +703,71 @@ class FrozenIndex:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class InspectionRevision:
+    """Transaction-local chapter projection. Open external text only after membership validation."""
+    id: str
+    entity_id: str
+    name: str
+    artifact_id: str | None
+    metadata_json: dict
+    inline_content: str
+    external_content_hash: str | None
+    session: object
+
+    @property
+    def content(self):
+        from .models import external_text
+
+        if self.external_content_hash is None:
+            return self.inline_content
+        return external_text(self.session, self.external_content_hash)
+
+
+def prime_read_scope(s, actor, pid, aid=None, *, query=None, credential=False):
+    """Load ORM inputs, never permission decisions, alongside a one-row SQLite read."""
+    from sqlalchemy import literal
+    from .identity import UserIdentity
+    from .models import Member, Project, Credential
+
+    if not (actor and actor.human and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+            and not (actor.credential_id or "").startswith("oauth:")):
+        return s.execute(query).one() if query is not None else None
+    key = s.get_transaction(), actor.id, pid
+    grants = s.info.setdefault("vks_grant_rows", {})
+    if query is None and key in grants and not credential:
+        return
+    prime_generation = query is None and aid and s.info.get("vks_read_batch")
+    if prime_generation:
+        from .read_projections import generation_query, remember_generation
+
+        tokens = generation_query(pid).subquery()
+        query = select(tokens).select_from(tokens)
+    elif query is None:
+        query = select(literal(1)).select_from(select(literal(1)).subquery())
+    width = len(query.column_descriptions)
+    stmt = (query.add_columns(Project, Member, UserIdentity)
+            .outerjoin(Project, Project.id == pid)
+            .outerjoin(Member, (Member.project_id == Project.id) & (Member.user_id == actor.id))
+            .outerjoin(UserIdentity, UserIdentity.id == actor.id))
+    if aid:
+        stmt = (stmt.add_columns(Analysis, Release)
+                .outerjoin(Analysis, (Analysis.project_id == Project.id) & (Analysis.id == aid))
+                .outerjoin(Release, Release.analysis_set_id == Analysis.id)
+                .options(load_only(Release.id, Release.project_id, Release.analysis_set_id, Release.release_no,
+                                   Release.manifest_sha256, Release.storage_format, Release.published_by, Release.created_at)))
+    if credential:
+        stmt = stmt.add_columns(Credential).outerjoin(Credential, Credential.id == actor.credential_id)
+    row = s.execute(stmt.limit(1)).one()
+    if prime_generation:
+        remember_generation(s, pid, row[:width])
+    if row._mapping[Project] is not None:
+        grants[key] = (row._mapping[Project], row._mapping[Member], row._mapping[UserIdentity])
+    if aid and row._mapping[Analysis] is not None:
+        s.info.setdefault("vks_analysis_releases", {})[aid] = row._mapping[Release]
+    return row[:width]
+
+
 class ReadingService:
     def __init__(self, service):
         self.service = service
@@ -672,12 +783,17 @@ class ReadingService:
             return
         # Reads do not take the process mutation lock or SQLite's write lock.
         with self.service.Session.begin() as session:
-            try:
-                from sqlalchemy import event
+            from sqlalchemy import event
 
-                retained = set()
-                event.listen(session, "loaded_as_persistent", lambda _s, row: retained.add(row))
+            retained = set()
+
+            def keep_row(_session, row):
+                retained.add(row)
+
+            event.listen(session, "loaded_as_persistent", keep_row)
+            try:
                 session.info["vks_read_only"] = True
+                session.info["vks_retained_rows"] = retained
                 if self.service.engine.dialect.name == "postgresql":
                     session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                 elif self.service.engine.dialect.name == "sqlite":
@@ -688,10 +804,24 @@ class ReadingService:
                 # Permission cache -> transaction -> session is a cycle. Do not
                 # retain the entire prefetched corpus until a later GC pass.
                 session.info.clear()
+                retained.clear()
+                event.remove(session, "loaded_as_persistent", keep_row)
+
+    @staticmethod
+    def release_overview_rows(s):
+        """Drop strong references after projection, without detaching any live ORM object."""
+        rows = s.info.get("vks_retained_rows")
+        if not (rows and s.info.get("vks_inspection_batch") and s.info.get("vks_read_only")):
+            return
+        s.info.pop("vks_graph_catalog", None)
+        s.info.pop("vks_prefetched", None)
+        rows.difference_update([r for r in rows if isinstance(r, (ObjectCatalog, Artifact, Revision, Entity))])
 
     def baseline(self, s, actor, pid, analysis_set_id=None, release_id=None, *, versioned=False, graph=False):
         from .service import DomainError
 
+        if analysis_set_id and not release_id and analysis_set_id not in s.info.get("vks_analysis_releases", {}):
+            prime_read_scope(s, actor, pid, analysis_set_id)
         project = self.service.require(s, actor, pid)
         if analysis_set_id and release_id:
             raise DomainError("VKS_INVALID_INPUT", "release_id 与 analysis_set_id 只能选择一个")
@@ -727,7 +857,19 @@ class ReadingService:
                 raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用支持 5.0 状态根的读取入口", 409)
             return s.get(Analysis, release.analysis_set_id), release
         if analysis_set_id:
-            analysis = s.get(Analysis, analysis_set_id)
+            if (s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+                    and analysis_set_id not in s.info.get("vks_analysis_releases", {})):
+                pair = s.execute(
+                    release_query.add_columns(Analysis).select_from(Analysis)
+                    .outerjoin(Release, Release.analysis_set_id == Analysis.id)
+                    .where(Analysis.id == analysis_set_id, Analysis.project_id == pid).limit(1)
+                ).first()
+                if not pair:
+                    raise DomainError("VKS_NOT_FOUND", "未找到分析集合", 404)
+                s.info.setdefault("vks_analysis_releases", {})[analysis_set_id] = pair[0]
+                analysis = pair[1]
+            else:
+                analysis = s.get(Analysis, analysis_set_id)
             if not analysis or analysis.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到分析集合", 404)
             batched = (s.info.get("vks_completion_batch") or s.info.get("vks_read_batch") or s.info.get("vks_read_only")) and s.bind.dialect.name == "sqlite"
@@ -799,11 +941,20 @@ class ReadingService:
                 return dict(maps[analysis.id]), None
             # SQLite serializes the same fresh scalar mapping in C. Avoid
             # hydrating thousands of SQLAlchemy rows in every parallel reader.
-            value = s.scalar(
-                select(func.json_group_object(Selection.entity_id, Selection.entity_revision_id)).where(
-                    Selection.analysis_set_id == analysis.id
-                )
-            )
+            pairs = func.json_group_object(Selection.entity_id, Selection.entity_revision_id)
+            if s.info.get("vks_catalog_inputs"):
+                # Capture the narrow catalog inputs while walking the selection once.
+                value, documents, composition = s.execute(
+                    select(pairs, func.json_group_array(Entity.id).filter(Entity.type == "document"),
+                           func.min(Entity.id).filter((Entity.type == "page") & (Entity.stable_key == "studio.composition")))
+                    .select_from(Selection).outerjoin(Entity, (Entity.id == Selection.entity_id)
+                                                     & (Entity.project_id == analysis.project_id))
+                    .where(Selection.analysis_set_id == analysis.id)
+                ).one()
+                s.info["vks_catalog_documents"] = set(json.loads(documents))
+                s.info["vks_catalog_composition"] = composition
+            else:
+                value = s.scalar(select(pairs).where(Selection.analysis_set_id == analysis.id))
             choices = json.loads(value or "{}")
             maps[analysis.id] = choices
             return dict(choices), None
@@ -897,6 +1048,56 @@ class ReadingService:
             )
         ) and (trace_allowed or not (kind in ("trace", "capture") or metadata.get("requires_trace_read")))
 
+    @staticmethod
+    def _owned_revisions(pid):
+        return (
+            select(Revision.id, Revision.entity_id)
+            .join(Entity, Revision.entity_id == Entity.id)
+            .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
+            .where(Revision.project_id == pid, Entity.project_id == pid,
+                   or_(Revision.artifact_id.is_(None), Artifact.project_id == pid))
+        )
+
+    def inspection_rows(self, s, actor, pid, selections, *, documents_only=False):
+        """Read just the selected text corpus. Restricted scopes use the policy reader."""
+        from types import SimpleNamespace
+
+        if not (s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+                and all(self.permissions(s, actor, pid))):
+            return None
+        query = self._owned_revisions(pid).add_columns(
+            Entity.type, Entity.stable_key, Revision.name, Revision.artifact_id,
+            Revision.metadata_json["status"].as_string(), Revision.metadata_json["document_key"].as_string(),
+            case((Entity.type == "document", Revision.metadata_json["section_revision_ids"])),
+            case((Entity.type == "document", Revision.metadata_json["section_count"].as_integer())),
+            case((Entity.type == "section", Revision.inline_content), else_=""), Revision.external_content_hash,
+        ).where(Entity.type.in_(("document", "section")))
+        if documents_only:
+            query = query.where(Entity.type == "document").add_columns(
+                Revision.metadata_json["material_path"].as_string(),
+                Revision.metadata_json["material_purpose"].as_string(),
+                Revision.locator["relative_path"].as_string(),
+            )
+        result = {}
+        for batch in lookup_batches(s, selections.values(), limit=20000):
+            rows = s.execute(query.where(revision_batch_filter(s, batch)).execution_options(yield_per=128))
+            for rid, eid, kind, key, name, artifact, status, doc_key, members, count, inline, external, *paths in rows:
+                if selections.get(eid) != rid or (not documents_only and status == "removed"):
+                    continue
+                if kind == "document" and members is None:
+                    return None
+                metadata = ({"document_key": doc_key} if kind == "section" else
+                            {"section_revision_ids": members, "section_count": count})
+                if documents_only:
+                    metadata.update(material_path=paths[0], material_purpose=paths[1])
+                    revision = SimpleNamespace(id=rid, entity_id=eid, name=name, artifact_id=artifact,
+                                               metadata_json=metadata, locator={"relative_path": paths[2]})
+                else:
+                    revision = InspectionRevision(rid, eid, name, artifact, metadata, inline, external, s)
+                entity = SimpleNamespace(id=eid, project_id=pid, type=kind, stable_key=key)
+                result[eid] = entity, revision
+        return [result[eid] for eid in selections if eid in result]
+
     def visible_ids(self, s, actor, pid, selections, *, scope=None):
         source, trace = self.permissions(s, actor, pid)
         if s.info.get("vks_read_only") and not (source and trace):
@@ -909,14 +1110,8 @@ class ReadingService:
         visible = {}
         policies = {}
         prototype_pages, prototype_actions = set(), {}
-        ownership = (
-            select(Revision.id, Revision.entity_id)
-            .join(Entity, Revision.entity_id == Entity.id)
-            .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
-            .where(Revision.project_id == pid, Entity.project_id == pid,
-                   or_(Revision.artifact_id.is_(None), Artifact.project_id == pid))
-        )
-        for batch in lookup_batches(s, selections.values()):
+        ownership = self._owned_revisions(pid)
+        for batch in lookup_batches(s, selections.values(), limit=20000):
             query = ownership.where(Revision.id.in_(batch))
             if source and trace:
                 for rid, eid in s.execute(query):
@@ -1015,7 +1210,7 @@ class ReadingService:
     def preload_document_bodies(self, s, revisions):
         revisions = list(revisions)
         deferred = (row.id for row in revisions if not row.external_content_hash and
-                    "inline_content" in inspect(row).unloaded)
+                    not isinstance(row, InspectionRevision) and "inline_content" in inspect(row).unloaded)
         for batch in chunks(deferred):
             s.scalars(select(Revision).options(undefer(Revision.inline_content)).where(Revision.id.in_(batch))).all()
         retained = s.info.setdefault("vks_prefetched", {})
@@ -1044,6 +1239,11 @@ class ReadingService:
             for batch in lookup_batches(s, missing):
                 for row in s.scalars(select(model).where(model.id.in_(batch))):
                     retained[(model, row.id)] = row
+
+        # These full-source readers still validate each direct artifact. If
+        # provenance is needed later, the policy reader resolves it on demand.
+        if s.info.get("vks_read_only") and s.info.get("vks_skip_provenance_prefetch"):
+            return
 
         # Policy provenance frequently points every document at the same raw
         # upload. Keep that bounded closure alive in this transaction instead
@@ -1083,15 +1283,27 @@ class ReadingService:
             if not frontier:
                 break
 
-    def revision_rows(self, s, ids, *, metadata_only=False):
+    def revision_rows(self, s, ids, *, metadata_only=False, joined=False):
         ids = list(dict.fromkeys(ids))
         retained = s.info.get("vks_prefetched", {})
         known = {rid: row for rid in ids if isinstance(
             row := s.identity_map.get((Revision, (rid,), None)) or retained.get((Revision, rid)), Revision
         )}
         rows = list(known.values())
-        batch_projection = s.info.get("vks_read_batch") or s.info.get("vks_completion_batch")
+        batch_projection = joined or s.info.get("vks_read_batch") or s.info.get("vks_completion_batch")
         options = (defer(Revision.inline_content),) if metadata_only else ()
+        if (metadata_only and s.info.get("vks_catalog_only")) or (
+            s.info.get("vks_inspection_batch") and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+        ):
+            from sqlalchemy import type_coerce
+            from sqlalchemy.orm import with_expression
+
+            # Reference sidecars belong to detail/edge reads. They may dwarf
+            # the combined titles, paths and section membership of a package.
+            meta = Revision.metadata_json
+            options += (with_expression(meta, type_coerce(
+                func.json_remove(meta, "$.reference_sidecar", "$.reference_native_anchors"), meta.type
+            )),)
         facts = s.info.get("vks_graph_read_facts")
         graph_batch = facts and facts.releases and s.info.get("vks_read_only")
         for batch in lookup_batches(s, (rid for rid in ids if rid not in known)):
@@ -1107,6 +1319,9 @@ class ReadingService:
                     .options(*options)
                 )
                 retained = s.info.setdefault("vks_prefetched", {})
+                if metadata_only:
+                    # Repeated joined artifact JSON can dominate memory on a large reference frontier.
+                    query = query.execution_options(yield_per=32)
                 if graph_batch:
                     query = query.execution_options(yield_per=64)
                     if len(batch) > 500:
@@ -1509,6 +1724,30 @@ class ReadingService:
                 "selected_release": self.service.release_dto(release) if release else None,
             }
 
+    def _selected_visibility(self, s, actor, pid, analysis, release):
+        if (analysis and not release and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+                and all(self.permissions(s, actor, pid))):
+            # Keep the entire selection for baseline checks, even when a selected
+            # revision has an invalid owner. Only the verified subset may be read.
+            owned = (
+                (Revision.project_id == pid) & (Revision.entity_id == Selection.entity_id)
+                & (Entity.project_id == pid)
+                & (Revision.artifact_id.is_(None) | (Artifact.project_id == pid))
+            )
+            pairs = func.json_group_object(Selection.entity_id, Selection.entity_revision_id)
+            raw, allowed = s.execute(
+                select(pairs, pairs.filter(owned)).select_from(Selection)
+                .outerjoin(Revision, Revision.id == Selection.entity_revision_id)
+                .outerjoin(Entity, Entity.id == Revision.entity_id)
+                .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
+                .where(Selection.analysis_set_id == analysis.id)
+            ).one()
+            choices = json.loads(raw)
+            s.info.setdefault("vks_selection_maps", {})[analysis.id] = choices
+            return dict(choices), None, (dict(choices) if raw == allowed else json.loads(allowed))
+        choices, index = self.selections(s, analysis, release)
+        return choices, index, self.visible_ids(s, actor, pid, choices)
+
     def _search_context(self, s, actor, pid, payload):
         from .knowledge import SourceConnector, SourceSnapshot
         from .modules import BusinessModule, ModuleConnector, ModuleEntity, ModuleSource
@@ -1518,8 +1757,7 @@ class ReadingService:
         analysis, release = self.baseline(
             s, actor, pid, payload.get("analysis_set_id"), payload.get("release_id"), versioned=True,
         )
-        choices, index = self.selections(s, analysis, release)
-        visible = self.visible_ids(s, actor, pid, choices)
+        choices, index, visible = self._selected_visibility(s, actor, pid, analysis, release)
         visible_endpoints = set(visible.values())
         if payload.get("module_id"):
             module = s.get(BusinessModule, payload["module_id"])
@@ -1591,9 +1829,19 @@ class ReadingService:
             if payload.get("service_key")
             else {}
         )
-        for batch in lookup_batches(s, visible.values()):
+        search_metadata = Revision.metadata_json
+        if query is None and s.bind.dialect.name == "sqlite" and kinds and kinds <= {"section", "document"}:
+            from sqlalchemy import type_coerce
+
+            # Match _search_metadata, without constructing private sidecar
+            # dictionaries for every document in the authorized corpus.
+            search_metadata = type_coerce(func.json_remove(
+                search_metadata, "$.reference_sidecar", "$.document_embeds", "$.knowledge_properties"
+            ), Revision.metadata_json.type)
+        for batch in lookup_batches(s, visible.values(), limit=20000):
             if check:
                 check()
+            selected = revision_batch_filter(s, batch) if query is None else Revision.id.in_(batch)
             statement = (
                 select(
                     Revision.id,
@@ -1603,7 +1851,7 @@ class ReadingService:
                     Revision.content_sha256,
                     Revision.semantic_content_sha256,
                     literal("1.0"),
-                    Revision.metadata_json,
+                    search_metadata,
                     Revision.locator,
                     Entity.stable_key,
                     Entity.type.label("entity_type"),
@@ -1616,7 +1864,7 @@ class ReadingService:
                 )
                 .join(Entity, Revision.entity_id == Entity.id)
                 .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
-                .where(Revision.id.in_(batch))
+                .where(selected)
             )
             if query is not None:
                 statement = statement.where(
@@ -1677,16 +1925,20 @@ class ReadingService:
                         )
                     )
                 )
-            rows = s.execute(statement).all()
-            keys = {
-                row.external_content_hash for row in rows
-                if row.external_content_hash and (query is not None or row.entity_type != "document")
-            }
-            # Keep the fetched catalogue rows alive while yielding this page.
-            # This bounds each batch and avoids one catalogue SELECT per body.
-            catalogue = {
-                item.hash: item for item in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(keys)))
-            } if keys else {}
+            # Read the object descriptor in the same snapshot as its revision.
+            # Stream the corpus so a larger ID batch doesn't retain every body.
+            key = Revision.external_content_hash
+            if query is None:
+                key = case((Entity.type != "document", key))
+            # A read transaction retains all ORM identities until it closes.
+            # Stream descriptor tuples so inline bytes leave with each batch.
+            descriptor_fields = Bundle(
+                "object_descriptor", ObjectCatalog.hash, ObjectCatalog.state, ObjectCatalog.location,
+                ObjectCatalog.codec, ObjectCatalog.raw_size, ObjectCatalog.stored_size, ObjectCatalog.stored_sha256,
+                ObjectCatalog.storage_generation, ObjectCatalog.inline_data,
+            )
+            statement = statement.add_columns(descriptor_fields).outerjoin(ObjectCatalog, ObjectCatalog.hash == key)
+            rows = s.execute(statement.execution_options(yield_per=256))
             for (
                 rid,
                 eid,
@@ -1705,6 +1957,7 @@ class ReadingService:
                 entity_project,
                 artifact_project,
                 external_hash,
+                descriptor,
             ) in rows:
                 # The exact revision IDs anchor the modern corpus query. A
                 # project/kind SQL predicate can invite SQLite to scan every
@@ -1722,7 +1975,7 @@ class ReadingService:
                     continue
                 if external_hash and (query is not None or kind != "document"):
                     content = self.service.objects.read(
-                        external_hash, session=s, row=catalogue.get(external_hash),
+                        external_hash, session=s, row=descriptor if descriptor.hash else None,
                     ).decode("utf-8")
                 yield (rid, eid, name, content, content_hash, semantic_hash, schema, metadata, locator, stable_key, kind, path)
 

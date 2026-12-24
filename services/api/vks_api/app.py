@@ -40,6 +40,9 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 service.stop_worker()
 
     app = FastAPI(title="知境 VKS · Project Knowledge API", version=VERSION, lifespan=lifespan)
+    from .read_metrics import ReadMetrics
+
+    app.state.read_metrics = ReadMetrics(service)
     app.state.service = service
     app.state.integration_requests = collector
     instance_id = hashlib.sha256(
@@ -80,6 +83,8 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 return error(request, DomainError("VKS_LIMIT_EXCEEDED", "请求超过 128 MiB 上限", 413))
         context = RequestContext(request.state.request_id)
         token = REQUEST.set(context)
+        sample = app.state.read_metrics.begin()
+        r = None
         try:
             try:
                 r = await call_next(request)
@@ -92,6 +97,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                     await run_in_threadpool(observe_rest, collector, request, context, r.status_code)
         finally:
             REQUEST.reset(token)
+            app.state.read_metrics.end(request, sample, r)
         r.headers["X-Request-ID"] = request.state.request_id
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["Referrer-Policy"] = "no-referrer"

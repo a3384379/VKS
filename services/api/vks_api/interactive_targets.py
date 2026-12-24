@@ -88,12 +88,48 @@ def package_root_ids(service, s, pid):
     )
 
 
-def selected_roots(service, s, pid, choices):
+def prefetch_menu_roots(service, s, pid, selections):
+    """Avoid decoding historical handbook member lists to find prototype menus."""
+    from .materials import ROOT
+    from .reading import ReadingService, lookup_batches
+
+    packages = package_root_ids(service, s, pid)
+    ids = {selected[eid] for selected in selections for eid in packages if selected.get(eid)}
+    if not ids:
+        return
+    if s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite":
+        known = s.info.setdefault("vks_menu_packages", {}).setdefault(pid, {})
+        from sqlalchemy.orm import aliased
+        from .models import Artifact, Entity
+
+        # Select all root kinds, but hydrate only prototypes. Handbook member
+        # lists are large and are never needed to authorize a menu.
+        source = aliased(Revision)
+        kind = source.metadata_json[ROOT]["kind"].as_string()
+        for batch in lookup_batches(s, ids - known.keys()):
+            query = (select(source.id, source.entity_id, kind, Revision, Entity, Artifact)
+                     .select_from(source)
+                     .outerjoin(Revision, (Revision.id == source.id) & (kind == "prototype"))
+                     .outerjoin(Entity, Entity.id == Revision.entity_id)
+                     .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
+                     .where(source.project_id == pid, source.id.in_(batch)))
+            for rid, eid, category, *_ in s.execute(query):
+                known[rid] = eid, category
+        ids = {rid for rid in ids if rid in known and known[rid][1] == "prototype"}
+    ReadingService(service).revision_rows(s, ids)
+
+
+def selected_roots(service, s, pid, choices, *, prototype_only=False):
     """Resolve current logical roots, reusing only their immutable revision facts."""
     from .materials import ROOT
     from .reading import ReadingService
 
     wanted = tuple((eid, choices[eid]) for eid in package_root_ids(service, s, pid) if eid in choices)
+    if prototype_only and (known := s.info.get("vks_menu_packages", {}).get(pid)):
+        # Keep the legacy fallback unchanged unless a real prototype root
+        # exists. Unknown or mismatched rows always take the ordinary path.
+        if any(known.get(rid) == (eid, "prototype") for eid, rid in wanted):
+            wanted = tuple((eid, rid) for eid, rid in wanted if known.get(rid) != (eid, "documents"))
     # Commit preparation and the binding writer ask for the same roots in a
     # single transaction. Keep that exact selection even when one project has
     # more roots than fit in the process-wide revision LRU.
@@ -109,8 +145,11 @@ def selected_roots(service, s, pid, choices):
             if row is not None and row.project_id == pid and s.info.get("vks_read_only") and s.info.get("vks_graph_read_facts"):
                 cache[(pid, rid)] = revision_fact(row)
         for batch in chunks(rid for rid in missing if (pid, rid) not in cache):
-            for row in s.scalars(select(Revision).where(Revision.id.in_(batch), Revision.project_id == pid)):
-                cache[(pid, row.id)] = revision_fact(row)
+            rows = (ReadingService(None).revision_rows(s, batch, joined=True) if s.info.get("vks_read_only")
+                    else s.scalars(select(Revision).where(Revision.id.in_(batch), Revision.project_id == pid)))
+            for row in rows:
+                if row.project_id == pid:
+                    cache[(pid, row.id)] = revision_fact(row)
         result = []
         for eid, rid in wanted:
             row = cache.get((pid, rid))

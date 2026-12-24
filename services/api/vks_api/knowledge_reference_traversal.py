@@ -1,8 +1,9 @@
 """Authorized online adapter for exact, bounded reference traversal."""
 
 from collections import defaultdict, deque
+from dataclasses import dataclass, field
 
-from sqlalchemy import JSON, and_, func, literal, or_, select
+from sqlalchemy import JSON, and_, func, literal, or_, select, union_all
 
 from .connector_source import ROOT  # noqa: F401 - register connector source tree
 from .document_embeds import EMBED_VERSION, TraversalEmbeds
@@ -14,7 +15,6 @@ from .document_references import (
     _index_data,
     _release_extension,
     _round_robin_occurrences,
-    _visible_endpoints,
     body_hash,
 )
 from .models import DocumentReferenceIndex, Entity, Revision, Selection
@@ -22,6 +22,12 @@ from .reading import ReadingService
 
 # isort: split
 from vks_connect.reference_traversal import Edge, traverse
+
+
+@dataclass(slots=True)
+class _Endpoint:
+    id: str
+    metadata_json: dict = field(default_factory=dict)
 
 
 def _draft_embed_selectors(s, analysis_id, readable_revisions, check):
@@ -109,6 +115,46 @@ def related_paths(
     within_view=None,
 ):
     """Return paths using one index generation and one global budget."""
+    # Request-local only. A missing or denied endpoint is cached as well.
+    visible = {}
+    checked = set()
+
+    def preload_edges(rows, *, speculative=False):
+        ids = {key for row in rows for endpoint in (row["source"], row["target"])
+               for key in (endpoint["document_revision_id"], endpoint["section_revision_id"])
+               if key and key not in checked}
+        if speculative and len(ids) > 4096:
+            return
+        if ids:
+            check()
+            reader = ReadingService(service)
+            if s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite" and all(reader.permissions(s, actor, pid)):
+                # Same ownership predicate as visible_ids. Full source and trace
+                # visibility still requires project, entity and artifact ownership.
+                from .reading import lookup_batches
+
+                # Ordinary edges consume only the owned endpoint ID. Keep full
+                # ORM rows for declared embeds, including legacy body checks.
+                projection = reader._owned_revisions(pid).with_only_columns(
+                    Revision.id, func.json_type(Revision.metadata_json, "$.document_embeds"),
+                )
+                declared = []
+                for batch in lookup_batches(s, ids):
+                    for rid, kind in s.execute(projection.where(Revision.id.in_(batch))):
+                        if kind is None:
+                            visible[rid] = _Endpoint(rid)
+                        else:
+                            declared.append(rid)
+                for batch in lookup_batches(s, declared):
+                    visible.update((row.id, row) for row in s.scalars(
+                        select(Revision).where(Revision.id.in_(batch))
+                    ))
+            else:
+                rows = reader.revision_rows(s, ids, metadata_only=True, joined=True)
+                visible.update((row.id, row) for row in rows
+                               if row.project_id == pid and service._visible_revision(s, actor, pid, row))
+            checked.update(ids)
+
     prepare_layer = None
     if release:
         extension, _, maps = _release_extension(service, s, release)
@@ -154,38 +200,64 @@ def related_paths(
             # Keep the original round robin and permission checks. Only cache
             # complete, bounded sets of raw occurrences for the current layer.
             prepared.clear()
-            if len(nodes) < 2:
+            if not nodes:
                 return
             index = DocumentReferenceIndex
+            queries, groups = [], {}
             for travel in (("incoming", "outgoing") if direction == "both" else (direction,)):
                 incoming = travel == "incoming"
                 doc = index.target_document_revision_id if incoming else index.source_document_revision_id
                 section = index.target_section_revision_id if incoming else index.source_section_revision_id
+                # A document seed includes every section. Keep it distinct
+                # from the exact NULL-section stream used for incoming links.
+                whole = {did for did, sid in nodes if not sid}
                 keys = {(did, sid) for did, sid in nodes if sid}
                 if incoming:
                     keys.update((did, None) for did, sid in nodes if sid)
-                if not keys:
+                if not keys and not whole:
                     continue
                 check()
                 filters = incoming_filters if incoming else ()
                 condition = section.in_({sid for _, sid in keys if sid})
                 if incoming:
                     condition = or_(condition, section.is_(None))
-                stmt = select(doc, section, index.payload).where(
-                    index.analysis_set_id == analysis.id, index.reference_id > "", doc.in_({did for did, _ in keys}), condition, *filters,
+                if whole:
+                    condition = or_(condition, doc.in_(whole))
+                # This path uses only the reference. Avoid materializing every occurrence detail.
+                stmt = select(literal(travel).label("travel"), doc, section, index.payload["reference"], index.reference_id).where(
+                    index.analysis_set_id == analysis.id, index.reference_id > "", doc.in_({did for did, _ in keys} | whole), condition, *filters,
                 ).order_by(index.reference_id).limit(2049)
-                batch = s.execute(stmt).all()
+                # Limit each direction independently. SQLite needs the ordered
+                # limits inside subqueries for a compound select.
+                queries.append(select(stmt.subquery()))
+                groups[travel] = (keys, [])
+            if not queries:
+                return
+            combined = union_all(*queries).subquery()
+            for travel, did, sid, payload, _ in s.execute(select(combined).order_by(combined.c.reference_id)):
+                groups[travel][1].append((did, sid, payload))
+            for travel, (keys, batch) in groups.items():
                 if len(batch) > 2048:
                     continue
+                for did in whole:
+                    prepared[travel, did, "*"] = []
                 for key in keys:
                     prepared[travel, *key] = []
                 for did, sid, payload in batch:
+                    if did in whole:
+                        prepared[travel, did, "*"].append(payload)
                     if (did, sid) in keys:
-                        prepared[travel, did, sid].append(payload["reference"])
+                        prepared[travel, did, sid].append(payload)
+
+            # Only warm metadata for the current frontier. All projection,
+            # visibility, deduplication and traversal budgets remain downstream.
+            preload_edges((row for group in prepared.values() for row in group
+                          if row["role"] == "content" and not row["excluded"]), speculative=True)
 
         def indexed_rows(did, sid, travel, document_level=False):
-            if (sid or document_level) and (travel, did, sid) in prepared:
-                yield from prepared[travel, did, sid]
+            key = travel, did, sid if sid or document_level else "*"
+            if key in prepared:
+                yield from prepared[key]
                 return
             for row, _ in _draft_search_occurrences(
                 s, analysis.id, did, sid, check, direction=travel, document_level=document_level,
@@ -228,7 +300,8 @@ def related_paths(
     def visible_edges(page):
         check()
         valid = [row for row, _, _ in page if row["role"] == "content" and not row["excluded"]]
-        endpoints = _visible_endpoints(service, s, actor, pid, valid, load_body=False)
+        preload_edges(valid)
+        endpoints = visible
         for row, node, travel in page:
             source = row["source"]
             if row["role"] != "content" or row["excluded"] or not _endpoint_visible(source, endpoints):

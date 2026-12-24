@@ -221,7 +221,7 @@ export function Materials(props: Props) {
   const local = Object.values(jobs).filter(j => j.grant.project === project && j.grant.analysis === analysis);
   const saved = Math.max(0, ...local.map(j => j.saved ?? 0));
   const version = `${refresh}:${selectionVersion ?? ""}:${saved}`;
-  const current = useMaterialPages<Current>(filteredPath, version, returnPages);
+  const current = useMaterialPages<Current>(filteredPath, `${refresh}:${saved}`, returnPages, selectionVersion);
   const data = current.pages[0] || current.last;
   const pending = useMaterialPages<PendingPage>(data?.can_import && tab === "pending" ? `${prefix}/pending?${params}` : "", version);
   const trash = useMaterialPages<TrashPage>(data && tab === "trash" ? `${prefix}/trash?${params}` : "", version);

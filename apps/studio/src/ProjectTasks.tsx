@@ -80,13 +80,14 @@ export function useTaskPage(
     let buildVisibility: string | undefined;
     let buildRevision: string | undefined;
     let refreshLatest = true;
+    let idleDelay = 15000;
     let recentBuildState: string | undefined;
 
     async function load() {
       if (stopped || document.hidden || abort) return;
       abort = new AbortController();
       const signal = abort.signal;
-      let delay = 15000;
+      let delay = idleDelay;
       try {
         const light = buildProgress && buildVisibility && !refreshLatest &&
           (buildRevision !== undefined || performance.now() - buildCheckedAt < 15000);
@@ -97,7 +98,13 @@ export function useTaskPage(
           const latest = Array.isArray(result.meta.latest_builds) ? result.meta.latest_builds as Task[] : undefined;
           const activeCount = typeof result.meta.active_count === "number" ? result.meta.active_count : undefined;
           const graphLabels = result.meta.graph_labels as Record<string, string> | undefined;
-          if (activeCount || result.data.some((row) => active.has(row.state))) delay = 2500;
+          if (activeCount || result.data.some((row) => active.has(row.state))) {
+            delay = 2500;
+            idleDelay = 15000;
+          } else {
+            delay = Math.min(idleDelay, 30000);
+            idleDelay = 30000;
+          }
           const visibility = typeof result.meta.build_visibility === "string" ? result.meta.build_visibility : undefined;
           const revision = typeof result.meta.build_revision === "string" ? result.meta.build_revision : undefined;
           const retainBuilds = !!light && visibility === buildVisibility;
@@ -126,6 +133,7 @@ export function useTaskPage(
         }
       } catch (error) {
         if (!signal.aborted) {
+          idleDelay = delay = Math.min(60000, delay * 2);
           const accessChanged = error instanceof ApiError && [401, 403, 404].includes(error.status);
           if (accessChanged) {
             buildVisibility = undefined;

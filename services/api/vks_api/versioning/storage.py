@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import stat
+from pathlib import Path
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import timedelta
@@ -97,6 +98,105 @@ def reachable(s, roots):
         reached.update(batch)
         queued.update(children_of(s, batch))
     return reached
+
+
+# Avoid expanding a batch of binary hashes into thousands of Python hex strings
+# and a second full JSON array. SQLite slices a BLOB by byte offset.
+_PACKED_KEYS = """
+    WITH RECURSIVE offsets(i) AS (
+        SELECT 1 WHERE length(:keys)>0
+        UNION ALL SELECT i+32 FROM offsets WHERE i+32<=length(:keys)
+    )
+"""
+# Sort the frontier once so both WITHOUT ROWID links and covering catalog
+# lookups visit nearby B-tree pages. Legacy edges use a separate arm: a
+# parent with N old edges must still contribute exactly one size.
+_PACKED_FRONTIER = text(_PACKED_KEYS + """
+    , keys(h) AS MATERIALIZED (
+        SELECT lower(hex(substr(:keys,i,32))) FROM offsets ORDER BY 1
+    )
+    SELECT NULL, l.child_hashes, c.raw_size, c.stored_size, c.location FROM keys k
+    LEFT JOIN v5_object_link_set l ON l.parent_hash=k.h
+    LEFT JOIN v5_object_catalog c INDEXED BY ix_vks_storage_sizes
+        ON c.hash=k.h AND c.state='available'
+    UNION ALL
+    SELECT e.child_hash, NULL, NULL, NULL, NULL FROM keys k
+    CROSS JOIN v5_object_edge e ON e.parent_hash=k.h
+""")
+_PACKED_SIZES = text(_PACKED_KEYS + """
+    SELECT count(*), coalesce(sum(raw_size),0),
+           coalesce(sum(stored_size) FILTER (WHERE location='inline'),0),
+           coalesce(sum(stored_size) FILTER (WHERE location!='inline'),0)
+    FROM offsets CROSS JOIN v5_object_catalog c INDEXED BY ix_vks_storage_sizes
+    ON c.hash = lower(hex(substr(:keys,i,32))) WHERE c.state = 'available'
+""")
+
+
+class _DigestQueue:
+    """Exact membership plus a sequential queue. Links store one-based offsets."""
+    def __init__(self, prior=None):
+        from array import array
+
+        self.data = bytearray(prior.data) if prior else bytearray()
+        self.heads = prior.heads[:] if prior else array("I", [0]) * 262144
+        self.links = prior.links[:] if prior else array("I")
+
+    def add(self, value):
+        bucket = hash(value) & (len(self.heads) - 1)
+        pos = self.heads[bucket]
+        while pos:
+            end = pos * 32
+            if self.data.startswith(value, end - 32):
+                return
+            pos = self.links[pos - 1]
+        self.data.extend(value)
+        self.links.append(self.heads[bucket])
+        self.heads[bucket] = len(self.links)
+
+    def extend_roots(self, s, roots, *, sizes=False):
+        from .object_links import decode_children
+
+        count = raw = inline = files = 0
+        start = len(self.data)
+        for key in roots:
+            if not HASH.fullmatch(key):
+                raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现无效对象标识", 409)
+            self.add(bytes.fromhex(key))
+        while start < len(self.data):
+            stop = min(len(self.data), start + 65536 * 32)
+            # Copy only the active batch. The queue grows while the cursor is open.
+            group = self.data[start:stop]
+            for child, packed, length, stored, location in s.execute(_PACKED_FRONTIER, {"keys": group}):
+                if child is not None:
+                    if not HASH.fullmatch(child):
+                        raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现无效对象标识", 409)
+                    self.add(bytes.fromhex(child))
+                    continue
+                if sizes:
+                    if length is None:
+                        raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
+                    count += 1
+                    raw += length
+                    if location == "inline":
+                        inline += stored
+                    else:
+                        files += stored
+                if packed is not None:
+                    for value in decode_children(packed, binary=True):
+                        self.add(value)
+            start = stop
+        if sizes:
+            return {"objects": count, "raw_bytes": raw, "inline_encoded_bytes": inline, "file_encoded_bytes": files}
+
+
+def _summary_objects(s, roots, *, compact=False):
+    """Materialize only for callers needing a set. GC retains its own exact walk."""
+    if s.get_bind().dialect.name != "sqlite":
+        return reachable(s, roots)
+    queue = _DigestQueue()
+    queue.extend_roots(s, roots)
+    values = (bytes(queue.data[i:i + 32]) for i in range(0, len(queue.data), 32))
+    return set(values) if compact else {value.hex() for value in values}
 
 
 def _referenced_ids(value, candidates):
@@ -302,6 +402,22 @@ class StorageService:
     def __init__(self, service):
         self.service = service
 
+    def observed_summary(self, actor, *, refresh=False, max_age=300):
+        """Only for the owner's display. GC and backups never consult this observation."""
+        from time import time
+
+        _owner(self.service, actor)
+        cache = self.service.projections
+        key = [actor.id, str(self.service.data_dir), self.service.engine.url.database]
+        with cache.building("disk", key):
+            observed = None if refresh else cache.get("disk", key)
+            if observed and 0 <= time() - observed["sampled_at"] < max_age:
+                return observed
+            report = {**self.summary(actor), "sampled_at": time()}
+            if report.get("physical_status") == "observed":
+                cache.put("disk", key, report)
+            return report
+
     def summary(self, actor):
         _owner(self.service, actor)
         import os
@@ -312,7 +428,18 @@ class StorageService:
         database = (
             url.database if url.get_backend_name() == "sqlite" and url.database not in {None, ":memory:"} else None
         )
-        report = summarize(self.service.data_dir, database=database, graph_dir=os.getenv("VKS_BUSINESS_GRAPH_DIR"))
+        graph_dir = os.getenv("VKS_BUSINESS_GRAPH_DIR")
+        if database and not Path(database).is_symlink() and Path(database).is_file():
+            from ..storage_audit import sqlite_snapshot
+
+            # observed_summary already coalesces scans and owns their freshness.
+            # A manual refresh also needs current DB facts, even on a pooled connection.
+            with ReadingService(self.service).db() as s:
+                facts, states = sqlite_snapshot(s.connection().exec_driver_sql)
+            report = summarize(self.service.data_dir, database=database, graph_dir=graph_dir, snapshot=facts)
+            return {**report, "catalog_state": states}
+
+        report = summarize(self.service.data_dir, database=database, graph_dir=graph_dir)
         with ReadingService(self.service).db() as s:
             report["catalog_state"] = {
                 state: {"objects": count, "encoded_bytes": encoded}
@@ -337,6 +464,14 @@ class StorageService:
         if commit_id and release_id:
             raise DomainError("VKS_INVALID_SCOPE", "只能查询一个准确版本")
         with ReadingService(self.service).db() as s:
+            from ..reading import prime_read_scope
+
+            epoch = None
+            if s.bind.dialect.name == "sqlite" and s.info.get("vks_read_only"):
+                from sqlalchemy import column
+
+                stamp = text("SELECT token FROM storage_read_epoch WHERE id=1").columns(column("token")).subquery()
+                epoch, = prime_read_scope(s, actor, pid, query=select(stamp).select_from(stamp))
             versions._authorize(s, actor, pid)
             if release_id:
                 release = versions._named(s, pid, release_id)
@@ -353,14 +488,12 @@ class StorageService:
             if commit_id:
                 roots = {versions._commit(s, pid, commit_id).root_hash}
             elif release_id is None:
-                roots = set(
-                    s.scalars(
-                        select(RetentionRoot.root_hash)
-                        .join(ProjectCommit, ProjectCommit.id == RetentionRoot.owner_id)
-                        .where(RetentionRoot.kind == "commit", ProjectCommit.project_id == pid)
-                    )
+                commits = (
+                    select(RetentionRoot.root_hash)
+                    .join(ProjectCommit, ProjectCommit.id == RetentionRoot.owner_id)
+                    .where(RetentionRoot.kind == "commit", ProjectCommit.project_id == pid)
                 )
-                roots.update(s.scalars(
+                legacy = (
                     select(RetentionRoot.root_hash)
                     .join(LegacyReleaseRoot, LegacyReleaseRoot.release_id == RetentionRoot.owner_id)
                     .join(Release, Release.id == LegacyReleaseRoot.release_id)
@@ -369,10 +502,72 @@ class StorageService:
                         Release.manifest_sha256 == LegacyReleaseRoot.manifest_sha256,
                         RetentionRoot.root_hash == LegacyReleaseRoot.root_hash,
                     )
-                ))
-            hashes = reachable(s, roots)
-            totals = {"objects": 0, "raw_bytes": 0, "inline_encoded_bytes": 0, "file_encoded_bytes": 0}
-            for group in chunks(hashes):
+                )
+                roots = set(s.scalars(commits.union_all(legacy)))
+            # The epoch is part of the same transaction as the authorized
+            # roots. Unlike PRAGMA data_version it is comparable across the pool.
+            key = (pid, epoch, _hash(sorted(roots)))
+            previous = getattr(self.service, "_storage_projection", None)
+            if epoch and previous and previous[0] == key:
+                totals = previous[1]
+            else:
+                totals = self.service.projections.read(
+                    "retained", key if epoch else None,
+                    lambda: self._retained_totals(s, pid, epoch, roots)
+                    if epoch and not commit_id and not release_id and self.service.projections.enabled
+                    else self._object_totals(s, roots),
+                )
+                if epoch:
+                    self.service._storage_projection = key, totals
+            return {**totals, "commit_id": commit_id, "release_id": release_id}
+
+    def _retained_totals(self, s, pid, epoch, roots):
+        """Only extend a proven closure. Deletes or any object/edge change require a fresh walk."""
+        with self.service.projections.accounting:
+            return self._walk_retained(s, pid, epoch, roots)
+
+    def _walk_retained(self, s, pid, epoch, roots):
+        prior = getattr(self.service, "_retained_closure", None)
+        extend = prior and prior[:2] == (pid, epoch) and prior[2] <= roots
+        if extend and prior[2] == roots:
+            return dict(prior[4])
+        queue = _DigestQueue(prior[3] if extend else None)
+        delta = queue.extend_roots(s, roots - prior[2] if extend else roots, sizes=True)
+        result = {k: n + (prior[4][k] if extend else 0) for k, n in delta.items()}
+        result["root_count"] = len(roots)
+        if len(queue.links) <= 320000 and len(roots) <= 4096:
+            self.service._retained_closure = (pid, epoch, frozenset(roots), queue, result)
+        return result
+
+    @staticmethod
+    def _object_totals(s, roots):
+        if s.get_bind().dialect.name == "sqlite":
+            queue = _DigestQueue()
+            totals = queue.extend_roots(s, roots, sizes=True)
+        else:
+            totals = StorageService._sizes(s, reachable(s, roots))
+        return {**totals, "root_count": len(roots)}
+
+    @staticmethod
+    def _sizes(s, hashes, *, packed=False):
+        totals = {"objects": 0, "raw_bytes": 0, "inline_encoded_bytes": 0, "file_encoded_bytes": 0}
+        sqlite = s.get_bind().dialect.name == "sqlite"
+        if packed:
+            # The size scan aggregates in one pass without a temporary GROUP BY
+            # tree, so it can consume a larger slice than the child frontier.
+            batch_size = 65536 * 32
+            batches = (memoryview(hashes)[i:i + batch_size] for i in range(0, len(hashes), batch_size))
+        else:
+            batches = batched(sorted(hashes) if sqlite else hashes, 32768 if sqlite else 500)
+        for group in batches:
+            if packed:
+                count, raw, inline, files = s.execute(_PACKED_SIZES, {"keys": group}).one()
+                totals["objects"] += count
+                totals["raw_bytes"] += raw
+                totals["inline_encoded_bytes"] += inline
+                totals["file_encoded_bytes"] += files
+                continue
+            if not sqlite:
                 statement = (
                     select(
                         ObjectCatalog.location,
@@ -383,14 +578,21 @@ class StorageService:
                     .where(ObjectCatalog.hash.in_(group), ObjectCatalog.state == "available")
                     .group_by(ObjectCatalog.location)
                 )
-                for location, num, raw, encoded in s.execute(statement):
-                    totals["objects"] += num
-                    totals["raw_bytes"] += raw
-                    bucket = "inline_encoded_bytes" if location == "inline" else "file_encoded_bytes"
-                    totals[bucket] += encoded
-            if totals["objects"] != len(hashes):
-                raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
-            return {**totals, "root_count": len(roots), "commit_id": commit_id, "release_id": release_id}
+            else:
+                # The covering index lets SQLite avoid the catalog BLOB pages.
+                statement = text("""
+                    SELECT location, count(*), sum(raw_size), sum(stored_size)
+                    FROM json_each(:keys) AS k CROSS JOIN v5_object_catalog c INDEXED BY ix_vks_storage_sizes
+                    ON c.hash = k.value WHERE c.state = 'available' GROUP BY location
+                """).bindparams(keys=json.dumps(list(group)))
+            for location, num, raw, encoded in s.execute(statement):
+                totals["objects"] += num
+                totals["raw_bytes"] += raw
+                bucket = "inline_encoded_bytes" if location == "inline" else "file_encoded_bytes"
+                totals[bucket] += encoded
+        if totals["objects"] != (len(hashes) // 32 if packed else len(hashes)):
+            raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
+        return totals
 
     def _plan(self, s, actor, kind, payload, *, pid=None):
         expires_at = future(PLAN_LIFETIME)

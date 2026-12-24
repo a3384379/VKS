@@ -117,6 +117,7 @@ def test_keyword_and_shared_studio_returns_real_end_of_section_and_locator(corpu
 
 
 def test_keyword_candidates_preserve_results_without_reading_unrelated_bodies(corpus, monkeypatch):
+    from vks_api.knowledge_search import KeywordLiterals
     from vks_api.reading import ReadingService
 
     _, api, service, _, pid, _, release, token = corpus
@@ -133,7 +134,12 @@ def test_keyword_candidates_preserve_results_without_reading_unrelated_bodies(co
     for query in ("海岛例外", "通用条款", "登记过程先保存", r"| $F = P \times R$ |"):
         service._search_assistant.keyword_indexes.clear()
         reads.clear()
-        cold = search(api, pid, release, token, query, **options).json()
+        with monkeypatch.context() as building:
+            building.setattr(
+                KeywordLiterals, "matches",
+                lambda *args: pytest.fail("cold search rescanned its compressed index"),
+            )
+            cold = search(api, pid, release, token, query, **options).json()
         cold_rows, cold_bytes = len(reads), sum(reads)
         reads.clear()
         warm = search(api, pid, release, token, query, **options).json()

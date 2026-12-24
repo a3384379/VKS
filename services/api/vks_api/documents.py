@@ -45,9 +45,14 @@ def fail(code, message, status=422, details=None):
     raise DomainError(code, message, status, details)
 
 
+# Headings and graph fields use raw inline.content only. Keep CommonMark's
+# block rules (including fences and containers) without expanding inline children.
+_BLOCKS = MarkdownIt("commonmark").disable(["inline", "text_join"])
+
+
 def parse_sections(markdown: str, fallback_title: str) -> list[dict]:
     """CommonMark AST, retaining whole raw blocks and zero executable HTML."""
-    tokens = MarkdownIt("commonmark").parse(without_frontmatter(markdown))
+    tokens = _BLOCKS.parse(without_frontmatter(markdown))
     headings, parents = [], []
     lines = markdown.splitlines()
     bounds = frontmatter_bounds(markdown)
@@ -309,7 +314,9 @@ class DocumentService:
             for key in facts.validated(s, (key for key in pending if key[1] == facts.project)):
                 cache.add(key)
                 pending.pop(key)
-        for batch in chunks(pending, 200):
+        # Bound the JSON input for large manuals while combining small ones.
+        size = 400 if sum(len(row["ids"]) for row in pending.values()) <= 20000 else 200
+        for batch in chunks(pending, size):
             values = (
                 func.json_each(canonical([pending[key] for key in batch]))
                 .table_valued("key", "value")

@@ -4667,6 +4667,66 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/gaps/comparison": {
+      "get": {
+        "summary": "Business Graph Gap Comparison",
+        "operationId": "business_graph_gap_comparison_api_v3_projects__pid__business_graphs_gaps_comparison_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphGapComparison_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/gaps/overview": {
       "get": {
         "summary": "Business Graph Gap Overview",
@@ -13551,6 +13611,75 @@
         ],
         "title": "GraphGap"
       },
+      "GraphGapChange": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "before": {
+            "$ref": "#/components/schemas/GraphGapReview"
+          },
+          "gap": {
+            "$ref": "#/components/schemas/GraphGapReview"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "label",
+          "before",
+          "gap"
+        ],
+        "title": "GraphGapChange"
+      },
+      "GraphGapComparison": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "matched": {
+            "type": "integer",
+            "title": "Matched"
+          },
+          "unmatched": {
+            "type": "integer",
+            "title": "Unmatched"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/components/schemas/GraphGapChange"
+            },
+            "type": "array",
+            "title": "Changed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "release_id",
+          "matched",
+          "unmatched",
+          "changed"
+        ],
+        "title": "GraphGapComparison"
+      },
       "GraphGapInput": {
         "properties": {
           "progress_note": {
@@ -14188,6 +14317,174 @@
           "gaps"
         ],
         "title": "GraphGapOverviewModule"
+      },
+      "GraphGapReview": {
+        "properties": {
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
+          "target_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Key"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "missing_evidence": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Missing Evidence"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "未补资料",
+              "待验证",
+              "待补资料",
+              "已核实"
+            ],
+            "title": "Status",
+            "default": "未补资料"
+          },
+          "review_conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_history": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewEvent"
+            },
+            "type": "array",
+            "title": "Review History"
+          },
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          },
+          "review_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphReviewReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Notice"
+          },
+          "review_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Detail"
+          },
+          "verification_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/GraphVerificationEvidence"
+            },
+            "type": "array",
+            "title": "Verification Evidence"
+          },
+          "gap_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Id"
+          },
+          "review_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scope_changed",
+                  "proof_changed",
+                  "missing_answer",
+                  "conflicting_proofs",
+                  "undetermined"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Reason"
+          },
+          "auto_updated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Updated"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_key",
+          "question",
+          "missing_evidence",
+          "key"
+        ],
+        "title": "GraphGapReview",
+        "description": "Status and review evidence shared by comparison and the full overview."
       },
       "GraphGapState": {
         "properties": {
@@ -15845,6 +16142,30 @@
                 "type": "null"
               }
             ]
+          },
+          "initial_node": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphNodeResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "initial_gaps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GraphGapState"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial Gaps"
           },
           "graph_key": {
             "type": "string",
@@ -20362,6 +20683,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[GraphEntryResult]"
+      },
+      "PrototypeEnvelope_GraphGapComparison_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphGapComparison"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphGapComparison]"
       },
       "PrototypeEnvelope_GraphGapOverviewItem_": {
         "properties": {

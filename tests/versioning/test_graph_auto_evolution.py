@@ -1470,6 +1470,11 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
             status = page.get_by_role("region", name="图谱更新结果")
+            # Completed runs are lazy on the management landing page.
+            receipt = page.get_by_role("button", name="查看最近一次图谱更新回执", exact=True)
+            expect(receipt).to_be_visible()
+            expect(status).to_have_count(0)
+            receipt.click()
             expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
             page.wait_for_load_state("networkidle")
             assert len(overview_reads) == 1

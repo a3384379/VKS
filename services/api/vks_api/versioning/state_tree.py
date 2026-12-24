@@ -370,6 +370,26 @@ class StateTree:
                      if name in names}
             self.prefetch_objects(heads)
 
+    def first_items(self, project_id, roots, collection):
+        """Batch the leftmost trie paths, in exactly the order items() visits them."""
+        found = {}
+        level = {root: ref for root in roots if (ref := self._collections(project_id, root).get(collection))}
+        depth = 0
+        while level:
+            self._prefetch_nodes(set(level.values()))
+            children = {}
+            for root, node in level.items():
+                kind, content = self._node(node, depth)
+                if not content:
+                    continue
+                if kind == "bucket":
+                    found[root] = tuple(content[0])
+                else:
+                    children[root] = NodeRef(*content[min(content)])
+            level = children
+            depth += 1
+        return found
+
     def _entity_records(self, ref):
         """Read a complete snapshot in trie order without one round trip per branch."""
         level = [((), ref)]

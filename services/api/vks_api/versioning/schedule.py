@@ -25,9 +25,11 @@ def _data(row):
     )
 
 
-def read(service, actor):
+def read(service, actor, *, session=None):
+    from contextlib import nullcontext
+
     _owner(service, actor)
-    with ReadingService(service).db() as s:
+    with (nullcontext(session) if session is not None else ReadingService(service).db()) as s:
         return _data(s.get(BackupSchedule, 1))
 
 
