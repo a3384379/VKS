@@ -152,3 +152,61 @@ def test_rejection_diagnostics_survive_batch_replay(x, monkeypatch):
     assert data(x.review(**args, status_only=True))["operation_status"]["citation_diagnostics"] == diagnostics
     assert data(x.review(**args))["operation_status"]["citation_diagnostics"] == diagnostics
     assert len(calls) == 2
+
+
+@gap
+def test_resume_quarantines_changed_question_without_resending(x, monkeypatch):
+    from vks_api import graph_gap_review as review
+
+    two(x)
+    args = {"operation_id": str(uuid4()), "gap_ids": [g["gap_id"] for g in gaps(x)]}
+    original = ai_gateway.request_model
+    monkeypatch.setattr(recovery, "COOLDOWN", 0)
+    monkeypatch.setattr(recovery, "time", SimpleNamespace(monotonic=lambda: 100, sleep=lambda _: None))
+    monkeypatch.setattr(ai_gateway, "request_model", lambda *_: (_ for _ in ()).throw(outage()))
+    pause = data(x.review(**args))["operation_status"]
+    assert not x.calls and pause["resume_token"]
+    monkeypatch.setattr(ai_gateway, "request_model", original)
+    monkeypatch.setattr(recovery, "BREAKERS", recovery.Breakers())
+    plan = review.plan
+    first, second = args["gap_ids"]
+    monkeypatch.setattr(review, "plan", lambda *a: {**plan(*a), first: "changed"})
+    result = data(x.review(**args, resume_token=pause["resume_token"]))
+    rows = {r["gap_id"]: r for r in result["modules"][0]["gaps"]}
+    assert rows[first]["review_notice"] and rows[second]["review_receipt"]["outcome"] == "written"
+    for view in [result, data(x.review(**args, status_only=True)), data(x.review(**args))]:
+        assert view["operation_status"]["gap_blockers"] == {first: "inputs_changed"}
+        assert not view["operation_status"]["safe_to_retry"]
+    assert len(x.calls) == 1
+
+
+@gap
+def test_unsent_correction_pauses_only_later_questions(x, monkeypatch):
+    from tests.versioning.test_review_citations import model, evidence
+
+    two(x)
+    args = {"operation_id": str(uuid4()), "gap_ids": [g["gap_id"] for g in gaps(x)]}
+    accepted = []
+    original = ai_gateway.request_model
+
+    def wrong(item, n):
+        if n > 1:
+            raise outage()
+        accepted.append(item["key"])
+        return [evidence("unknown")]
+
+    model(monkeypatch, wrong)
+    monkeypatch.setattr(recovery, "time", SimpleNamespace(monotonic=lambda: 100, sleep=lambda _: None))
+    monkeypatch.setattr(recovery, "COOLDOWN", 0)
+    paused = data(x.review(**args))
+    rows = paused["modules"][0]["gaps"]
+    failed = next(row for row in rows if row.get("review_receipt"))
+    assert failed["review_receipt"]["model_calls"] == 1
+    assert failed["review_receipt"]["outcome"] == "rejected"
+    status = paused["operation_status"]
+    assert set(status["resume_gap_ids"]) == set(args["gap_ids"]) - {failed["gap_id"]}
+    monkeypatch.setattr(recovery, "BREAKERS", recovery.Breakers())
+    monkeypatch.setattr(ai_gateway, "request_model", original)
+    data(x.review(**args, resume_token=status["resume_token"]))
+    assert len(x.calls) == 1 and x.calls[0][0]["key"] != accepted[0]
+    assert data(x.review(**args, status_only=True))["operation_status"]["gap_blockers"][failed["gap_id"]]

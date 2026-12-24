@@ -370,26 +370,42 @@ def _readable_revision(service, s, actor, pid, revision_id):
     return row
 
 
-def _current_refs(service, s, actor, pid, refs, *, effective=None):
+def _current_refs(service, s, actor, pid, refs, *, effective=None, failures=None, collect_all=False):
+    """In snapshot mode keep independent, verified mappings even if another input is stale.
+
+    Model reuse and decision paths always fail fast and never see partial effective inputs.
+    """
     from .assessment_inheritance import equivalent_ref
     from .knowledge_evidence import _selected_scope
 
     scopes = {}
     selections = s.info.setdefault("vks_evidence_scope", {}) if s.info.get("vks_read_only") else {}
     mapped = set()
-    for ref in refs:
-        baseline = ref["source_scope"]
-        if aid := baseline.get("analysis_set_id"):
-            if aid not in scopes:
-                _, _, scopes[aid] = resolve_scope(service, s, actor, pid, {"analysis_set_id": aid})
-            ref = dict(ref, source_scope=scopes[aid])
-            _, _, choices = _selected_scope(service, s, actor, pid, scopes[aid], selections)
-            candidate = equivalent_ref(service, s, actor, pid, choices, ref)
-            if candidate is not ref:
-                mapped.add((ref["document_revision_id"], ref["section_revision_id"],
-                            candidate["document_revision_id"], candidate["section_revision_id"]))
-                ref = candidate
-        validate_evidence_ref(service, s, actor, pid, ref, scopes=selections)
+    for original in refs:
+        ref = original
+        baseline = original["source_scope"]
+        try:
+            if aid := baseline.get("analysis_set_id"):
+                if aid not in scopes:
+                    _, _, scopes[aid] = resolve_scope(service, s, actor, pid, {"analysis_set_id": aid})
+                ref = dict(original, source_scope=scopes[aid])
+                _, _, choices = _selected_scope(service, s, actor, pid, scopes[aid], selections)
+                ref = equivalent_ref(service, s, actor, pid, choices, ref)
+            validate_evidence_ref(service, s, actor, pid, ref, scopes=selections)
+        except DomainError as error:
+            if failures is None or effective is not None or error.code not in {
+                "VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND", "VKS_EVIDENCE_STALE", "VKS_INVALID_INPUT",
+            }:
+                raise
+            if "evidence_changed" not in failures:
+                failures.append("evidence_changed")
+            if not collect_all:
+                break
+            continue
+        old = original["document_revision_id"], original.get("section_revision_id")
+        new = ref["document_revision_id"], ref.get("section_revision_id")
+        if old != new:
+            mapped.add((*old, *new))
         if effective is not None:
             effective.append(ref)
     return [list(pair) for pair in sorted(mapped)]
@@ -479,15 +495,12 @@ def _project_receipt(service, s, actor, pid, assessment_id, *, mapped=None, reas
     # receipt and report only coarse causes, never model settings or source IDs.
     failures = []
     if _question_fingerprint(gap, supporting) != record["question"]:
-        failures.append("question_changed")
-    try:
-        replacements = _current_refs(service, s, actor, pid, record["used_evidence"])
-        if mapped is not None:
-            mapped.extend(replacements)
-    except DomainError as error:
-        if error.code not in {"VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND", "VKS_EVIDENCE_STALE", "VKS_INVALID_INPUT"}:
-            raise
-        failures.append("evidence_changed")
+        failures.append("assessment_input_changed")
+    replacements = _current_refs(
+        service, s, actor, pid, record["used_evidence"], failures=failures, collect_all=mapped is not None,
+    )
+    if mapped is not None:
+        mapped.extend(replacements)
     if receipt["origin"] == "service_model":
         fingerprints = s.info.setdefault("vks_receipt_models", {}) if s.info.get("vks_read_only") else {}
         key = actor, pid
@@ -583,11 +596,13 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
         if not getattr(target, "workspace_graph", None):
             continue
         pins = target.workspace_graph[1].get("assessment_pins", {})
-        if not pins and any(
+        if any(
+            g.key not in pins and
             (target.release.id, target.graph_key, g.key) in by_key
             and (target.release.id, target.graph_key, g.key) not in assessments for g in target.gaps
         ):
-            pins = predecessor_pins(service, s, actor, pid, target.workspace_graph[1], target.workspace_graph[0])
+            recovered = predecessor_pins(service, s, actor, pid, target.workspace_graph[1], target.workspace_graph[0])
+            pins = {**recovered, **pins}
         for gap in target.gaps:
             key = target.release.id, target.graph_key, gap.key
             if key in by_key and key not in assessments and gap.key in pins:

@@ -253,7 +253,7 @@ export type GraphGapItem = {
   status?: GraphGapStatus;
   assessment_state?: {
     assessment_id: string | null;
-    stale_reasons?: ("question_changed" | "evidence_changed" | "model_changed" | "model_unavailable")[];
+    stale_reasons?: ("question_changed" | "review_inputs_expanded" | "history_only" | "assessment_input_changed" | "evidence_changed" | "model_changed" | "model_unavailable")[];
     origin: "service_model" | "external_agent" | "manual" | "legacy";
     answerability: "answerable" | "insufficient" | "conflicting" | "unknown";
     validity: "current" | "stale" | "unavailable" | "unknown";
@@ -291,6 +291,8 @@ export type ReviewDiagnostic = {
 
 export type GraphGapOverview = {
   operation_status?: {
+    resume_gap_ids?: string[];
+    gap_blockers?: Record<string, string>;
     citation_diagnostics?: Record<string, ReviewDiagnostic>;
     operation_id: string; recovery_state?: string; resume_token?: string; retry_after_seconds?: number;
   };

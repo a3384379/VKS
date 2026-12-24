@@ -12670,6 +12670,9 @@
               "type": "string",
               "enum": [
                 "question_changed",
+                "assessment_input_changed",
+                "review_inputs_expanded",
+                "history_only",
                 "evidence_changed",
                 "model_changed",
                 "model_unavailable"
@@ -13789,6 +13792,16 @@
               }
             ],
             "title": "Auto Updated"
+          },
+          "receipt_comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReceiptComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "target_kind": {
             "type": "string",
@@ -22451,6 +22464,224 @@
           "changed"
         ],
         "title": "ReassociationSource"
+      },
+      "ReceiptComparison": {
+        "properties": {
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "graph_release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Graph Release Id"
+          },
+          "original_question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Original Question"
+          },
+          "original_missing_evidence": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Original Missing Evidence"
+          },
+          "question_changed": {
+            "type": "boolean",
+            "title": "Question Changed"
+          },
+          "missing_evidence_changed": {
+            "type": "boolean",
+            "title": "Missing Evidence Changed"
+          },
+          "original_fingerprint_matches": {
+            "type": "boolean",
+            "title": "Original Fingerprint Matches"
+          },
+          "original_context_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Context Count"
+          },
+          "parent_context_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Context Count"
+          },
+          "current_context_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Context Count"
+          },
+          "context_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Changed"
+          },
+          "parent_inputs_extended": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Inputs Extended"
+          },
+          "original_support_count": {
+            "type": "integer",
+            "title": "Original Support Count"
+          },
+          "current_support_count": {
+            "type": "integer",
+            "title": "Current Support Count"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ReceiptEvidenceCheck"
+            },
+            "type": "array",
+            "title": "Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "assessment_id",
+          "graph_release_id",
+          "original_question",
+          "original_missing_evidence",
+          "question_changed",
+          "missing_evidence_changed",
+          "original_fingerprint_matches",
+          "original_support_count",
+          "current_support_count",
+          "evidence"
+        ],
+        "title": "ReceiptComparison"
+      },
+      "ReceiptEvidenceCheck": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Index"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "current",
+              "migrated",
+              "quote_missing",
+              "quote_ambiguous",
+              "context_changed",
+              "scope_changed",
+              "chapter_changed",
+              "unavailable",
+              "revalidation_required"
+            ],
+            "title": "Status"
+          },
+          "original_document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Original Document Revision Id"
+          },
+          "original_section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Section Revision Id"
+          },
+          "current_document_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Document Revision Id"
+          },
+          "current_section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Section Revision Id"
+          },
+          "candidate_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Start"
+          },
+          "candidate_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate End"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "index",
+          "status",
+          "original_document_revision_id"
+        ],
+        "title": "ReceiptEvidenceCheck"
       },
       "Reference": {
         "properties": {

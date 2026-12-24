@@ -88,7 +88,7 @@ def carry_receipts(s, before, after, previous, selection, index):
                 # An expanded step can retain provenance, never authority.
                 # All old references and the complete proof were checked above.
                 keep[key] = dict(pin, validity="stale", expanded_inputs=True,
-                                 stale_reasons=list(dict.fromkeys([*pin.get("stale_reasons", ()), "question_changed"])))
+                                 stale_reasons=list(dict.fromkeys([*pin.get("stale_reasons", ()), "review_inputs_expanded"])))
     return keep
 
 
@@ -120,7 +120,7 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
         after = graph or graph_revision(service, s, pid, record).graph
         pins = carry_receipts(s, before, after, prior, record, index) or {}
         # A previously disconnected receipt is historical evidence only.
-        return {k: dict(pin, expanded_inputs=True, validity="stale") for k, pin in pins.items()}
+        return {k: dict(pin, history_only=True, validity="stale") for k, pin in pins.items()}
     except DomainError as error:
         if error.status in (403, 404) or error.code == "VKS_CONTENT_PRUNED":
             return {}
@@ -140,10 +140,17 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
                 mappings[rid] = mapped
             if result["subject"] != subject:
                 return None
-            if pin.get("expanded_inputs"):
+            if pin.get("expanded_inputs") or pin.get("history_only"):
+                # Older snapshots overloaded expanded_inputs for disconnected history.
+                # Never infer a textual change from that flag or grant fresh authority.
                 result = dict(result, validity="stale")
-                if reasons is not None and "question_changed" not in reasons.setdefault(rid, []):
-                    reasons[rid].append("question_changed")
+                if reasons is not None:
+                    flags = reasons.setdefault(rid, [])
+                    expanded = "review_inputs_expanded" in pin.get("stale_reasons", ())
+                    if expanded and "review_inputs_expanded" not in flags:
+                        flags.append("review_inputs_expanded")
+                    if (pin.get("history_only") or not expanded) and "history_only" not in flags:
+                        flags.append("history_only")
             return result
         record = _stored_receipt(service, s, actor, pid, rid)
         receipt = record["receipt"]

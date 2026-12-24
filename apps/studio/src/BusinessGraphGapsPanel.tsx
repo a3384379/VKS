@@ -1,3 +1,4 @@
+import { ReceiptComparison } from "./ReceiptComparison";
 import { GraphEditions } from "./GraphEditions";
 import { GapEvidenceList } from "./GapEvidenceList";
 import { GraphReviewDetails } from "./GraphReviewDetails";
@@ -118,7 +119,8 @@ function assessmentText(item: NonNullable<GraphGapItem["assessment_state"]>) {
   }[item.answerability];
   const validity = { current: "依据有效", stale: "依据已变化", unavailable: "依据不可读取", unknown: "依据待核对" }[item.validity];
   const reasons = item.stale_reasons?.map(reason => ({
-    question_changed: "问题或关联依据变化", evidence_changed: "评估输入未通过原文或版本校验",
+    question_changed: "旧版问题或关联依据变化", assessment_input_changed: "原评估输入指纹变化",
+    review_inputs_expanded: "关联依据新增，原结论仅供追溯", history_only: "历史编号已保留，需复核当前依据", evidence_changed: "评估输入未通过原文或版本校验",
     model_changed: "模型配置或评估规则变化", model_unavailable: "模型配置不可用",
   })[reason]);
   return `${outcome} · ${reasons?.length ? "需重新评估（" + reasons.join("、") + "）" : validity}`;
@@ -222,6 +224,7 @@ function useModuleDetails(details?: Details, key?: string) {
 }
 
 function ModuleGaps({
+  project,
   details,
   module,
   gaps,
@@ -233,6 +236,7 @@ function ModuleGaps({
   audit, onInspect, failed,
   onNavigate,
 }: {
+  project: string;
   details?: Details;
   module: GraphGapModule;
   gaps: GraphGapItem[];
@@ -302,6 +306,10 @@ function ModuleGaps({
               {gap.assessment_state && (!gap.auto_updated || gap.assessment_state.validity === "stale") &&
                 <p>{assessmentText(gap.assessment_state)}</p>}
               {gap.progress_note && <p>补充进度 · {gap.progress_note}</p>}
+              {overview.analysis_set_id && !overview.release_id && gap.gap_id && gap.assessment_state?.assessment_id &&
+                <ReceiptComparison key={JSON.stringify([project, overview.analysis_set_id, gap.gap_id, gap.assessment_state.assessment_id])}
+                  project={project} analysis={overview.analysis_set_id} graph={module.graph_key}
+                  id={gap.gap_id} receipt={gap.assessment_state.assessment_id} />}
               <GraphReviewDetails gap={gap} />
               {gap.review_detail && <p>核实结论 · {gap.review_detail}</p>}
               {gap.status !== "已核实" && !gap.review_detail && gap.review_reason && (
@@ -529,7 +537,10 @@ export default function BusinessGraphGapsPanel({
             if (gap.review_notice) {
               const details = gap.gap_id ? result.operation_status?.citation_diagnostics?.[gap.gap_id] : undefined;
               skipped.push([row.module_label, gap.question, gap.review_notice, reviewDiagnostic(details)].filter(Boolean).join(" · "));
-              if (gap.gap_id && gap.review_receipt?.outcome === "not_sent") unfinished.set(row.graph_key, [...(unfinished.get(row.graph_key) ?? []), gap.gap_id]);
+              if (gap.gap_id && gap.review_receipt?.outcome === "not_sent" &&
+                  !result.operation_status?.gap_blockers?.[gap.gap_id]) {
+                unfinished.set(row.graph_key, [...(unfinished.get(row.graph_key) ?? []), gap.gap_id]);
+              }
             }
           }
         }
@@ -784,7 +795,7 @@ export default function BusinessGraphGapsPanel({
                 renderGroupControl={canSelect ? (group, rows) => <ScopeCheckbox label={`选择分组：${group.label}`}
                   keys={rows.map(({ module }) => module.graph_key)}
                   selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
-                renderRow={({ module, gaps }) => <ModuleGaps details={details} key={module.graph_key} module={module} gaps={gaps}
+                renderRow={({ module, gaps }) => <ModuleGaps project={project} details={details} key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
                   audit={inspection.rows?.get(module.graph_key)} failed={inspection.failed}
                   onInspect={() => setInspectKeys([module.graph_key])}

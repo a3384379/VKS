@@ -195,7 +195,7 @@ def mcp_document():
             path_fields=graph_path,
             result=GraphAuthoringContext,
         ),
-        tool("get_business_graph_gap", "查看单项业务缺口", "用工作区和 gap_id 回读核实依据、进度与当前缺项。",
+        tool("get_business_graph_gap", "查看单项业务缺口", "用工作区和 gap_id 回读核实依据、进度与当前缺项。receipt_comparison 对照历史提问并逐条检查原证据。候选位置仅供复核。",
              GapQuery, result=GraphGapOverviewItem),
         tool("submit_business_graph_gap_evidence", "追加缺口原文依据",
              "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。检查 review_notice，核实失败可单独重试。",

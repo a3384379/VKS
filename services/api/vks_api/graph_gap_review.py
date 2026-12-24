@@ -381,6 +381,14 @@ class ReviewRun:
         self.expected = None
         self.paused = None
         self.unfinished = set()
+        self.blockers = {}
+
+    def isolate(self, identity, code):
+        if identity:
+            self.unfinished.add(identity)
+            self.blockers[identity] = code
+            # A locally blocked item is not part of a connection checkpoint.
+            self.plan.pop(identity, None)
 
     def pause_fields(self):
         return {"paused": self.paused} if self.paused else {}
@@ -391,7 +399,10 @@ class ReviewRun:
         self.diagnostics[identity] = {k: exc.details[k] for k in fields if k in exc.details}
 
     def diagnostic_fields(self):
-        return {"citation_diagnostics": self.diagnostics} if self.diagnostics else {}
+        result = {"citation_diagnostics": self.diagnostics} if self.diagnostics else {}
+        if self.blockers:
+            result["gap_blockers"] = dict(self.blockers)
+        return result
 
     def public_log(self):
         # Never persist a projection, source counts or model text for replay.
@@ -458,10 +469,13 @@ def operation_state(row):
 def attach_operation_status(view, row):
     view.operation_status = operation_state(row)
     visible = {g.gap_id for module in view.modules for g in module.gaps}
-    diagnostics = {key: details for key, details in row.response_json.get("citation_diagnostics", {}).items()
-                   if key in visible}
-    if diagnostics:
-        view.operation_status["citation_diagnostics"] = diagnostics
+    remaining = row.response_json.get("paused", {}).get("remaining", {})
+    if remaining:
+        view.operation_status["resume_gap_ids"] = [k for k in remaining if k in visible]
+    for field in ("citation_diagnostics", "gap_blockers"):
+        values = {k: v for k, v in row.response_json.get(field, {}).items() if k in visible}
+        if values:
+            view.operation_status[field] = values
 
 
 def review_status(authoring, actor, pid, form):
@@ -477,6 +491,7 @@ def review_status(authoring, actor, pid, form):
         view = overview(authoring.graphs, s, actor, pid, form)
         attach_operation_status(view, row)
         run = ReviewRun(form.operation_id)
+        run.unfinished = set(row.response_json.get("unfinished", []))
         run.receipts = {k: GraphReviewReceipt.model_validate(v) for k, v in review_log(row.response_json).items()}
         return run.attach(view)
 
@@ -506,6 +521,7 @@ def reassess(authoring, actor, pid, form):
             run.unfinished = set(previous.get("unfinished", [])) - run.expected.keys()
             run.receipts = {k: GraphReviewReceipt.model_validate(row) for k, row in previous["reviews"].items()}
             run.diagnostics = previous.get("citation_diagnostics", {})
+            run.blockers = dict(previous.get("gap_blockers", {}))
             form = form.model_copy(update={"gap_ids": list(run.expected)})
         elif receipt and (failure := receipt.response_json.get("not_sent")):
             raise DomainError(failure["code"], "上次请求未发送，请查询原操作的续跑状态。", failure["status"],
@@ -533,7 +549,7 @@ def reassess(authoring, actor, pid, form):
             run.receipts = {
                 k: GraphReviewReceipt.model_validate(row) for k, row in receipt.response_json.get("reviews", {}).items()
             }
-            if receipt.response_json.get("paused") or receipt.response_json.get("citation_diagnostics"):
+            if any(receipt.response_json.get(k) for k in ("paused", "citation_diagnostics", "gap_blockers")):
                 attach_operation_status(view, receipt)
             return run.attach(view)
         if not receipt:
@@ -581,7 +597,7 @@ def reassess(authoring, actor, pid, form):
             "completed": True, "reviews": run.public_log(), **run.diagnostic_fields(), **run.pause_fields(),
             "unfinished": [g.gap_id for m in result.modules for g in m.gaps if g.review_notice],
         }
-        if run.paused or run.diagnostics or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
+        if run.paused or run.diagnostics or run.blockers or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
             attach_operation_status(result, receipt)
     return result
 
@@ -598,18 +614,34 @@ def _reassess(authoring, actor, pid, form, run):
         if run.operation_id:
             run.plan = plan(initial, config)
             if run.expected is not None and run.plan != run.expected:
-                raise DomainError("VKS_VERSION_CONFLICT", "断点对应的原文、核实状态或配置已变化。", 412)
+                # Resume only positively unsent items with the exact original digest.
+                # Missing identities and newly introduced items must never enter a send.
+                matching = {k: digest for k, digest in run.plan.items() if run.expected.get(k) == digest}
+                if not matching or run.plan.keys() - run.expected.keys():
+                    raise DomainError("VKS_VERSION_CONFLICT", "断点对应的原文、核实状态或配置已变化。", 412)
+                for identity in run.expected.keys() - matching.keys():
+                    run.isolate(identity, "inputs_changed")
         if len(initial[2]) <= 1 and not (initial[2] and initial[-1]):
             batch = None
         else:
             view = overview(graphs, s, actor, pid, form)
-            batch = {g.key: g.gap_id for m in view.modules for g in m.gaps if g.key in initial[2]}
+            batch = {}
+            for module in view.modules:
+                for gap in module.gaps:
+                    if gap.key in initial[-1]:
+                        if gap.gap_id not in run.blockers:
+                            run.isolate(gap.gap_id, "preflight_blocked")
+                    elif gap.key in initial[2]:
+                        batch[gap.key] = gap.gap_id
     if batch is None:
         return _review_one(authoring, actor, pid, form, config, initial, run)
 
     notices = dict(initial[-1])
     stopped = False
     for key, identity in batch.items():
+        if identity in run.blockers:
+            notices[key] = "断点对应的核实依据已变化，未发送。"
+            continue
         if stopped:
             notices[key] = "核实已中断，本题尚未执行。"
             continue
@@ -618,6 +650,7 @@ def _reassess(authoring, actor, pid, form, run):
             with graphs.reading.db() as s:
                 current = prepare(graphs, s, actor, pid, single, config)
             if not same_question(initial, current, key):
+                run.isolate(identity, "inputs_changed")
                 notices[key] = "核实依据已变化，请重新读取。"
                 continue
             _review_one(authoring, actor, pid, single, config, current, run)
@@ -630,6 +663,10 @@ def _reassess(authoring, actor, pid, form, run):
             stopped = (not local or error.status in (401, 403) or error.status >= 500
                        or error.code == "VKS_LIMIT_EXCEEDED"
                        or any(r.outcome == "unconfirmed" for r in run.receipts.values()))
+            if not stopped:
+                run.isolate(identity, error.code)
+                if error.details.get("correction_not_sent"):
+                    stopped = True
     with graphs.reading.db() as s:
         view = overview(graphs, s, actor, pid, form)
     for module in view.modules:
@@ -699,6 +736,9 @@ def _review_one(authoring, actor, pid, form, config, original, run):
                 run.locate(identity, exc)
                 receipt.citation_issue = exc.details["citation_issue"]
                 receipt.outcome = "rejected"
+                if exc.details.get("correction_not_sent") and isinstance(exc.__cause__, ModelNotSent):
+                    # Already billed once. Do not put the rejected question back on the queue.
+                    pause(run, identity, exc.__cause__, include_current=False)
             elif not receipt.model_calls:
                 receipt.outcome = "not_sent"
                 if isinstance(exc, ModelNotSent):
@@ -915,7 +955,11 @@ def install_review(app, authoring, envelope, actor):
     @app.post(prefix + "detail", response_model=PrototypeEnvelope[GraphGapOverviewItem])
     def detail(pid: UUID, form: GapQuery, request: Request, a: Principal):
         with authoring.graphs.reading.db() as s:
-            return envelope(request, find_gap(overview(authoring.graphs, s, a, str(pid), form), form))
+            from .assessment_diagnostics import compare_receipt
+
+            gap = find_gap(overview(authoring.graphs, s, a, str(pid), form), form)
+            gap.receipt_comparison = compare_receipt(authoring.graphs.links.service, s, a, str(pid), form.graph_key, gap, str(form.analysis_set_id))
+            return envelope(request, gap)
 
     @app.post(prefix + "evidence", response_model=PrototypeEnvelope[GraphGapOverviewItem])
     def evidence(pid: UUID, form: EvidenceSubmission, request: Request, a: Principal):
