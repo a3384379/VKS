@@ -3699,6 +3699,9 @@
                 "items": {
                   "enum": [
                     "question_changed",
+                    "assessment_input_changed",
+                    "review_inputs_expanded",
+                    "history_only",
                     "evidence_changed",
                     "model_changed",
                     "model_unavailable"
@@ -4190,6 +4193,17 @@
                 ],
                 "default": null,
                 "title": "Auto Updated"
+              },
+              "receipt_comparison": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReceiptComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "target_kind": {
                 "enum": [
@@ -4703,6 +4717,234 @@
               "closed_gap_count"
             ],
             "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
+          "ReceiptComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "original_question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Question",
+                "type": "string"
+              },
+              "original_missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Missing Evidence",
+                "type": "string"
+              },
+              "question_changed": {
+                "title": "Question Changed",
+                "type": "boolean"
+              },
+              "missing_evidence_changed": {
+                "title": "Missing Evidence Changed",
+                "type": "boolean"
+              },
+              "original_fingerprint_matches": {
+                "title": "Original Fingerprint Matches",
+                "type": "boolean"
+              },
+              "original_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Context Count"
+              },
+              "parent_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Context Count"
+              },
+              "current_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Context Count"
+              },
+              "context_changed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Context Changed"
+              },
+              "parent_inputs_extended": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Inputs Extended"
+              },
+              "original_support_count": {
+                "title": "Original Support Count",
+                "type": "integer"
+              },
+              "current_support_count": {
+                "title": "Current Support Count",
+                "type": "integer"
+              },
+              "evidence": {
+                "items": {
+                  "$ref": "#/$defs/ReceiptEvidenceCheck"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "original_question",
+              "original_missing_evidence",
+              "question_changed",
+              "missing_evidence_changed",
+              "original_fingerprint_matches",
+              "original_support_count",
+              "current_support_count",
+              "evidence"
+            ],
+            "title": "ReceiptComparison",
+            "type": "object"
+          },
+          "ReceiptEvidenceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "minimum": 1,
+                "title": "Index",
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "current",
+                  "migrated",
+                  "quote_missing",
+                  "quote_ambiguous",
+                  "context_changed",
+                  "scope_changed",
+                  "chapter_changed",
+                  "unavailable",
+                  "revalidation_required"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "original_document_revision_id": {
+                "format": "uuid",
+                "title": "Original Document Revision Id",
+                "type": "string"
+              },
+              "original_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Section Revision Id"
+              },
+              "current_document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Document Revision Id"
+              },
+              "current_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Section Revision Id"
+              },
+              "candidate_start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate Start"
+              },
+              "candidate_end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate End"
+              }
+            },
+            "required": [
+              "index",
+              "status",
+              "original_document_revision_id"
+            ],
+            "title": "ReceiptEvidenceCheck",
             "type": "object"
           },
           "ReviewEvent": {
@@ -6862,7 +7104,7 @@
     {
       "name": "get_business_graph_gap",
       "title": "查看单项业务缺口",
-      "description": "用工作区和 gap_id 回读核实依据、进度与当前缺项。",
+      "description": "用工作区和 gap_id 回读核实依据、进度与当前缺项。receipt_comparison 对照历史提问并逐条检查原证据。候选位置仅供复核。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6984,6 +7226,9 @@
                 "items": {
                   "enum": [
                     "question_changed",
+                    "assessment_input_changed",
+                    "review_inputs_expanded",
+                    "history_only",
                     "evidence_changed",
                     "model_changed",
                     "model_unavailable"
@@ -7350,6 +7595,17 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "receipt_comparison": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReceiptComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "target_kind": {
                 "enum": [
                   "graph",
@@ -7555,6 +7811,234 @@
               "citation_id"
             ],
             "title": "GraphVerificationEvidence",
+            "type": "object"
+          },
+          "ReceiptComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "original_question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Question",
+                "type": "string"
+              },
+              "original_missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Missing Evidence",
+                "type": "string"
+              },
+              "question_changed": {
+                "title": "Question Changed",
+                "type": "boolean"
+              },
+              "missing_evidence_changed": {
+                "title": "Missing Evidence Changed",
+                "type": "boolean"
+              },
+              "original_fingerprint_matches": {
+                "title": "Original Fingerprint Matches",
+                "type": "boolean"
+              },
+              "original_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Context Count"
+              },
+              "parent_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Context Count"
+              },
+              "current_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Context Count"
+              },
+              "context_changed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Context Changed"
+              },
+              "parent_inputs_extended": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Inputs Extended"
+              },
+              "original_support_count": {
+                "title": "Original Support Count",
+                "type": "integer"
+              },
+              "current_support_count": {
+                "title": "Current Support Count",
+                "type": "integer"
+              },
+              "evidence": {
+                "items": {
+                  "$ref": "#/$defs/ReceiptEvidenceCheck"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "original_question",
+              "original_missing_evidence",
+              "question_changed",
+              "missing_evidence_changed",
+              "original_fingerprint_matches",
+              "original_support_count",
+              "current_support_count",
+              "evidence"
+            ],
+            "title": "ReceiptComparison",
+            "type": "object"
+          },
+          "ReceiptEvidenceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "minimum": 1,
+                "title": "Index",
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "current",
+                  "migrated",
+                  "quote_missing",
+                  "quote_ambiguous",
+                  "context_changed",
+                  "scope_changed",
+                  "chapter_changed",
+                  "unavailable",
+                  "revalidation_required"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "original_document_revision_id": {
+                "format": "uuid",
+                "title": "Original Document Revision Id",
+                "type": "string"
+              },
+              "original_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Section Revision Id"
+              },
+              "current_document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Document Revision Id"
+              },
+              "current_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Section Revision Id"
+              },
+              "candidate_start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate Start"
+              },
+              "candidate_end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate End"
+              }
+            },
+            "required": [
+              "index",
+              "status",
+              "original_document_revision_id"
+            ],
+            "title": "ReceiptEvidenceCheck",
             "type": "object"
           },
           "ReviewEvent": {
@@ -7841,6 +8325,9 @@
                 "items": {
                   "enum": [
                     "question_changed",
+                    "assessment_input_changed",
+                    "review_inputs_expanded",
+                    "history_only",
                     "evidence_changed",
                     "model_changed",
                     "model_unavailable"
@@ -8207,6 +8694,17 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "receipt_comparison": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReceiptComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "target_kind": {
                 "enum": [
                   "graph",
@@ -8412,6 +8910,234 @@
               "citation_id"
             ],
             "title": "GraphVerificationEvidence",
+            "type": "object"
+          },
+          "ReceiptComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "original_question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Question",
+                "type": "string"
+              },
+              "original_missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Missing Evidence",
+                "type": "string"
+              },
+              "question_changed": {
+                "title": "Question Changed",
+                "type": "boolean"
+              },
+              "missing_evidence_changed": {
+                "title": "Missing Evidence Changed",
+                "type": "boolean"
+              },
+              "original_fingerprint_matches": {
+                "title": "Original Fingerprint Matches",
+                "type": "boolean"
+              },
+              "original_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Context Count"
+              },
+              "parent_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Context Count"
+              },
+              "current_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Context Count"
+              },
+              "context_changed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Context Changed"
+              },
+              "parent_inputs_extended": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Inputs Extended"
+              },
+              "original_support_count": {
+                "title": "Original Support Count",
+                "type": "integer"
+              },
+              "current_support_count": {
+                "title": "Current Support Count",
+                "type": "integer"
+              },
+              "evidence": {
+                "items": {
+                  "$ref": "#/$defs/ReceiptEvidenceCheck"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "original_question",
+              "original_missing_evidence",
+              "question_changed",
+              "missing_evidence_changed",
+              "original_fingerprint_matches",
+              "original_support_count",
+              "current_support_count",
+              "evidence"
+            ],
+            "title": "ReceiptComparison",
+            "type": "object"
+          },
+          "ReceiptEvidenceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "minimum": 1,
+                "title": "Index",
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "current",
+                  "migrated",
+                  "quote_missing",
+                  "quote_ambiguous",
+                  "context_changed",
+                  "scope_changed",
+                  "chapter_changed",
+                  "unavailable",
+                  "revalidation_required"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "original_document_revision_id": {
+                "format": "uuid",
+                "title": "Original Document Revision Id",
+                "type": "string"
+              },
+              "original_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Section Revision Id"
+              },
+              "current_document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Document Revision Id"
+              },
+              "current_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Section Revision Id"
+              },
+              "candidate_start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate Start"
+              },
+              "candidate_end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate End"
+              }
+            },
+            "required": [
+              "index",
+              "status",
+              "original_document_revision_id"
+            ],
+            "title": "ReceiptEvidenceCheck",
             "type": "object"
           },
           "ReviewEvent": {
@@ -8644,6 +9370,9 @@
                 "items": {
                   "enum": [
                     "question_changed",
+                    "assessment_input_changed",
+                    "review_inputs_expanded",
+                    "history_only",
                     "evidence_changed",
                     "model_changed",
                     "model_unavailable"
@@ -9135,6 +9864,17 @@
                 ],
                 "default": null,
                 "title": "Auto Updated"
+              },
+              "receipt_comparison": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReceiptComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "target_kind": {
                 "enum": [
@@ -9648,6 +10388,234 @@
               "closed_gap_count"
             ],
             "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
+          "ReceiptComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "original_question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Question",
+                "type": "string"
+              },
+              "original_missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Original Missing Evidence",
+                "type": "string"
+              },
+              "question_changed": {
+                "title": "Question Changed",
+                "type": "boolean"
+              },
+              "missing_evidence_changed": {
+                "title": "Missing Evidence Changed",
+                "type": "boolean"
+              },
+              "original_fingerprint_matches": {
+                "title": "Original Fingerprint Matches",
+                "type": "boolean"
+              },
+              "original_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Context Count"
+              },
+              "parent_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Context Count"
+              },
+              "current_context_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Context Count"
+              },
+              "context_changed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Context Changed"
+              },
+              "parent_inputs_extended": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Parent Inputs Extended"
+              },
+              "original_support_count": {
+                "title": "Original Support Count",
+                "type": "integer"
+              },
+              "current_support_count": {
+                "title": "Current Support Count",
+                "type": "integer"
+              },
+              "evidence": {
+                "items": {
+                  "$ref": "#/$defs/ReceiptEvidenceCheck"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "original_question",
+              "original_missing_evidence",
+              "question_changed",
+              "missing_evidence_changed",
+              "original_fingerprint_matches",
+              "original_support_count",
+              "current_support_count",
+              "evidence"
+            ],
+            "title": "ReceiptComparison",
+            "type": "object"
+          },
+          "ReceiptEvidenceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "minimum": 1,
+                "title": "Index",
+                "type": "integer"
+              },
+              "status": {
+                "enum": [
+                  "current",
+                  "migrated",
+                  "quote_missing",
+                  "quote_ambiguous",
+                  "context_changed",
+                  "scope_changed",
+                  "chapter_changed",
+                  "unavailable",
+                  "revalidation_required"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "original_document_revision_id": {
+                "format": "uuid",
+                "title": "Original Document Revision Id",
+                "type": "string"
+              },
+              "original_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Section Revision Id"
+              },
+              "current_document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Document Revision Id"
+              },
+              "current_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Current Section Revision Id"
+              },
+              "candidate_start": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate Start"
+              },
+              "candidate_end": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidate End"
+              }
+            },
+            "required": [
+              "index",
+              "status",
+              "original_document_revision_id"
+            ],
+            "title": "ReceiptEvidenceCheck",
             "type": "object"
           },
           "ReviewEvent": {

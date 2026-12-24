@@ -487,11 +487,11 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
             state = gap.assessment_state
             if state and state.assessment_id:
                 rid = str(state.assessment_id)
-                prior_pin = pins.get(gap.key, {})
                 pins[gap.key] = {"assessment_id": rid, "validity": state.validity, "mapped_revisions": mappings[rid]}
-                if ("question_changed" in state.stale_reasons or
-                        (prior_pin.get("assessment_id") == rid and prior_pin.get("expanded_inputs"))):
+                if "review_inputs_expanded" in state.stale_reasons:
                     pins[gap.key].update(expanded_inputs=True, validity="stale")
+                if "history_only" in state.stale_reasons:
+                    pins[gap.key].update(history_only=True, validity="stale")
                 if state.stale_reasons:
                     pins[gap.key]["stale_reasons"] = state.stale_reasons
             elif gap.key in record.get("gap_judgments", {}):

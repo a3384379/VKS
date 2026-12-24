@@ -334,10 +334,10 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
     def follow_up(items, body, first):
         try:
             return send(items, body, correction=first)
-        except ai_gateway.ModelNotSent:
+        except ai_gateway.ModelNotSent as outage:
             # The first response was rejected, and the second never left.
             first.details["correction_not_sent"] = True
-            raise first from None
+            raise first from outage
         except ReplyRejected as second:
             second.details["first_issue"] = first.details["citation_issue"]
             second.details.setdefault("correction_attempted", True)

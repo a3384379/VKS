@@ -275,7 +275,7 @@ class GraphGapLocation(GraphRecord):
 
 
 class GraphAssessmentState(GraphRecord):
-    stale_reasons: list[Literal["question_changed", "evidence_changed", "model_changed", "model_unavailable"]] = Field(
+    stale_reasons: list[Literal["question_changed", "assessment_input_changed", "review_inputs_expanded", "history_only", "evidence_changed", "model_changed", "model_unavailable"]] = Field(
         default_factory=list, exclude_if=lambda value: not value,
     )
     assessment_id: UUID | None = None
@@ -332,7 +332,38 @@ class GraphGapReview(GraphGapState):
     auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ReceiptEvidenceCheck(GraphRecord):
+    index: int = Field(ge=1)
+    status: Literal["current", "migrated", "quote_missing", "quote_ambiguous", "context_changed",
+                    "scope_changed", "chapter_changed", "unavailable", "revalidation_required"]
+    original_document_revision_id: UUID
+    original_section_revision_id: UUID | None = None
+    current_document_revision_id: UUID | None = None
+    current_section_revision_id: UUID | None = None
+    candidate_start: int | None = None
+    candidate_end: int | None = None
+
+
+class ReceiptComparison(GraphRecord):
+    assessment_id: UUID
+    graph_release_id: UUID
+    original_question: GraphText
+    original_missing_evidence: GraphText
+    question_changed: bool
+    missing_evidence_changed: bool
+    original_fingerprint_matches: bool
+    original_context_count: int | None = None
+    parent_context_count: int | None = None
+    current_context_count: int | None = None
+    context_changed: bool | None = None
+    parent_inputs_extended: bool | None = None
+    original_support_count: int
+    current_support_count: int
+    evidence: list[ReceiptEvidenceCheck]
+
+
 class GraphGapOverviewItem(GraphGapReview):
+    receipt_comparison: ReceiptComparison | None = Field(default=None, exclude_if=lambda value: value is None)
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText
     locations: list[GraphGapLocation]

@@ -24,15 +24,15 @@ def plan(prepared, config):
     return result
 
 
-def pause(run, identity, error):
+def pause(run, identity, error, *, include_current=True):
     if not run.operation_id or identity not in run.plan or not error.retryable:
         return
     if error.details.get("failure_class") not in {
         "circuit_open", "connection_error", "connect_timeout", "tls_handshake", "dns_temporary",
     }:
         return
-    remaining = {k: v for k, v in run.plan.items() if k == identity or k not in run.receipts}
-    if any(row.outcome == "unconfirmed" for row in run.receipts.values()):
+    remaining = {k: v for k, v in run.plan.items() if (include_current and k == identity) or k not in run.receipts}
+    if not remaining or any(row.outcome == "unconfirmed" for row in run.receipts.values()):
         return
     delay = error.details.get("retry_after_seconds", 5)
     run.paused = {
@@ -73,5 +73,11 @@ def claim(row, token):
         for key, entry in reviews.items()
     ):
         raise DomainError("VKS_STATE_CONFLICT", "无法确认发送状态，禁止自动重发。", 409)
-    row.response_json = {"state": "running", "updated_at": datetime.now(UTC).isoformat(), "reviews": reviews}
+    # Claim consumes only the token. Keep previous diagnostics visible even
+    # if the process stops before the next dispatch reservation.
+    row.response_json = {
+        "state": "running", "updated_at": datetime.now(UTC).isoformat(), "reviews": reviews,
+        "unfinished": sorted(set(data.get("unfinished", [])) - remaining.keys()),
+        **{field: data[field] for field in ("gap_blockers", "citation_diagnostics") if field in data},
+    }
     return remaining

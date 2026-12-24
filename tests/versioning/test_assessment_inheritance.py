@@ -83,6 +83,7 @@ def test_inherited_assessment_visible_in_maintenance_and_frozen_permissions(x):
         row = next(row for row in rows if row["gap_key"] == receipt["subject"]["gap_key"])
         assert row["assessment"]["assessment_id"] == receipt["assessment_id"]
         assert row["assessment"]["validity"] == "current"
+    gap_id = x.read()["gap_id"]
     with x.s.db() as db:
         doc = db.get(Revision, receipt["evidence_refs"][0]["document_revision_id"])
         db.get(Artifact, doc.artifact_id).sensitivity = "confidential"
@@ -94,6 +95,11 @@ def test_inherited_assessment_visible_in_maintenance_and_frozen_permissions(x):
         assert result.status_code in (200, 403, 404)
         assert receipt["assessment_id"] not in result.text
         assert receipt["quotes"][0]["quote"] not in result.text
+    detail = x.w.post(x.path + "detail", headers=limited, json={**x.scope, "gap_id": gap_id})
+    assert detail.status_code in (200, 403, 404)
+    assert "receipt_comparison" not in detail.text
+    assert receipt["assessment_id"] not in detail.text
+    assert receipt["evidence_refs"][0]["document_revision_id"] not in detail.text
 
 
 def test_repeated_carry_preserves_original_receipt_and_cannot_revive_changed_input(x):
@@ -188,8 +194,50 @@ def test_new_step_citation_keeps_history_only(x):
     x.change(saved, expand)
     current = x.read()["assessment_state"]
     assert current["assessment_id"] == receipt["assessment_id"]
-    assert current["validity"] == "stale" and "question_changed" in current["stale_reasons"]
+    assert current["validity"] == "stale" and current["stale_reasons"] == ["review_inputs_expanded"]
+    check = comparison(x)
+    assert not check["question_changed"] and check["parent_inputs_extended"]
+    assert check["current_context_count"] == check["parent_context_count"] + 1
     revised = x.snapshot("expanded scope")
     assert overview(x, revised)["gaps"][0]["assessment_state"] == current
     assert x.read()["assessment_state"] == current
     assert overview(x, saved)["gaps"][0]["assessment_state"]["validity"] == "current"
+
+
+def comparison(x):
+    gap = x.read()
+    return _data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": gap["gap_id"]}))["receipt_comparison"]
+
+
+def test_receipt_comparison_checks_each_revision_without_rewriting_history(x):
+    text, package, _, _, receipt = assess(x)
+    original = comparison(x)
+    assert original["assessment_id"] == receipt["assessment_id"]
+    assert original["original_fingerprint_matches"]
+    assert not original["question_changed"] and not original["missing_evidence_changed"]
+    assert original["evidence"][0]["status"] == "current"
+    saved = x.snapshot("original evidence")
+    for old, new, status in [("备注", "其他记录", "migrated"), ("进入", "禁止进入", "quote_missing")]:
+        job = import_document(x.auto, text.replace(old, new), package_id=package)
+        x.s.cancel_job(x.o, job, pid=x.pid)
+        row = comparison(x)["evidence"][0]
+        assert row["original_section_revision_id"] == original["evidence"][0]["original_section_revision_id"]
+        assert row["status"] == status
+    assert overview(x, saved)["gaps"][0]["assessment_state"]["validity"] == "current"
+
+
+def test_changed_chapter_only_suggests_unique_unchanged_passage(x):
+    text, package, _, _, receipt = assess(x)
+    quote = receipt["evidence_refs"][0]["quote"]
+    for extra, status in [("禁止在周末回查。", "context_changed"),
+                          ("再次说明：" + quote, "quote_ambiguous"),
+                          # A repeated numbered heading creates two distinct section identities.
+                          # Do not search those replacements by text alone.
+                          (quote, "unavailable")]:
+        changed = text.replace("## 其他业务", extra + "\n\n## 其他业务")
+        job = import_document(x.auto, changed, package_id=package)
+        x.s.cancel_job(x.o, job, pid=x.pid)
+        result = comparison(x)
+        assert result["evidence"][0]["status"] == status
+        assert result["evidence"][0]["candidate_start"] is None
+        assert x.read()["assessment_state"]["validity"] == "stale"
