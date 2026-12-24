@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from bs4 import BeautifulSoup, Tag
 from fastapi import Depends, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -107,6 +106,8 @@ def matches(element, parsed):
 
 
 def hidden(element):
+    from bs4 import Tag
+
     for node in [element, *element.parents]:
         if not isinstance(node, Tag):
             continue
@@ -196,6 +197,8 @@ class HotspotService:
             fail("VKS_LOCATOR_CONFLICT", "目标状态在当前基线存在多个位置，请明确场景后再标注", 409)
 
     def _validate_locator(self, s, page, revision, actions, payload):
+        from bs4 import BeautifulSoup, Tag
+
         rect = payload["rect"]
         if (
             any(not 0 <= rect[key] <= 1 for key in ("x", "y", "width", "height"))

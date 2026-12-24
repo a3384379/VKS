@@ -16,13 +16,16 @@ from time import monotonic
 from urllib.parse import urlencode
 
 import anyio
+import zstandard
 
 from packages.analyzers.document_references import RANGE_BASIS, SourceLines
 
+from .read_metrics import stage
 from .interactive import InteractiveKnowledgeService
 from .interactive_ai import ChapterIndex, tokens
 from .knowledge_locator import saved_scope
 from .models import Credential, Entity, now
+from .read_blocks import BlockEncoder, assemble
 from .reading import chunks
 from .service import DomainError, canonical, sha
 from .vector_rag import fusion_scores
@@ -232,14 +235,16 @@ class _PackedChapter:
     body: bytes
 
     @classmethod
-    def pack(cls, content, literal):
+    def pack(cls, content, literal, encoder=None):
         # The BM25 tokenizer and literal matcher normalize differently. Only
         # share the compressed literal if it is byte-identical to the source.
         raw = content.encode()
-        body = literal[2] if literal and content == content.casefold() else zlib.compress(raw, 1)
+        body = (literal[2] if literal and content == content.casefold()
+                else (encoder or BlockEncoder()).compress(raw))
         return cls(sha(raw), body)
 
 
+@stage("collect")
 def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False, literals=None, pack=False):
     from .graph_material import graph_evidence, graph_evidence_fields
 
@@ -256,9 +261,9 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             fields = (name, stable, path, content, *reader._search_metadata(metadata, locator, canonical))
             match = literals.add(rid, fields, query or None)
             if pack and kind == "section":
-                packed[rid] = _PackedChapter.pack(content, literals.fields.get(rid))
+                packed[rid] = _PackedChapter.pack(content, literals.fields.get(rid), literals.encoder)
                 content = ""
-            if pack and len(literals.fields) >= 128:
+            if pack and len(literals.fields) >= 64:
                 literals.flush_fields()
         if legacy and release and kind == "document":
             content = _visible_document_contents(s, rid, eid, endpoints)
@@ -382,6 +387,7 @@ class KeywordLiterals:
         self.size = 0
         self.rows = {}
         self.batches = deque()
+        self.encoder = BlockEncoder()
 
     def flush_fields(self):
         """Keep a bounded window of unfolded metadata while verifying chapter membership."""
@@ -407,7 +413,7 @@ class KeywordLiterals:
         direct = tuple(value.casefold() for value in (name, stable, path))
         other = tuple(value.casefold().encode("utf-8") for value in metadata)
         raw = content.casefold().encode("utf-8")
-        body = zlib.compress(raw, level=1)
+        body = self.encoder.compress(raw)
         size = len(body) + 4 * sum(map(len, direct)) + sum(map(len, other))
         if self.size + size > KEYWORD_LITERAL_BYTES:
             self.unindexed.add(rid)
@@ -415,22 +421,23 @@ class KeywordLiterals:
             self.fields[rid] = (direct, other, body)
             self.size += size
         if query is not None:
-            return self._match(direct, other, raw, query, query.encode("utf-8"), compressed=False)
+            return self._match(direct, other, raw, query, query.encode("utf-8"))
 
     @staticmethod
-    def _match(direct, other, body, query, needle, *, compressed):
+    def _match(direct, other, body, query, needle, *, decoder=None):
         if any(query in value for value in direct):
             return "exact"
-        if any(needle in value for value in other) or needle in (zlib.decompress(body) if compressed else body):
+        if any(needle in value for value in other) or needle in (decoder.decompress(body) if decoder else body):
             return "fulltext"
         return None
 
     def matches(self, query, check):
         needle = query.encode("utf-8")
         matches = {}
+        decoder = zstandard.ZstdDecompressor()
         for rid, (direct, other, body) in self.fields.items():
             check()
-            if match := self._match(direct, other, body, query, needle, compressed=True):
+            if match := self._match(direct, other, body, query, needle, decoder=decoder):
                 matches[rid] = match
         return matches
 
@@ -476,8 +483,8 @@ def _append_block(output, value):
 
 def _append_bytes(output, raw):
     block = zlib.compress(raw, 1)
-    output.extend(struct.pack("<I", len(block)))
-    output.extend(block)
+    output.append(struct.pack("<I", len(block)))
+    output.append(block)
 
 
 def _blocks(saved, check):
@@ -497,10 +504,11 @@ def _segment(chapters, check):
     postings = defaultdict(bytearray)
     lengths = []
     def unpack():
+        decoder = zstandard.ZstdDecompressor()
         for row in chapters:
             body = row["content"]
             if isinstance(body, _PackedChapter):
-                yield {**row, "content": zlib.decompress(body.body).decode()}
+                yield {**row, "content": decoder.decompress(body.body).decode()}
             else:
                 yield row
 
@@ -508,7 +516,7 @@ def _segment(chapters, check):
         lengths.append(sum(terms.values()))
         for term, frequency in terms.items():
             postings[term].extend(pair(index, frequency))
-    output = bytearray()
+    output = deque()
     _append_block(output, [ChapterIndex.labels(chapters), lengths])
     buckets = [bytearray() for _ in range(64)]
     for term, posting in postings.items():
@@ -519,9 +527,10 @@ def _segment(chapters, check):
         bucket.extend(posting)
     for bucket in buckets:
         _append_bytes(output, bucket)
-    return output
+    return assemble(output)
 
 
+@stage("segmented_index")
 def _segmented_index(cache, check, *, chapters=None, keys=None):
     # Stable partitions avoid shifting every later posting after an insertion.
     groups = defaultdict(list)
@@ -560,7 +569,7 @@ def _segmented_index(cache, check, *, chapters=None, keys=None):
 
 
 def _literal_blocks(literals, *, consume=False):
-    output = bytearray()
+    output = deque()
     if consume:
         fields = literals.drain_fields()
     else:
@@ -576,19 +585,18 @@ def _literal_blocks(literals, *, consume=False):
             row = literals.rows.pop(rid) if consume else literals.rows[rid]
             records.append([rid, vars(row), field])
         _append_block(output, records)
-        output.extend(struct.pack("<I", len(bodies)))
-        output.extend(bodies)
+        output.append(struct.pack("<I", len(bodies)))
+        output.append(bodies)
     return output
 
 
 def _save_keyword(literals, index, blocks=None):
-    output = bytearray()
+    output = deque()
     _append_block(output, [index.segment_keys, sorted(literals.unindexed)])
     if blocks is None:
         blocks = _literal_blocks(literals)
-    # Transfer ownership of the staging buffer, avoiding another full archive copy.
-    blocks[:0] = output
-    return blocks
+    blocks.extendleft(reversed(output))
+    return assemble(blocks)
 
 
 class StoredLiterals:
@@ -601,6 +609,7 @@ class StoredLiterals:
     def candidates(self, query, lexical, check, *, initial=None):
         rows = {}
         needle = query.encode()
+        decoder = zstandard.ZstdDecompressor()
         blocks = iter(self.blocks)
         for block, bodies in zip(blocks, blocks, strict=True):
             check()
@@ -609,7 +618,7 @@ class StoredLiterals:
                     continue
                 direct, other, start, size = field
                 match = initial.get(rid) if initial is not None else KeywordLiterals._match(
-                    direct, (x.encode() for x in other), bodies[start:start + size], query, needle, compressed=True,
+                    direct, (x.encode() for x in other), bodies[start:start + size], query, needle, decoder=decoder,
                 )
                 if match or rid in lexical:
                     row["direct"] = match
@@ -679,7 +688,7 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
     cache = reader.service.projections
     stamp = generation(s, pid, material=True)
     if stamp:
-        key = sha(canonical([key, stamp, KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
+        key = sha(canonical(["zstd-literals-v1", key, stamp, KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
     durable = stamp and cache.enabled and owner(reader.service, actor) and all(baseline[-1])
     folded = query.casefold()
 
@@ -720,12 +729,12 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
         blocks = _literal_blocks(literals, consume=True)
         index = _segmented_index(cache, control.check, chapters=drain(chapters))
         control.check()
-        if len(blocks) < 24 * 1024 * 1024:
+        if sum(map(len, blocks)) < 24 * 1024 * 1024:
             archive = _save_keyword(literals, index, blocks)
             del blocks
             cache.put("keywords-v5", key, archive)
             return _restore_keyword(cache, memoryview(archive), control.check, index)
-        return StoredLiterals(list(_blocks(memoryview(blocks), control.check)), literals.unindexed), index
+        return StoredLiterals(list(_blocks(memoryview(assemble(blocks)), control.check)), literals.unindexed), index
 
     literals, index = assistant._cached_index(assistant.keyword_indexes, key, build, control.check)
     if not query:

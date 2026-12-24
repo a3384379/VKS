@@ -4,6 +4,7 @@ import json
 
 from sqlalchemy import text
 
+from .read_metrics import stage
 from .business_graph_contracts import GraphEvidence
 from .service import canonical
 
@@ -25,7 +26,7 @@ def install_sqlite(connection):
                 END""")
 
 
-def live_revisions(s, pid, ids, *, aid=None):
+def live_revisions(s, pid, ids):
     if not ids:
         return {}
     facts = s.info.get("vks_graph_read_facts")
@@ -33,16 +34,16 @@ def live_revisions(s, pid, ids, *, aid=None):
     ids = set(ids)
     missing = ids - cached.keys()
     if missing:
-        cached.update(_live_rows(s, pid, missing, aid=aid))
+        cached.update(_live_rows(s, pid, missing))
     return {key: cached[key] for key in ids if key in cached}
 
 
-def _live_rows(s, pid, ids, *, aid=None):
+@stage("live_rows")
+def _live_rows(s, pid, ids):
     facts = s.info.get("vks_graph_read_facts")
     witnesses = facts.witnesses if facts and facts.project == pid and s.info.get("vks_read_only") else None
     revisions = {}
     for row in s.execute(text("""
-        WITH wanted(id) AS MATERIALIZED (SELECT value FROM json_each(:ids))
         SELECT r.id, r.entity_id, e.type AS kind, r.name, r.content_sha256 AS digest,
                json_extract(r.metadata_json, '$.status') AS status,
                CASE WHEN e.type='document' THEN (
@@ -54,15 +55,11 @@ def _live_rows(s, pid, ids, *, aid=None):
         LEFT JOIN artifact a ON a.id=r.artifact_id AND a.project_id=:project
         WHERE r.project_id=:project AND e.type IN ('document','section')
         AND (r.artifact_id IS NULL OR a.id IS NOT NULL)
-        AND r.id IN (
-            SELECT id FROM wanted
-            UNION ALL
-            SELECT a.entity_revision_id FROM wanted w
-            CROSS JOIN entity_revision old ON old.id=w.id AND old.project_id=:project
-            CROSS JOIN analysis_set_entity a ON a.entity_id=old.entity_id AND a.analysis_set_id=:aid
-            WHERE :aid IS NOT NULL
+        AND r.rowid IN (
+            SELECT src.rowid FROM entity_revision src
+            WHERE src.id IN (SELECT value FROM json_each(:ids)) AND src.project_id=:project
         )
-    """), {"project": pid, "aid": aid, "ids": canonical(sorted(ids))}):
+    """), {"project": pid, "ids": canonical(sorted(ids))}):
         if witnesses is not None and row.members is not None and row.id not in witnesses:
             witnesses[row.id] = set(json.loads(row.members))
         revisions[row.id] = row
@@ -121,12 +118,14 @@ def project_evidence(graphs, s, actor, pid, refs, rows, facts):
     return resolved
 
 
-def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids, *, aid=None):
+def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids):
     """Prime raw inputs only. Alignment still checks identity, scope, membership and text."""
     from .graph_material import graph_evidence
 
     ids = {str(key) for ref in inputs for key in (ref.document_revision_id, ref.section_revision_id)}
-    original = live_revisions(s, pid, ids | source_ids, aid=aid)
+    # Use the exact selection already read in this transaction. Fetch only
+    # uncached current revisions, with the same ownership checks as history.
+    original = live_revisions(s, pid, ids | source_ids)
     current = live_revisions(s, pid, {choices[row.entity_id] for row in original.values() if row.entity_id in choices})
     rows = original | current
     membership(s, pid, {key for key, row in rows.items() if row.kind == "document"}, facts)

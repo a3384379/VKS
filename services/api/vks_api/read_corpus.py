@@ -1,16 +1,40 @@
 """Share narrow document facts, never ORM identities or authorization decisions."""
 import json
-import zlib
 from collections import deque
-from itertools import batched
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import zstandard
+
 from .documents import DocumentService
+from .read_blocks import BlockEncoder
 from .service import DomainError
 
 
+@dataclass
+class _Corpus:
+    key: object
+    choices: dict
+    rows: list = field(default_factory=list)
+    window: list = field(default_factory=list)
+    blocks: deque = field(default_factory=deque)
+    encoder: BlockEncoder = field(default_factory=BlockEncoder)
+    size: int = 0
+
+    def flush(self):
+        if self.window:
+            raw = json.dumps(self.window, ensure_ascii=False, separators=(",", ":")).encode()
+            self.window.clear()
+            block = self.encoder.compress(raw)
+            self.size += len(block)
+            if self.size <= 8 * 1024 * 1024:
+                self.blocks.append(block)
+            else:
+                self.blocks.clear()
+
+
 def collect(s, key, choices):
-    s.info["vks_collect_corpus"] = key, choices, []
+    s.info["vks_collect_corpus"] = _Corpus(key, choices)
     s.info["vks_no_embeds"] = set()
 
 
@@ -18,9 +42,8 @@ def observe(s, row):
     pending = s.info.get("vks_collect_corpus")
     if pending is None:
         return
-    _, choices, rows = pending
     rid, eid, kind, stable, name, artifact, meta, locator, content, external = row
-    if choices.get(eid) != rid:
+    if pending.choices.get(eid) != rid:
         s.info.pop("vks_collect_corpus")
         return
     if kind == "document":
@@ -31,13 +54,21 @@ def observe(s, row):
         fields.append(locator.get("relative_path") if isinstance(locator, dict) else None)
     else:
         fields = [meta.get("document_key")]
-    rows.append((rid, eid, kind, stable, name, artifact, fields, meta.get("status"), content, external))
+    # Keep the full text only until its window is packed. Citation
+    # membership and reference fingerprints need identities, not bodies.
+    data = (rid, eid, kind, stable, name, artifact, fields, meta.get("status"))
+    pending.rows.append((*data, None, None))
+    if pending.size <= 8 * 1024 * 1024:
+        pending.window.append((*data, content, external))
+        if len(pending.window) >= 64:
+            pending.flush()
 
 
 def finish(s, cache):
     pending = s.info.pop("vks_collect_corpus", None)
     if pending:
-        key, choices, rows = pending
+        pending.flush()
+        key, choices, rows = pending.key, pending.choices, pending.rows
         install(s, key[0], choices, rows, citations=True)
         from .document_references import _input_fingerprint
         facts = sorted((eid, kind, stable, rid) for rid, eid, kind, stable, *_ in rows)
@@ -46,16 +77,10 @@ def finish(s, cache):
         del facts
         # A hand-off within the process. Never retain uncompressed bodies or
         # put a second copy of the keyword corpus on disk.
-        blocks = deque()
-        size = 0
-        for group in batched(rows, 64):
-            block = zlib.compress(json.dumps(group, ensure_ascii=False, separators=(",", ":")).encode(), 1)
-            size += len(block)
-            if size > 8 * 1024 * 1024:
-                return
-            blocks.append(block)
+        if pending.size > 8 * 1024 * 1024:
+            return
         with cache.lock:
-            cache.last_corpus = key, blocks
+            cache.last_corpus = key, pending.blocks
             cache.reference_inputs = reference_inputs
 
 
@@ -69,8 +94,9 @@ def reuse(s, cache, key, choices):
         del cache.last_corpus
 
     def unpack():
+        decoder = zstandard.ZstdDecompressor()
         while blocks:
-            yield from json.loads(zlib.decompress(blocks.popleft()))
+            yield from json.loads(decoder.decompress(blocks.popleft()))
 
     install(s, key[0], choices, unpack())
 

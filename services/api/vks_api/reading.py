@@ -19,6 +19,7 @@ from threading import RLock
 from sqlalchemy import Text, case, cast, func, inspect, literal, or_, select
 from sqlalchemy.orm import Bundle, defer, load_only, undefer
 
+from .read_metrics import stage
 from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
 from .object_store import ObjectCatalog
 
@@ -963,6 +964,7 @@ class ReadingService:
                 cache.popitem(last=False)
             return index
 
+    @stage("selections")
     def selections(self, s, analysis, release):
         if not analysis:
             return {}, None
@@ -1121,6 +1123,22 @@ class ReadingService:
             .where(Revision.project_id == pid, Entity.project_id == pid,
                    or_(Revision.artifact_id.is_(None), Artifact.project_id == pid))
         )
+
+    def inspection_history(self, s, actor, pid, ids):
+        """Read the projected source identity and text, without hydrating sidecars."""
+        if not (s.info.get("vks_inspection_batch") and s.info.get("vks_read_only")
+                and s.bind.dialect.name == "sqlite" and all(self.permissions(s, actor, pid))):
+            return self.revision_rows(s, ids)
+        query = self._owned_revisions(pid).add_columns(
+            Revision.name, Revision.artifact_id, Revision.inline_content, Revision.external_content_hash,
+        )
+        return [
+            InspectionRevision(rid, eid, name, artifact, {}, content, external, s)
+            for batch in lookup_batches(s, ids)
+            for rid, eid, name, artifact, content, external in s.execute(
+                query.where(Revision.id.in_(batch)).execution_options(yield_per=64)
+            )
+        ]
 
     def inspection_rows(self, s, actor, pid, selections, *, documents_only=False):
         """Read just the selected text corpus. Restricted scopes use the policy reader."""
@@ -2058,7 +2076,7 @@ class ReadingService:
             statement = statement.add_columns(Revision.artifact_id, embeds, descriptor_fields).outerjoin(
                 ObjectCatalog, ObjectCatalog.hash == key
             )
-            rows = s.execute(statement.execution_options(yield_per=256))
+            rows = s.execute(statement.execution_options(yield_per=64))
             for (
                 rid,
                 eid,

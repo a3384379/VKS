@@ -8,7 +8,6 @@ from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import Depends, Header, Query, Request
-from PIL import Image
 from pydantic import Field, model_validator
 from sqlalchemy import select
 
@@ -617,6 +616,8 @@ def _checked_object(service, artifact, limit):
 
 
 def _thumbnail(raw, max_width):
+    from PIL import Image
+
     try:
         with Image.open(BytesIO(raw), formats=["PNG"]) as source:
             if source.width * source.height > 24_000_000 or getattr(source, "is_animated", False):
@@ -659,6 +660,8 @@ def _job_target(service, s, job, actor):
 
 
 def prepare_preview(service, jid, actor, cancelled):
+    from PIL import Image
+
     from services.browser_runner.preview import render_preview
     from services.browser_runner.runner import CaptureError
 

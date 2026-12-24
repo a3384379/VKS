@@ -10,8 +10,6 @@ from pathlib import PurePosixPath
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
-from bs4 import BeautifulSoup
-from markdownify import MarkdownConverter
 
 from packages.analyzers.document_references import html_attribute_value, html_href_span
 from packages.analyzers.offline_prototype import PROTOTYPE, _inflate, _scripts, offline_bundle
@@ -76,6 +74,8 @@ def inventory(html, route="/", frame_path=None):
 
 def inventory_report(html, route="/", frame_path=None):
     """Describe only source-declared controls, including omitted inventory counts."""
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(html, "html.parser")
     id_counts = Counter(node["id"] for node in soup.select("[id]"))
     title = soup.title.get_text().strip() if soup.title else ""
@@ -160,6 +160,9 @@ def inventory_report(html, route="/", frame_path=None):
 
 
 def html_markdown(raw, name, reference_metadata=None):
+    from markdownify import MarkdownConverter
+    from bs4 import BeautifulSoup
+
     source = text(raw)
     soup = BeautifulSoup(source, "html.parser")
     for node in soup(["script", "style", "noscript", "iframe", "object", "embed", "template"]):

@@ -2,6 +2,8 @@
 
 from collections import defaultdict
 from itertools import batched
+from operator import itemgetter
+from struct import Struct
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
@@ -10,15 +12,21 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from ..object_store import CorruptObject, ObjectCatalog
 from .models import ObjectEdge, ObjectLinkSet
 
-HASH_BYTES = 32
+_HASH = Struct("32s")
+HASH_BYTES = _HASH.size
+_first = itemgetter(0)
+
+
+def packed_hashes(value):
+    """Iterate fixed-width digests without per-edge Python slicing."""
+    return map(_first, _HASH.iter_unpack(value))
 
 
 def decode_children(value, *, binary=False):
     if not value or len(value) % HASH_BYTES:
         raise CorruptObject("Invalid packed object dependencies")
-    for start in range(0, len(value), HASH_BYTES):
-        child = value[start : start + HASH_BYTES]
-        yield child if binary else child.hex()
+    children = packed_hashes(value)
+    return children if binary else map(bytes.hex, children)
 
 
 def packed_edges(rows):

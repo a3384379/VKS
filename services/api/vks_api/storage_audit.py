@@ -150,7 +150,11 @@ def summarize(data_dir, *, database=None, snapshot=None, graph_dir=None, backups
                 info = entry.stat(follow_symlinks=False)
             if stat.S_ISDIR(info.st_mode):
                 with os.scandir(path) as entries:
-                    for child in sorted(entries, key=lambda item: item.name):
+                    # Keep lexicographic alias attribution, releasing each
+                    # DirEntry and its cached stat immediately after scanning.
+                    pending = sorted(entries, key=lambda item: item.name, reverse=True)
+                    while pending:
+                        child = pending.pop()
                         scan(child.path, label, child)
                 return
         except FileNotFoundError:

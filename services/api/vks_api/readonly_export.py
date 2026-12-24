@@ -19,7 +19,6 @@ from hashlib import sha256
 from html import escape
 from pathlib import Path
 
-from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from sqlalchemy import case, select
 
@@ -47,6 +46,8 @@ from .versioning.service import VersionService
 def document_images(service, s, actor, pid, revision, sections, caps, mounted_attachments=None, markdown=None,
                     *, historical=False):
     """Resolve the same exact, permission-scoped image assets as Studio."""
+    from bs4 import BeautifulSoup
+
     from .attachments import find_attachment, raster_media
 
     refs = set()

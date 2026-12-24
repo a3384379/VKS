@@ -10,7 +10,6 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 
-from bs4 import BeautifulSoup, SoupStrainer
 from markdown_it import MarkdownIt
 from sqlalchemy import or_, select
 
@@ -363,6 +362,8 @@ def index_modified(s, pid, row):
 
 @lru_cache(maxsize=8192)
 def _plain(value):
+    from bs4 import BeautifulSoup
+
     rendered = MarkdownIt("commonmark").renderInline(value)
     return " ".join(BeautifulSoup(rendered, "html.parser").get_text().split())
 
@@ -444,6 +445,8 @@ class _AnchoredHeadings(HTMLParser):
 
 
 def _headings(raw, *, article_id=""):
+    from bs4 import BeautifulSoup
+
     if not article_id:
         outline = _AnchoredHeadings()
         outline.feed(raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw)
@@ -482,6 +485,8 @@ def _headings(raw, *, article_id=""):
 
 def _sources(raw, fmt, default_path):
     """Parse immutable source bytes; never call or infer source script functions."""
+    from bs4 import BeautifulSoup, SoupStrainer
+
     if fmt in {"charge-handbook", "standalone-handbook"}:
         envelope = _scripts(raw, {HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"})
         if HANDBOOK in envelope:

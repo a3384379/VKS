@@ -12,7 +12,6 @@ from pathlib import PurePosixPath
 from types import SimpleNamespace
 from urllib.parse import quote, unquote
 
-from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from markdown_it.helpers import parseLinkDestination
 from markdown_it.rules_block import table
@@ -461,6 +460,8 @@ class _StaticHTML(HTMLParser):
         self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        from bs4 import BeautifulSoup
+
         if self.literal:
             if tag in self.literal:
                 del self.literal[len(self.literal) - 1 - self.literal[::-1].index(tag) :]
@@ -486,6 +487,8 @@ class _StaticHTML(HTMLParser):
 
 
 def _anchor_html(content):
+    from bs4 import BeautifulSoup
+
     if not re.match(r"^\s*<a\b", content, flags=re.IGNORECASE):
         return None
     return BeautifulSoup(content, "html.parser").find("a")
@@ -495,6 +498,8 @@ def extract(
     markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=False, previous_syntax=False, locators=None,
     wiki=True,
 ):
+    from bs4 import BeautifulSoup
+
     parser = MarkdownIt("commonmark", {"store_labels": True})
     if not legacy:
         parser.use(footnote_plugin, inline=False)

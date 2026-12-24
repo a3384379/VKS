@@ -247,6 +247,14 @@ class GraphReadFacts:
                     LIMIT 1024
                 )
             )"""))
+        # Many immutable roots share entity and revision IDs. Pool their
+        # strings only for this bounded read, never across projects or actors.
+        identifiers = {}
+
+        def remember(root, entity, revision):
+            entries = self.selections.setdefault(root, {})
+            entries[identifiers.setdefault(entity, entity)] = identifiers.setdefault(revision, revision)
+
         rows = s.execute(stmt, {"ids": canonical(sorted(missing))}) if missing else ()
         for release, commit, retention, purged, *proof in rows:
             self.releases[release.id] = (release, commit, retention)
@@ -257,7 +265,9 @@ class GraphReadFacts:
                 if proof:
                     root = release.root_hash
                     entries = json.loads(proof[0])
-                    self.selections.setdefault(root, {}).update(entries)
+                    self.selections.setdefault(root, {})
+                    for entity, revision in entries:
+                        remember(root, entity, revision)
                     self.prefetched_roots.add(root)
                     if len(entries) < 1024:
                         self.complete_roots.add(root)
@@ -271,7 +281,7 @@ class GraphReadFacts:
                 WHERE project=:project AND root IN (SELECT value FROM json_each(:roots))
                 LIMIT 50000
             """), {"project": self.project, "roots": canonical(sorted(pending))}):
-                self.selections.setdefault(root, {})[entity] = revision
+                remember(root, entity, revision)
                 loaded += 1
             if loaded < 50000:
                 self.complete_roots.update(pending)

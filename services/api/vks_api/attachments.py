@@ -10,7 +10,6 @@ from urllib.parse import quote, unquote, urlsplit
 
 from fastapi import Depends, Request
 from fastapi.responses import Response
-from PIL import Image
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 
@@ -172,6 +171,8 @@ def find_attachment(s, revision, path, attachment_ids=None):
 
 def raster_media(raw, expected=None):
     """Raster decode/size validation shared by browser reading and HTML export."""
+    from PIL import Image
+
     try:
         with Image.open(BytesIO(raw)) as image:
             media = RASTER_TYPES.get(image.format)

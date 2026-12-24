@@ -385,7 +385,7 @@ class Projections:
         slot = self._slot(kind, key)
         temporary = None
         try:
-            binary = isinstance(value, (bytes, bytearray))
+            binary = isinstance(value, (bytes, bytearray, memoryview))
             if binary:
                 data = value
             else:
