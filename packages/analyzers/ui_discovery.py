@@ -4,7 +4,6 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import PurePosixPath
 import re
-from bs4 import BeautifulSoup, Tag
 
 KEY = re.compile(r"[a-z][a-z0-9._-]{0,95}\Z")
 SAFE_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*\Z")
@@ -12,6 +11,8 @@ OMITTED = {"script", "style", "iframe", "object", "embed", "template", "noscript
 
 
 def visible(tag):
+    from bs4 import Tag
+
     for node in [tag, *tag.parents]:
         if not isinstance(node, Tag):
             continue
@@ -25,6 +26,8 @@ def visible(tag):
 
 
 def discover(artifacts, texts):
+    from bs4 import BeautifulSoup
+
     pages, actions, issues = [], [], []
 
     def gap(path, message):

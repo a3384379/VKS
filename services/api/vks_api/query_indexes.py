@@ -78,6 +78,10 @@ def install_storage_reads(connection):
         ON analysis_set_entity(1)""")
     connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_vks_storage_sizes
         ON v5_object_catalog(state, hash, location, raw_size, stored_size)""")
+    # The retained walk needs hash order. Instance totals only need a
+    # sequential, grouped scan, without hash keys or a temporary sort.
+    connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_vks_storage_rollup
+        ON v5_object_catalog(state, location, raw_size, stored_size)""")
     connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS storage_read_epoch (
         id INTEGER PRIMARY KEY CHECK (id=1), token TEXT NOT NULL)""")
     connection.exec_driver_sql("INSERT OR IGNORE INTO storage_read_epoch VALUES (1, hex(randomblob(16)))")

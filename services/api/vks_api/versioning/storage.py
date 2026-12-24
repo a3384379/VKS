@@ -16,6 +16,7 @@ from time import time
 
 from sqlalchemy import delete, func, select, text
 
+from ..read_metrics import stage
 from ..jobs import Checkpoint
 from ..models import (
     Artifact,
@@ -189,9 +190,8 @@ class _DigestQueue:
         self.heads[bucket] = len(self.links)
 
     def _stream_sizes(self, s, start):
-        from struct import iter_unpack
         from ..object_store import CorruptObject
-        from .object_links import decode_children
+        from .object_links import decode_children, packed_hashes
 
         offset, batch, error = start, [], None
 
@@ -207,7 +207,7 @@ class _DigestQueue:
             if not batch and offset < len(self.data):
                 # Sort only the next window to keep catalogue lookups local.
                 end = min(len(self.data), offset + 32768 * 32)
-                batch.extend(key for key, in iter_unpack("32s", memoryview(self.data)[offset:end]))
+                batch.extend(packed_hashes(memoryview(self.data)[offset:end]))
                 batch.sort(reverse=True)
                 offset = end
             return batch.pop().hex() if batch else None
@@ -491,6 +491,7 @@ class StorageService:
                 cache.put("disk", key, report)
             return report
 
+    @stage("instance_storage")
     def summary(self, actor):
         _owner(self.service, actor)
         import os
@@ -603,6 +604,7 @@ class StorageService:
         with self.service.projections.accounting:
             return self._walk_retained(s, pid, epoch, roots)
 
+    @stage("walk_retained")
     def _walk_retained(self, s, pid, epoch, roots):
         marker = s.info.get("retained_marker")
         cache = self.service.projections
@@ -616,8 +618,10 @@ class StorageService:
                     saved_epoch, saved_roots, totals, saved_marker = json.loads(bytes(data[end:-4]))
                     if set(saved_roots) <= roots and totals["objects"] * 32 == end:
                         restored = _DigestQueue()
-                        for offset in range(0, end, 32):
-                            restored.add(bytes(data[offset:offset + 32]))
+                        from .object_links import packed_hashes
+
+                        for digest in packed_hashes(data[:end]):
+                            restored.add(digest)
                         prior = pid, saved_epoch, frozenset(saved_roots), restored, totals, tuple(saved_marker)
             del data
         extend = prior and prior[0] == pid and prior[2] <= roots

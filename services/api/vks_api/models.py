@@ -29,7 +29,31 @@ def external_text(session, key):
 
     if session is None or "vks_objects" not in session.info:
         raise CorruptObject("External text requires the instance's object store")
-    return session.info["vks_objects"].read(key, session=session).decode("utf-8")
+    info = session.info
+    if not (info.get("vks_read_only") and info.get("vks_inspection_batch")):
+        return info["vks_objects"].read(key, session=session).decode("utf-8")
+
+    # Evidence alignment revisits immutable chapters. Keep verified text only
+    # inside this read snapshot, never across transactions or permission checks.
+    from collections import OrderedDict
+    from sys import getsizeof
+
+    texts = info.get("vks_inspection_texts")
+    if texts is None:
+        texts = info["vks_inspection_texts"] = OrderedDict()
+    if key in texts:
+        texts.move_to_end(key)
+        return texts[key]
+    value = info["vks_objects"].read(key, session=session).decode("utf-8")
+    size = getsizeof(value)
+    budget = 512 * 1024
+    if size <= budget:
+        used = info.get("vks_inspection_text_bytes", 0)
+        while used + size > budget or len(texts) >= 128:
+            used -= getsizeof(texts.popitem(last=False)[1])
+        texts[key] = value
+        info["vks_inspection_text_bytes"] = used + size
+    return value
 
 
 def payload_text(inline, external):

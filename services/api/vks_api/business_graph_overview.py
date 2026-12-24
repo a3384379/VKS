@@ -7,6 +7,7 @@ from functools import cache, partial
 
 from sqlalchemy import select
 
+from .read_metrics import stage
 from .business_graph_contracts import (
     GraphAssessmentState,
     GraphDirectory,
@@ -208,6 +209,7 @@ def compare_statuses(saved, current):
     )
 
 
+@stage("gap_overview")
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
                  summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
                  invalidation_sink=None, include_checklist=True, include_assessments=True, expand_evidence=True):
@@ -494,7 +496,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     proposal, _ = files(record["release_id"], plan.key)
                     inputs.extend(ref for ref in proposal.graph.evidence if ref.key in required)
                     inputs.extend(supplement_refs(record))
-            prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids(), aid=aid)
+            prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids())
 
         @cache
         def current_sources():

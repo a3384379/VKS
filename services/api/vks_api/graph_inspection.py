@@ -1,45 +1,60 @@
 """Business completeness checks on the same authorized scenes Studio actually displays."""
 
 import re
-import zlib
 from collections import Counter
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
+import zstandard
 from pydantic import Field, model_validator
 
+from .read_metrics import stage
 from .business_graph_contracts import GraphKey, GraphRecord, GraphWorkspaceCheck
 from .business_graph_generation import GraphGenerationScope
 from .business_graph_overview import gap_overview, workspace_checks
 from .graph_read_facts import read_facts
 from .graph_evolution import GraphEvolution
 from .graph_outcomes import MUTATION, TASK, OutcomeSources, action_step
+from .read_blocks import BlockEncoder
 
 Focus = Literal["data_changes", "downstream_impact", "business_closure", "exception_handling",
                 "conditions", "evidence", "entry", "validation", "processing", "relations", "state"]
 FindingType = Literal["graph_missing", "evidence_needed", "incomplete_flow", "review", "improvement"]
 
 
+def _citations(scenes):
+    for scene in scenes:
+        for item in scene.evidence:
+            yield str(item.document_revision_id), str(item.section_revision_id), item.claim
+
+
 class InspectionScenes:
     """Only a single module needs live display models during the summary pass."""
 
     def __init__(self):
+        self.compressor = BlockEncoder()
         self.groups = {}
+        self.citations = {}
 
     def __setitem__(self, key, scenes):
-        self.groups[key] = [zlib.compress(scene.model_dump_json().encode(), 1) for scene in scenes]
+        # Keep only projected citation identities for the stale-reference pass.
+        # Rehydrate the full models once, when their module is inspected.
+        self.citations[key] = tuple(dict.fromkeys(_citations(scenes)))
+        self.groups[key] = [self.compressor.compress(scene.model_dump_json().encode()) for scene in scenes]
 
     @staticmethod
     def _restore(group):
         from .business_graph_contracts import GraphScenarioResult
 
-        return [GraphScenarioResult.model_validate_json(zlib.decompress(raw)) for raw in group]
+        decoder = zstandard.ZstdDecompressor()
+        return [GraphScenarioResult.model_validate_json(decoder.decompress(raw)) for raw in group]
 
     def get(self, key, default):
         return self._restore(self.groups[key]) if key in self.groups else default
 
     def pop(self, key, default):
+        self.citations.pop(key, None)
         return self._restore(self.groups.pop(key)) if key in self.groups else default
 
 
@@ -108,16 +123,15 @@ def reference(ref):
                      document=ref.document_label, section=ref.label, quote=ref.claim[:280])
 
 
-def citation_updates(graphs, s, scenes, corpus, sources):
+def citation_updates(graphs, s, actor, pid, citations, corpus, sources):
     """Resolve only already projected citations against authorized current document members."""
     from .graph_evolution_repairs import same_citation_context, unique_passage
 
-    stale = {(str(e.document_revision_id), str(e.section_revision_id), e.claim)
-             for scene in scenes for e in scene.evidence
-             if (str(e.document_revision_id), str(e.section_revision_id)) not in corpus.sections}
+    stale = {ref for ref in citations if ref[:2] not in corpus.sections}
     if not stale:
         return {}
-    old = {r.id: r for r in graphs.reading.revision_rows(s, {rid for d, c, _ in stale for rid in (d, c)})}
+    ids = {rid for d, c, _ in stale for rid in (d, c)}
+    old = {r.id: r for r in graphs.reading.inspection_history(s, actor, pid, ids)}
     graphs.reading.preload_document_bodies(s, (old[c] for _, c, _ in stale if c in old))
     members = {(doc.entity_id, entity.id): (doc, section) for doc, entity, section in sources}
     updates = {}
@@ -304,6 +318,7 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
         return inspect_projection(graphs, s, actor, pid, form, overview, scenes, plan=plan)
 
 
+@stage("inspect_projection")
 def inspect_projection(graphs, s, actor, pid, form, overview, scenes, *, plan=False):
     from .business_graphs import missing
 
@@ -330,8 +345,11 @@ def inspect_projection(graphs, s, actor, pid, form, overview, scenes, *, plan=Fa
     corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
                             {module.module_label for module in page}, include_hints=plan)
     destinations = [(row.graph_key, row.module_label, scene.key) for row in overview.modules for scene in row.scenarios]
-    visible = (scene for module in page for scene in scenes.get(module.graph_key, []))
-    updates = citation_updates(graphs, s, visible, corpus, sources)
+    if isinstance(scenes, InspectionScenes):
+        visible = (ref for module in page for ref in scenes.citations.get(module.graph_key, ()))
+    else:
+        visible = _citations(scene for module in page for scene in scenes.get(module.graph_key, []))
+    updates = citation_updates(graphs, s, actor, pid, visible, corpus, sources)
     del sources
     # Only management_summary owns a disposable scene dictionary.
     consume = s.info.get("vks_inspection_batch") and not plan and form.summary

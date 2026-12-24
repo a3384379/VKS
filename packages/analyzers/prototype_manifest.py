@@ -6,7 +6,6 @@ from itertools import combinations
 from pathlib import PurePosixPath
 from zipfile import ZipFile
 
-from PIL import Image
 
 from .cancellation import checkpoint
 from .vks_ingest import BundleError, _entity, _fail, canonical_json, safe_path, source_digest
@@ -26,6 +25,8 @@ def _intersects(first, second):
 
 
 def _check_image(state, artifacts, source_key):
+    from PIL import Image
+
     surface = state["surface"]
     path = safe_path(surface["artifactPath"])
     art = artifacts.get(path)
@@ -56,6 +57,8 @@ def _check_image(state, artifacts, source_key):
 
 def uploaded_png_bundle(raw, filename, project_key, baseline_key):
     """Declare a standalone PNG as a one-state prototype with its original bytes."""
+    from PIL import Image
+
     path = safe_path(f"views/{filename}")
     try:
         with Image.open(BytesIO(raw), formats=["PNG"]) as image:

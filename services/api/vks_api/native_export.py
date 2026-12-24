@@ -14,7 +14,6 @@ import threading
 from collections import OrderedDict
 from urllib.parse import unquote, urljoin, urlsplit
 
-from bs4 import BeautifulSoup
 
 from packages.analyzers.offline_prototype import HANDBOOK, _inflate, _scripts
 from packages.analyzers.vks_ingest import BundleError, safe_path
@@ -26,6 +25,8 @@ from .service import sha
 
 
 def _active_html(raw):
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(raw, "html.parser")
     return bool(
         soup.find("script", src=True)
@@ -57,6 +58,8 @@ def _local_path(base, reference):
 
 
 def _static_pages(raw, fmt, default_path):
+    from bs4 import BeautifulSoup
+
     envelope = _scripts(raw, {"vks-site": "application/json"})
     if "vks-site" in envelope:
         items = json.loads(envelope.get("vks-site", "{}"))
@@ -137,6 +140,8 @@ def _static_pages(raw, fmt, default_path):
 
 
 def _handbook_page(raw):
+    from bs4 import BeautifulSoup
+
     packed = _scripts(raw, {HANDBOOK: "application/octet-stream", "fh-pack-meta": "application/json"})
     if HANDBOOK in packed:
         raw = _inflate(packed[HANDBOOK], handbook=True)

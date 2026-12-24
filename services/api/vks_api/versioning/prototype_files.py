@@ -12,7 +12,6 @@ from io import BytesIO
 from threading import Lock
 from urllib.parse import unquote, urlsplit
 
-from bs4 import BeautifulSoup
 
 from .. import material_site
 from ..object_store import CorruptObject
@@ -36,6 +35,8 @@ def _file_role(media):
 
 
 def _urls(role, raw):
+    from bs4 import BeautifulSoup
+
     if role == "stylesheet":
         return [left or right for left, right in CSS_URLS.findall(raw.decode("utf-8-sig", errors="replace"))]
     if role != "page":

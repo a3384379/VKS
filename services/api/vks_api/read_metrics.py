@@ -1,8 +1,10 @@
 """Bounded, opt-in per-route samples. Never retain SQL text, payloads, IDs or URL parameters."""
 import os
+import sys
+from functools import wraps
 from collections import Counter, deque
 from contextvars import ContextVar
-from time import monotonic, perf_counter, process_time
+from time import monotonic, perf_counter, process_time, thread_time
 
 from sqlalchemy import event
 
@@ -13,6 +15,29 @@ def observe(name, amount=1):
     sample = current.get()
     if sample is not None:
         sample[name] += amount
+
+
+def stage(name):
+    """Time synchronous stages including cursor iteration, even on failure."""
+    def decorate(fn):
+        @wraps(fn)
+        def measured(*args, **kwargs):
+            sample = current.get()
+            if sample is None:
+                return fn(*args, **kwargs)
+            wall, cpu = perf_counter(), thread_time()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                sample[name + "_ms"] += (perf_counter() - wall) * 1000
+                sample[name + "_thread_ms"] += (thread_time() - cpu) * 1000
+                if sys.platform in ("linux", "darwin"):
+                    import resource
+
+                    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                    sample[name + "_process_peak_kib"] = peak // 1024 if sys.platform == "darwin" else peak
+        return measured
+    return decorate
 
 
 class ReadMetrics:

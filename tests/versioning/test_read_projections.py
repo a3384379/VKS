@@ -610,3 +610,147 @@ def test_busy_snapshot_pool_uses_live_grants_and_releases_slots(materials):
         assert web.get(path).status_code in (403, 404)
     assert service.engine.pool.checkedout() == 0
     assert web.get(path).status_code in (403, 404)
+
+
+def test_inspection_text_reuse_is_bounded_and_snapshot_local(materials, monkeypatch):
+    from vks_api.models import external_text
+    from vks_api.object_store import CorruptObject
+
+    _, service, *_ = materials
+    reader = ReadingService(service)
+    calls = []
+
+    def read(key, *, session):
+        calls.append(key)
+        if key == "bad":
+            raise CorruptObject("bad")
+        return b"x" * (600000 if key == "large" else 1)
+
+    monkeypatch.setattr(service.objects, "read", read)
+    with reader.db() as s:
+        s.info["vks_inspection_batch"] = True
+        for _ in range(2):
+            assert external_text(s, "small") == "x"
+            assert len(external_text(s, "large")) == 600000
+            with pytest.raises(CorruptObject):
+                external_text(s, "bad")
+        assert calls.count("small") == 1
+        assert calls.count("bad") == calls.count("large") == 2
+        for i in range(128):
+            external_text(s, str(i))
+        assert "small" not in s.info["vks_inspection_texts"]
+        external_text(s, "small")
+    with reader.db() as s:
+        s.info["vks_inspection_batch"] = True
+        external_text(s, "small")
+    with service.db() as s:
+        s.info["vks_inspection_batch"] = True
+        external_text(s, "small")
+        external_text(s, "small")
+    assert calls.count("small") == 5
+
+
+def test_inspection_history_checks_project_and_uses_policy_fallback(materials, monkeypatch):
+    _, service, owner, manager, ((pid, aid), _) = materials
+    cases.install(service, owner, manager, pid, aid)
+    rid = cases.selected(service, owner, pid, aid)["documents"][0]["revision_id"]
+    reader = ReadingService(service)
+    with reader.db() as s:
+        s.info["vks_inspection_batch"] = True
+        assert [r.id for r in reader.inspection_history(s, owner, pid, {rid})] == [rid]
+        monkeypatch.setattr(reader, "permissions", lambda *args: (True, True))
+        assert not reader.inspection_history(s, owner, "other", {rid})
+        monkeypatch.setattr(reader, "permissions", lambda *args: (True, False))
+        fallback = object()
+        monkeypatch.setattr(reader, "revision_rows", lambda *args: fallback)
+        assert reader.inspection_history(s, manager, pid, {rid}) is fallback
+
+
+def test_packed_dependency_validation_is_shared():
+    from vks_api.object_store import CorruptObject
+    from vks_api.versioning.object_links import decode_children
+
+    raw = bytes(range(64))
+    assert list(decode_children(raw)) == [raw[:32].hex(), raw[32:].hex()]
+    assert list(decode_children(memoryview(raw), binary=True)) == [raw[:32], raw[32:]]
+    for invalid in (b"", raw[:-1], raw + b"x"):
+        with pytest.raises(CorruptObject):
+            list(decode_children(invalid, binary=True))
+
+
+def test_read_stage_samples_are_opt_in_and_do_not_capture_inputs():
+    from collections import Counter
+
+    from vks_api.read_metrics import current, stage
+
+    @stage("probe")
+    def fail(secret):
+        raise ValueError(secret)
+
+    sample = Counter()
+    token = current.set(sample)
+    try:
+        with pytest.raises(ValueError):
+            fail("private")
+    finally:
+        current.reset(token)
+    assert sample["probe_ms"] >= 0 and "probe_thread_ms" in sample
+    assert set(sample) <= {"probe_ms", "probe_thread_ms", "probe_process_peak_kib"}
+    previous = sample.copy()
+    with pytest.raises(ValueError):
+        fail("private")
+    assert previous == sample
+
+
+def test_storage_rollup_uses_compact_covering_index(materials):
+    _, service, *_ = materials
+    with service.engine.connect() as conn:
+        plan = [row[-1] for row in conn.exec_driver_sql(
+            "EXPLAIN QUERY PLAN SELECT state, location, count(*), sum(raw_size), sum(stored_size) "
+            "FROM v5_object_catalog GROUP BY state, location"
+        )]
+    assert any("COVERING INDEX ix_vks_storage_rollup" in step for step in plan)
+    assert not any("TEMP B-TREE" in step for step in plan)
+
+
+def test_corpus_stream_releases_full_windows_and_never_publishes_partial_data(monkeypatch):
+    from types import SimpleNamespace
+
+    from vks_api import read_corpus
+
+    session = SimpleNamespace(info={})
+    choices = {str(i): str(i) for i in range(65)}
+    read_corpus.collect(session, ("project", "analysis"), choices)
+    pending = session.info["vks_collect_corpus"]
+    for key in choices:
+        read_corpus.observe(session, (key, key, "section", key, key, None, {}, {}, "正文" + key, None))
+    assert len(pending.window) == 1 and len(pending.blocks) == 1
+    assert all(row[-2:] == (None, None) for row in pending.rows)
+    monkeypatch.setattr(pending.encoder, "compress", lambda _: b"x" * (8 * 1024 * 1024))
+    pending.flush()
+    assert not pending.blocks and not pending.window
+
+
+def test_large_index_buffers_survive_eviction_and_mapping_failure(materials, monkeypatch):
+    import mmap
+    from collections import deque
+
+    from vks_api.read_blocks import assemble
+
+    _, service, *_ = materials
+    pieces = [b"a" * 200000, b"b" * 100000]
+    data = assemble(deque(pieces))
+    expected = b"".join(pieces)
+    cache = service.projections
+    cache.put("bm25-v2", "large", data)
+    assert bytes(cache.get("bm25-v2", "large", binary=True)) == expected
+    active = memoryview(data)[199999:200001]
+    del data
+    (cache.root / cache._slot("bm25-v2", "large")).unlink()
+    assert bytes(active) == b"ab"
+
+    def unavailable(*args):
+        raise OSError("anonymous mappings unavailable")
+
+    monkeypatch.setattr(mmap, "mmap", unavailable)
+    assert assemble(deque(pieces)) == expected
