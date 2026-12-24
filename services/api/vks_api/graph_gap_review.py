@@ -341,10 +341,20 @@ def same_question(before, after, key):
     return all(before[i].get(key) == after[i].get(key) for i in (0, 2, 3, 4))
 
 
+_COVERAGE_MESSAGES = {
+    "unsupported_quote": "每条引文均须提供有效且一致的业务依据",
+    "specification": "引文需覆盖问题列出的全部对象和要求的细节",
+    "server_validation": "引文需明确服务端对所问业务对象执行的校验",
+    "recovery": "引文需说明所问的异常后回查操作及适用的服务端处理",
+    "requirement": "引文需对应所问的业务条件、操作或度量",
+    "non_business": "引文中含不能支持本题的非业务内容",
+}
+
+
 _DIAGNOSTIC_FIELDS = (
     "citation_index", "evidence_id", "fact_issue", "actual_length", "allowed_length",
     "first_issue", "correction_attempted", "correction_failure_reason", "chapter_id",
-    "quote_start", "quote_end", "measurement_index", "measurement_kind", "measurement_mismatch",
+    "quote_start", "quote_end", "measurement_index", "measurement_kind", "measurement_mismatch", "coverage_issue",
 )
 
 
@@ -753,18 +763,28 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             pair = []
             model_conflict = decision["answerability"] == "conflicting"
             if decision["answerability"] == "answerable":
-                issue = rejection(item["question"], quotes, target=item["target"], passages=index.excerpts, conflicts=pair)
+                diagnostics = {}
+                issue = rejection(item["question"], quotes, target=item["target"], passages=index.excerpts,
+                                  conflicts=pair, diagnostics=diagnostics)
                 if issue == "conflict":
                     decision["answerability"] = "conflicting"
                     decision["reason"] = "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。"
                 elif issue:
                     error = ReplyRejected("insufficient_support", "引文未覆盖问题要求的业务对象、条件或操作。")
-                    from .graph_answer_coverage import classify, requirement_supported, requirements, sentences
+                    from .graph_answer_coverage import (
+                        _normalize,
+                        classify,
+                        requirement_supported,
+                        requirements,
+                        sentences,
+                    )
 
-                    facts = [(line, classify(line)) for q in quotes for line in sentences(q)]
+                    facts = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
+                    error.details.update(diagnostics)
+                    reason = diagnostics["coverage_issue"]
                     missing = [need.scope + need.subject for need in requirements(item["question"])
-                               if not requirement_supported(need, facts)]
-                    error.details["missing_requirements"] = missing or [item["missing"]]
+                               if reason == "requirement" and not requirement_supported(need, facts)]
+                    error.details["missing_requirements"] = missing or [_COVERAGE_MESSAGES[reason]]
                     # When all focused originals are present, a failed coverage check
                     # describes the material set. Do not infer this from an unrelated
                     # model selection, a mismatched measurement or a prior proof.
@@ -778,7 +798,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
                         raise error
                     receipt.citation_issue = "insufficient_support"
                     decision.update(answerability="insufficient", quotes=[],
-                                    reason="原文仍未说明：" + "、".join(error.details["missing_requirements"])[:360])
+                                    reason="引文校验未通过：" + "、".join(error.details["missing_requirements"])[:360])
                     members = []
             elif model_conflict:
                 pair = find_conflict(quotes, quotes)

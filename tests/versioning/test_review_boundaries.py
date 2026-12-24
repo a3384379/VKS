@@ -308,3 +308,23 @@ def test_joint_recovery_binds_server_action_to_requested_object():
     assert rejection(question, ["事务内重新查询包裹明细。", read]) is None
     assert rejection(question, ["后端写入发票明细。", read]) == "insufficient"
     assert rejection(question, ["后端不保存包裹明细。", read]) == "insufficient"
+
+
+def test_validation_specification_is_not_a_post_failure_lookup():
+    question = QUESTION.replace("校验", "复核")
+    assert rejection(question, REFERENCES[:3]) is None
+    for index in range(3):
+        diagnostics = {}
+        assert rejection(question, REFERENCES[:index] + REFERENCES[index + 1:3],
+                         diagnostics=diagnostics) == "insufficient"
+        assert diagnostics == {"coverage_issue": "specification"}
+    server = "服务端" + question
+    assert rejection(server, REFERENCES[:3]) == "insufficient"
+    assert rejection(server, [*REFERENCES[:3], "服务端校验仓库和渠道是否匹配。"]) is None
+    assert rejection(server, [*REFERENCES[:3], "服务端校验发票金额。"]) == "insufficient"
+    for explicit in (question.replace("失败处置", "失败处置和失败后回查"),
+                     question.replace("运单复核", "运单失败后复核")):
+        assert rejection(explicit, REFERENCES[:3]) == "insufficient"
+    diagnostics = {}
+    assert rejection(question, [*REFERENCES[:3], "仍需补充相关资料。"], diagnostics=diagnostics) == "insufficient"
+    assert diagnostics == {"coverage_issue": "unsupported_quote"}

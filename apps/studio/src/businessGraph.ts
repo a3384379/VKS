@@ -253,6 +253,7 @@ export type GraphGapItem = {
   status?: GraphGapStatus;
   assessment_state?: {
     assessment_id: string | null;
+    stale_reasons?: ("question_changed" | "evidence_changed" | "model_changed" | "model_unavailable")[];
     origin: "service_model" | "external_agent" | "manual" | "legacy";
     answerability: "answerable" | "insufficient" | "conflicting" | "unknown";
     validity: "current" | "stale" | "unavailable" | "unknown";

@@ -138,12 +138,29 @@ def _input_fingerprint(question, evidence, evaluator, config):
     return sha(canonical([question, [_ref_signature(ref) for ref in evidence], evaluator, config]))
 
 
-def matches_model_inputs(receipt, gap, supporting, items, config):
-    """Compare exact checked inputs independently of the draft selection counter."""
-    return receipt["origin"] == "service_model" and receipt["input_fingerprint"] == _input_fingerprint(
-        _question_fingerprint(gap, supporting), [item["source"] for item in items],
-        EVALUATOR_VERSION, model_fingerprint(config),
-    )
+def matches_model_inputs(service, s, actor, pid, receipt, gap, supporting, items, config):
+    """Only reuse a current assessment for the same ordered, checked model inputs."""
+    if receipt["origin"] != "service_model" or receipt["validity"] != "current":
+        return False
+    question = _question_fingerprint(gap, supporting)
+    model = model_fingerprint(config)
+    sources = [item["source"] for item in items]
+    if any(item["quote"] != item["source"].get("quote") for item in items):
+        return False
+    expected = _input_fingerprint(question, sources, EVALUATOR_VERSION, model)
+    if receipt["input_fingerprint"] == expected:
+        return True
+    # A new selection can reissue revision IDs. Verify the original fingerprint
+    # before comparing the authorized replacement of every input, in order.
+    record = _stored_receipt(service, s, actor, pid, receipt["assessment_id"])
+    original = record["used_evidence"]
+    if (len(original) != len(sources) or receipt["input_fingerprint"] !=
+            _input_fingerprint(question, original, EVALUATOR_VERSION, model)):
+        return False
+    _authorize_receipt_inputs(service, s, actor, pid, record)
+    effective = []
+    _current_refs(service, s, actor, pid, original, effective=effective)
+    return expected == _input_fingerprint(question, effective, EVALUATOR_VERSION, model)
 
 
 def _checkpoint_event(s, pid, actor, pack, receipt, origin, graph_release_id):
@@ -353,7 +370,7 @@ def _readable_revision(service, s, actor, pid, revision_id):
     return row
 
 
-def _current_refs(service, s, actor, pid, refs):
+def _current_refs(service, s, actor, pid, refs, *, effective=None):
     from .assessment_inheritance import equivalent_ref
     from .knowledge_evidence import _selected_scope
 
@@ -373,6 +390,8 @@ def _current_refs(service, s, actor, pid, refs):
                             candidate["document_revision_id"], candidate["section_revision_id"]))
                 ref = candidate
         validate_evidence_ref(service, s, actor, pid, ref, scopes=selections)
+        if effective is not None:
+            effective.append(ref)
     return [list(pair) for pair in sorted(mapped)]
 
 
@@ -449,38 +468,42 @@ def input_revisions(service, s, actor, pid, assessment_id):
     return _authorize_receipt_inputs(service, s, actor, pid, record)
 
 
-def _project_receipt(service, s, actor, pid, assessment_id, *, mapped=None):
+def _project_receipt(service, s, actor, pid, assessment_id, *, mapped=None, reasons=None):
     from .business_graph_gap_ai import gap_model_config
 
     record = _stored_receipt(service, s, actor, pid, assessment_id)
     receipt = record["receipt"]
     _authorize_receipt_inputs(service, s, actor, pid, record)
     gap, supporting = _receipt_question(service, s, actor, pid, record)
+    # An assessment can fail several independent guards. Preserve the original
+    # receipt and report only coarse causes, never model settings or source IDs.
+    failures = []
+    if _question_fingerprint(gap, supporting) != record["question"]:
+        failures.append("question_changed")
     try:
-        question = _question_fingerprint(gap, supporting)
-        if question != record["question"]:
-            raise _stale()
         replacements = _current_refs(service, s, actor, pid, record["used_evidence"])
         if mapped is not None:
             mapped.extend(replacements)
-        if receipt["origin"] == "service_model":
-            fingerprints = s.info.setdefault("vks_receipt_models", {}) if s.info.get("vks_read_only") else {}
-            key = actor, pid
+    except DomainError as error:
+        if error.code not in {"VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND", "VKS_EVIDENCE_STALE", "VKS_INVALID_INPUT"}:
+            raise
+        failures.append("evidence_changed")
+    if receipt["origin"] == "service_model":
+        fingerprints = s.info.setdefault("vks_receipt_models", {}) if s.info.get("vks_read_only") else {}
+        key = actor, pid
+        try:
             if key not in fingerprints:
                 fingerprints[key] = model_fingerprint(gap_model_config(service, actor, pid, session=s))
-            model = fingerprints[key]
-            if model != receipt["model_config_fingerprint"]:
-                raise _stale()
-    except DomainError as error:
-        if error.code in {
-            "VKS_TARGET_UNAVAILABLE",
-            "VKS_NOT_FOUND",
-            "VKS_EVIDENCE_STALE",
-            "VKS_MODEL_NOT_CONFIGURED",
-            "VKS_INVALID_INPUT",
-        }:
-            return dict(receipt, validity="stale")
-        raise
+            if fingerprints[key] != receipt["model_config_fingerprint"]:
+                failures.append("model_changed")
+        except DomainError as error:
+            if error.code not in {"VKS_MODEL_NOT_CONFIGURED", "VKS_INVALID_INPUT"}:
+                raise
+            failures.append("model_unavailable")
+    if failures:
+        if reasons is not None:
+            reasons[assessment_id] = failures
+        return dict(receipt, validity="stale")
     return receipt
 
 
@@ -504,7 +527,7 @@ def require_current_assessment(service, s, actor, pid, assessment_id, *, target=
     return receipt
 
 
-def latest_assessments(service, s, actor, pid, subjects, mappings=None):
+def latest_assessments(service, s, actor, pid, subjects, mappings=None, reasons=None):
     """Find the newest authorized receipt for each exact subject, across its full history."""
     graph = Artifact.metadata_json["graph_key"].as_string()
     gap = Artifact.metadata_json["gap_key"].as_string()
@@ -532,7 +555,7 @@ def latest_assessments(service, s, actor, pid, subjects, mappings=None):
                 if key in pending:
                     try:
                         mapped = [] if mappings is not None else None
-                        found[key] = _project_receipt(service, s, actor, pid, rid, mapped=mapped)
+                        found[key] = _project_receipt(service, s, actor, pid, rid, mapped=mapped, reasons=reasons)
                         if mappings is not None:
                             mappings[rid] = mapped
                     except DomainError as error:
@@ -552,7 +575,8 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
         (target.release.id, target.graph_key, gap.key): gap
         for target in targets for gap in target.gaps if gap.assessment_state is None
     }
-    assessments = latest_assessments(service, s, actor, pid, by_key, mappings)
+    reasons = {}
+    assessments = latest_assessments(service, s, actor, pid, by_key, mappings, reasons)
     from .assessment_inheritance import pinned_receipt
 
     for target in targets:
@@ -563,11 +587,12 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
             key = target.release.id, target.graph_key, gap.key
             if key in by_key and key not in assessments and gap.key in pins:
                 prior = pinned_receipt(service, s, actor, pid, target.graph_key, gap.key, pins[gap.key],
-                                       frozen=False, mappings=mappings)
+                                       frozen=False, mappings=mappings, reasons=reasons)
                 if prior:
                     assessments[key] = prior
     for key, assessment in assessments.items():
         by_key[key].assessment_state = GraphAssessmentState(
+            stale_reasons=reasons.get(assessment["assessment_id"], []),
             **{
                 field: assessment[field]
                 for field in (

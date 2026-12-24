@@ -72,7 +72,7 @@ def carry_receipts(s, before, after, previous, selection, index):
     return keep
 
 
-def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=None):
+def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=None, reasons=None):
     from .knowledge_assessments import _authorize_receipt_inputs, _project_receipt, _stored_receipt
 
     try:
@@ -80,7 +80,7 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
         subject = {"graph_key": graph, "gap_key": gap}
         if not frozen:
             mapped = [] if mappings is not None else None
-            result = _project_receipt(service, s, actor, pid, rid, mapped=mapped)
+            result = _project_receipt(service, s, actor, pid, rid, mapped=mapped, reasons=reasons)
             if mappings is not None:
                 mappings[rid] = mapped
             return result if result["subject"] == subject else None

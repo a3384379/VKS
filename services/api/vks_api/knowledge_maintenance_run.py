@@ -403,11 +403,13 @@ class MaintenanceExecutor:
                 ):
                     raise DomainError("VKS_EVIDENCE_STALE", "维护范围已变化", 412)
                 eligible = self._approved(s, actor, pid, settings, supporting, pack["items"])
+                reusable = (eligible and current and current["origin"] in config.conditions.assessment_origin
+                            and matches_model_inputs(self.service, s, actor, pid, current, checked_gap,
+                                                     supporting, eligible, settings))
             if not eligible:
                 self._record_step(_step("reevaluate", "waiting_input", code="NO_EXPORTABLE_EVIDENCE", pack_id=pack_id))
                 return None
-            if (current and current["validity"] == "current" and current["origin"] in config.conditions.assessment_origin
-                    and matches_model_inputs(current, checked_gap, supporting, eligible, settings)):
+            if reusable:
                 rid = current["assessment_id"]
                 self._record_step(_step("assessment", assessment_id=rid), assessment_id=rid)
                 return current
