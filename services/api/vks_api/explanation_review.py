@@ -110,9 +110,12 @@ def prepare_proof(service, s, actor, pid, item, form):
         return
     business = business_proofs(s, form.analysis_set_id, ref)
     proof = available(service, s, actor, pid, form.analysis_set_id, [item]).get(marker(item))
-    if not proof or not business or inspected != {proof.id} or set(ref["section_ids"]) - business != inspected:
+    if not proof or inspected != {proof.id} or set(ref["section_ids"]) - business != inspected:
         conflict()
     form._control_proof = proof.id
     form._business_proofs = business
     form.context.page_title = ""
-    form.context.section_title = "首段只核对原型位置和可见内容 [1]。空一行后根据独立原文说明适用范围和核对步骤 [2]。静态界面不证明执行结果。"
+    form.context.section_title = (
+        "首段只核对原型位置和可见内容 [1]。空一行后根据独立原文说明适用范围和核对步骤 [2]。静态界面不证明执行结果。"
+        if business else "仅根据原型核对记录 [1] 说明位置、可见内容与核对方法。不得推断业务规则或执行结果。"
+    )

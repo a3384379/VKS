@@ -719,3 +719,38 @@ def test_review_missing_evidence_is_scoped_and_repeatable(assistant, monkeypatch
     assert len(calls) == 2
     assert [row["revision_id"] for row in reply.json()["data"]["sections"]] == calls[-1]
     assert saved_binding(web, pid, aid, grant) == renewed
+
+    # Removing the independent citation leaves a valid static-only target.
+    # The two-source answer cannot be reused and the batch must still finish.
+    from vks_api.models import Analysis, Relation
+
+    proof_id, business_id = calls[-1]
+    with service.db() as s:
+        edge = s.scalars(select(Relation).filter_by(
+            analysis_set_id=aid, from_revision_id=renewed["point_revision_id"],
+            to_revision_id=business_id, relation_type="supported_by_section",
+        )).one()
+        edge.excluded = True
+        s.get(Analysis, aid).selection_version += 1
+
+    def static_only(config, payload):
+        prompt = json.loads(payload["input"][1]["content"])
+        assert prompt["citation_plan"] == {"control": proof_id, "business": []}
+        assert "[2]" not in prompt["context"]["section_title"]
+        assert [row["revision_id"] for row in prompt["chapters"]] == [proof_id]
+        result = test_assistant.response(proof_id)
+        message = result["output"][0]["content"][0]
+        message["text"] = json.dumps({**json.loads(message["text"]), "explanation": "核对 Add 按钮。[1]"})
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", static_only)
+    batch = web.post(root(pid) + "/explanation-batches", json=request,
+                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "static-only"))
+    assert batch.status_code == 202, batch.text
+    jid = batch.json()["data"]["job_id"]
+    service.process_job(jid)
+    assert service.get_job(owner, jid)["state"] == "succeeded"
+    reply = web.post(root(pid) + "/explain", json=body, headers=_headers(grant, 0, "read-static"))
+    answer = reply.json()["data"]
+    assert answer["retrieval"] == "已保存 AI 讲解"
+    assert [c["revision_id"] for c in answer["sections"]] == [proof_id]
