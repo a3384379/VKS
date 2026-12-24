@@ -23,10 +23,17 @@ Focus = Literal["data_changes", "downstream_impact", "business_closure", "except
 FindingType = Literal["graph_missing", "evidence_needed", "incomplete_flow", "review", "improvement"]
 
 
-def _citations(scenes):
-    for scene in scenes:
-        for item in scene.evidence:
+def _citations(records):
+    for record in records:
+        for item in record.evidence:
             yield str(item.document_revision_id), str(item.section_revision_id), item.claim
+
+
+def _citation_inputs(scene_refs, gaps, corpus, updates):
+    # A gap may refer to a claim resolved from a scene in another module.
+    refs = dict.fromkeys(scene_refs)
+    refs.update(dict.fromkeys(_citations(gaps)))
+    return [(ref, corpus.sections.get(ref[:2]), updates.get(ref)) for ref in refs]
 
 
 class InspectionScenes:
@@ -36,12 +43,21 @@ class InspectionScenes:
         self.compressor = BlockEncoder()
         self.groups = {}
         self.citations = {}
+        self.digests = {}
 
     def __setitem__(self, key, scenes):
         # Keep only projected citation identities for the stale-reference pass.
         # Rehydrate the full models once, when their module is inspected.
         self.citations[key] = tuple(dict.fromkeys(_citations(scenes)))
-        self.groups[key] = [self.compressor.compress(scene.model_dump_json().encode()) for scene in scenes]
+        group = []
+        digest = sha256()
+        for scene in scenes:
+            raw = scene.model_dump_json().encode()
+            digest.update(len(raw).to_bytes(8, "big"))
+            digest.update(raw)
+            group.append(self.compressor.compress(raw))
+        self.groups[key] = group
+        self.digests[key] = digest.digest()
 
     @staticmethod
     def _restore(group):
@@ -53,9 +69,14 @@ class InspectionScenes:
     def get(self, key, default):
         return self._restore(self.groups[key]) if key in self.groups else default
 
-    def pop(self, key, default):
+    def discard(self, key):
         self.citations.pop(key, None)
-        return self._restore(self.groups.pop(key)) if key in self.groups else default
+        self.digests.pop(key, None)
+        return self.groups.pop(key, None)
+
+    def pop(self, key, default):
+        group = self.discard(key)
+        return self._restore(group) if group is not None else default
 
 
 class InspectionInput(GraphGenerationScope):
@@ -360,37 +381,41 @@ def inspect_projection(graphs, s, actor, pid, form, overview, scenes, *, plan=Fa
     if (cache.enabled and aid and not plan and form.summary and not selected and not form.focus
             and not form.scenario_key and not form.step_key and owner(graphs.links.service, actor)
             and all(graphs.reading.permissions(s, actor, pid))):
-        key = [actor.id, pid, aid]
+        key = ["scene-inputs-v2", actor.id, pid, aid]
     previous = cache.get("modules", key) or {}
     rows, refreshed = [], {}
-    # All modules share the same authorized targets and citation changes.
+    # Resolve each fingerprint before rehydrating the compressed scenes.
+    # Cross-module destinations affect all modules, but citation updates are
+    # only consulted by exact (document, chapter, claim) in inspect_module.
     shared = sha256()
     if key:
-        for collection in (destinations, updates.items()):
-            for item in collection:
-                raw = repr(item).encode()
-                shared.update(len(raw).to_bytes(8, "big"))
-                shared.update(raw)
-            shared.update(bytes(8))
+        shared.update(repr(destinations).encode())
     for module in page:
-        group = scenes.pop(module.graph_key, []) if consume else scenes.get(module.graph_key, [])
+        graph = module.graph_key
         if key:
-            # Only reuse findings after rebuilding this actor's exact evidence scope.
             label = module.module_label
             passages = [(d.id, d.name, c.id, c.name, sha256(body.encode()).digest())
                         for d, c, body in corpus.by_menu[label]]
-            references = [corpus.sections.get((str(e.document_revision_id), str(e.section_revision_id)))
-                          for scene in group for e in scene.evidence]
             digest = shared.copy()
             digest.update(module.model_dump_json().encode())
-            for scene in group:
-                digest.update(scene.model_dump_json().encode())
+            if isinstance(scenes, InspectionScenes):
+                refs = scenes.citations.get(graph, ())
+                digest.update(scenes.digests.get(graph, b""))
+            else:
+                group = scenes.get(graph, [])
+                refs = _citations(group)
+                for scene in group:
+                    digest.update(scene.model_dump_json().encode())
+            references = _citation_inputs(refs, module.gaps, corpus, updates)
             digest.update(repr((label in corpus.limited, passages, references)).encode())
             fingerprint = digest.hexdigest()
             if fingerprint in previous:
                 rows.append(InspectionModule.model_validate(previous[fingerprint]))
                 refreshed[fingerprint] = previous[fingerprint]
+                if consume and isinstance(scenes, InspectionScenes):
+                    scenes.discard(graph)
                 continue
+        group = scenes.pop(graph, []) if consume else scenes.get(graph, [])
         row = inspect_module(module, group, corpus, form, plan, destinations, updates)
         rows.append(row)
         if key:

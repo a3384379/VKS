@@ -176,7 +176,7 @@ function AssistantBody({
 
 const IntegrationCenter = lazy(() => import("./IntegrationCenter"));
 const VersionCenter = lazy(() => import("./VersionCenter"));
-const StorageSettings = lazy(() => import("./StorageSettings"));
+const StorageSettings = preloadable(() => import("./StorageSettings"));
 
 type DocRef = {
   id: string;
@@ -377,7 +377,9 @@ const KnowledgeWorkbench = lazy(() => import("./KnowledgeWorkbench").then(
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
 const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
-const DocumentSearch = lazy(() => import("./DocumentSearch").then(({ DocumentSearch }) => ({ default: DocumentSearch })));
+const DocumentSearch = preloadable<React.ComponentProps<typeof import("./DocumentSearch").DocumentSearch>>(() =>
+  import("./DocumentSearch").then(({ DocumentSearch }) => ({ default: DocumentSearch })),
+);
 const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ ReferenceManagement }) => ({ default: ReferenceManagement })));
 const DraftDocumentEditor = lazy(() => import("./ReferenceEdit").then(({ DraftDocumentEditor }) => ({ default: DraftDocumentEditor })));
 const RepairReference = lazy(() => import("./ReferenceEdit").then(({ RepairReference }) => ({ default: RepairReference })));
@@ -400,7 +402,7 @@ function warmGraphPreview(hasDocument: boolean) {
 const BusinessGraphView = preloadable(() => import("./BusinessGraphView"));
 const GraphManagementPanel = lazy(() => import("./GraphManagementPanel"));
 const BusinessGraphSwitcher = preloadable(() => import("./BusinessGraphSwitcher"));
-const BusinessGraphGapsPanel = lazy(() => import("./BusinessGraphGapsPanel"));
+const BusinessGraphGapsPanel = preloadable(() => import("./BusinessGraphGapsPanel"));
 const BusinessGraphImport = lazy(() => import("./BusinessGraphImport"));
 
 function Panel({ children }: { children: React.ReactNode }) {
@@ -446,6 +448,18 @@ export default function Workspace({
   const [projectTasksOpen, setProjectTasksOpen] = useState(0);
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
+  // Load code, never project data. Resolve common destinations while the
+  // current view is reading its own authorized data, before a panel mounts.
+  useEffect(() => {
+    if (!route.project || document.hidden) return;
+    const connection = (navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+    if (inDocuments || inMaterials) DocumentSearch.preload();
+    if (inDocuments || inGraphLanding || inBusinessGraph) BusinessGraphGapsPanel.preload();
+    if (inMaterials || inGraphLanding || inBusinessGraph) StorageSettings.preload();
+  }, [route.project, inDocuments, inMaterials, inGraphLanding, inBusinessGraph]);
   const savedMaterials = inMaterials && !!route.release;
   const requestedGraphVersion = inGraphLanding
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
@@ -648,7 +662,7 @@ export default function Workspace({
           { signal: controller.signal },
         );
         if (!controller.signal.aborted) {
-          delay = status.migrating ? 3000 : 30000;
+          delay = status.migrating ? 3000 : inDocuments || onManagement ? 5000 : 30000;
           setMigratingScope(status.migrating ? migrationScope : "");
           const version = status.selection_version;
           if (inDocuments && version !== undefined && version > (catalog?.selection_version ?? draftShell?.selection_version ?? 0))
@@ -668,7 +682,7 @@ export default function Workspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [monitorMigration, inDocuments, catalog?.selection_version ?? draftShell?.selection_version, migrationScope, route.project, route.analysis]);
+  }, [monitorMigration, route.view, onManagement, inDocuments, catalog?.selection_version ?? draftShell?.selection_version, migrationScope, route.project, route.analysis]);
   const graphDocument = catalog?.graph_documents?.find((doc) => doc.revision_id === route.doc);
   const documentRef = catalog?.documents.find((doc) => doc.revision_id === route.doc) || graphDocument;
   const presentation =
@@ -1251,7 +1265,7 @@ export default function Workspace({
     });
     if (epoch === loadEpoch.current) return { c, b };
   }, [prefix, scope, openFixedVersion, readBindings]);
-  const waitingForIndex = managedDraft && !management?.legacy && !editing && !picking && !knowledge && referenceSearch !== generation;
+  const waitingForIndex = managedDraft && !management && !editing && !picking && !knowledge && referenceSearch !== generation;
   const expandCatalog = !deferStorageCatalog && !deferGraphCatalog && catalog?.prototype_only && !waitingForIndex &&
     (!inPrototype || knowledge || editing || picking || referenceSearch === generation) ? catalog : undefined;
   useEffect(() => {
@@ -3591,7 +3605,7 @@ export default function Workspace({
   const graphNavigation = useGraphResource<GraphGapOverview>(
     !checkingSession && !waitForGraph && readsGraphSummary ? graphSummaryPath : "",
     `${accountId}:${inGraphManagement ? `management-${graphAdoptionRevision}` : graphCatalogRevision}:${graphNavigationRetry}`,
-    inGraphManagement ? `${graphCatalogRevision}:${graphAssessmentRevision}` : directoryOnly ? 0 : graphAssessmentRevision,
+    inGraphManagement ? `${graphCatalogRevision}:${graphAssessmentRevision}:${graphManagementTab === "progress"}` : directoryOnly ? 0 : graphAssessmentRevision,
     (sequence) => graphAuto.observeRead(sequence),
     undefined, "", inGraphGaps && !!graphGapsAnalysis,
   );

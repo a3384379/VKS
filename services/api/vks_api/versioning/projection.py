@@ -115,7 +115,7 @@ class WorkspaceProjection:
         return key
 
     def _preload_artifacts(self, artifact_ids):
-        pending = set(artifact_ids) - self.artifact_rows.keys()
+        pending = {key for key in artifact_ids if key not in self.artifacts and key not in self.artifact_rows}
         payloads = set()
         while pending:
             loaded = {}
@@ -131,8 +131,9 @@ class WorkspaceProjection:
             self.artifact_rows.update(loaded)
             payloads.update(row.object_key for row in loaded.values())
             pending = {
-                aid for row in loaded.values() for aid in artifact_dependencies(row) if aid
-            } - self.artifact_rows.keys()
+                aid for row in loaded.values() for aid in artifact_dependencies(row)
+                if aid and aid not in self.artifacts and aid not in self.artifact_rows
+            }
         for batch in chunks(payloads - self.available_payloads):
             # Look up the exact hashes through the primary key. A SQL state
             # predicate can select the state index and scan every available row.
@@ -146,7 +147,8 @@ class WorkspaceProjection:
             return None
         if artifact_id in self.artifacts:
             return self.artifacts[artifact_id]
-        artifact = self.artifact_rows.get(artifact_id) or self.session.get(Artifact, artifact_id)
+        # Once encoded, only the record hash is needed by later batches.
+        artifact = self.artifact_rows.pop(artifact_id, None) or self.session.get(Artifact, artifact_id)
         if artifact is None or artifact.project_id != self.pid:
             raise CorruptObject("Workspace artifact does not belong to the project")
         key = artifact.object_key
@@ -271,6 +273,10 @@ class WorkspaceProjection:
         queries = (statement.where(Evidence.id.in_(group)) for group in chunks(additions)) if carried else (statement,)
         for query in queries:
             for batch in self.session.scalars(query.execution_options(yield_per=200)).partitions():
+                # Evidence can name sources outside the selected revisions.
+                # Use the project-scoped dependency checks in bounded batches
+                # without retaining the entire set of decoded source metadata.
+                self._preload_artifacts(row.artifact_id for row in batch)
                 refs = {key for row in batch for key in (row.external_excerpt_hash, row.external_claim_hash) if key}
                 texts = {
                     row.hash: row for row in self.session.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(refs)))
@@ -295,7 +301,7 @@ class WorkspaceProjection:
         )
         before = self._previous("relations") if previous is None else previous
         for query in statements:
-            for row in self.session.scalars(query):
+            for row in self.session.scalars(query.execution_options(yield_per=400)):
                 dependencies = [
                     self._artifact(aid) for aid in row.metadata_json.get("model_provenance_artifact_ids", [])
                 ]

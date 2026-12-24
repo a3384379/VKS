@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
-from sqlalchemy import String, and_, case, cast, func, or_, select, text
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select, text
 from sqlalchemy.orm import defer
 
 from .owner_snapshot import snapshot_read
@@ -137,7 +137,13 @@ def install_project_jobs(app, service, actor, envelope):
                     metadata["latest_builds"] = task_views(s, a, list(latest))
                 query = query.where(~archived)
             if active:
-                query = query.where(Job.state.in_(ACTIVE))
+                condition = Job.state.in_(sorted(ACTIVE))
+                if s.bind.dialect.name == "sqlite":
+                    # The predicate must match the active-page partial index.
+                    condition = Job.state.in_(
+                        [literal(value, literal_execute=True) for value in sorted(ACTIVE)]
+                    )
+                query = query.where(condition)
             if state == "failed":
                 query = query.where(Job.state == "failed")
             elif state == "succeeded":

@@ -592,65 +592,83 @@ class MaterialService:
             analysis.selection_version += 1
 
     def open(self, actor, pid, aid=None):
-        with self.service.db() as s:
-            # Check all requested capabilities against the same live grant
-            # set. Never retain it past this open call or pass it to a writer.
-            _, scopes = self.service.require(s, actor, pid, include_scopes=True)
-            # A mounted package already proves this is not a legacy workspace.
-            # Use the same root predicate as roots(), without decoding every
-            # member ID merely to decide whether adoption is necessary.
-            from sqlalchemy import literal
+        # Already mounted, unchanged workspaces require no write lock. The
+        # speculative snapshot must never drive adoption or a pointer change.
+        from .reading import ReadingService
 
-            mounted = literal(False)
-            if s.bind.dialect.name == "sqlite":
-                mounted = select(Revision.id).join(Entity, Revision.entity_id == Entity.id).join(
-                    Selection, Selection.entity_revision_id == Revision.id
-                ).where(
-                    Selection.analysis_set_id == Analysis.id, Entity.project_id == pid,
-                    Entity.type == "page", Entity.stable_key.startswith("material."),
-                    func.json_type(Revision.metadata_json, f"$.{ROOT}").is_not(None),
-                ).correlate(Analysis).exists()
-            current = s.execute(
-                select(StudioWorkspace, Analysis, mounted).select_from(StudioWorkspace)
-                .outerjoin(Analysis, Analysis.id == (aid or StudioWorkspace.analysis_set_id))
-                .where(StudioWorkspace.project_id == pid)
-            ).first()
-            state, analysis, installed = current or (None, s.get(Analysis, aid) if aid else None, False)
-            if aid and (not analysis or analysis.project_id != pid):
-                raise missing()
-            if analysis and analysis.project_id != pid:
-                raise missing()
-            if not analysis:
-                analysis = s.scalar(
-                    select(Analysis)
-                    .where(Analysis.project_id == pid, Analysis.state != "frozen")
-                    .order_by(Analysis.created_at.desc())
-                )
-            if not analysis:
-                self.service.require(s, actor, pid, "knowledge:edit")
-                analysis = Analysis(
-                    id=uid(), project_id=pid, key="studio-" + uid(), name="项目工作区", created_by=actor.id
-                )
-                s.add(analysis)
-                s.flush()
-            editable = analysis.state != "frozen" and (
-                "knowledge:edit" in scopes if scopes is not None else self.service._can(s, actor, pid, "knowledge:edit")
+        if self.service.engine.dialect.name == "sqlite" and aid:
+            self.service._check_data_volume()
+            with ReadingService(self.service).db() as s:
+                current = self._open(s, actor, pid, aid, probe=True)
+            if current is not None:
+                self.service._check_data_volume()
+                return current
+        with self.service.db() as s:
+            return self._open(s, actor, pid, aid)
+
+    def _open(self, s, actor, pid, aid, *, probe=False):
+        # Check all requested capabilities against the same live grant
+        # set. Never retain it past this open call or pass it to a writer.
+        _, scopes = self.service.require(s, actor, pid, include_scopes=True)
+        # A mounted package already proves this is not a legacy workspace.
+        # Use the same root predicate as roots(), without decoding every
+        # member ID merely to decide whether adoption is necessary.
+        from sqlalchemy import literal
+
+        mounted = literal(False)
+        if s.bind.dialect.name == "sqlite":
+            mounted = select(Revision.id).join(Entity, Revision.entity_id == Entity.id).join(
+                Selection, Selection.entity_revision_id == Revision.id
+            ).where(
+                Selection.analysis_set_id == Analysis.id, Entity.project_id == pid,
+                Entity.type == "page", Entity.stable_key.startswith("material."),
+                func.json_type(Revision.metadata_json, f"$.{ROOT}").is_not(None),
+            ).correlate(Analysis).exists()
+        current = s.execute(
+            select(StudioWorkspace, Analysis, mounted).select_from(StudioWorkspace)
+            .outerjoin(Analysis, Analysis.id == (aid or StudioWorkspace.analysis_set_id))
+            .where(StudioWorkspace.project_id == pid)
+        ).first()
+        state, analysis, installed = current or (None, s.get(Analysis, aid) if aid else None, False)
+        if probe and (not state or not installed or not analysis or not scopes
+                      or not {"source:read", "trace:read"} <= scopes
+                      or state.analysis_set_id != analysis.id):
+            return None
+        if aid and (not analysis or analysis.project_id != pid):
+            raise missing()
+        if analysis and analysis.project_id != pid:
+            raise missing()
+        if not analysis:
+            analysis = s.scalar(
+                select(Analysis)
+                .where(Analysis.project_id == pid, Analysis.state != "frozen")
+                .order_by(Analysis.created_at.desc())
             )
-            if editable:
-                if scopes is None or not {"source:read", "trace:read"} <= scopes:
-                    self._complete_access(s, actor, pid, analysis)
-                if not installed:
-                    self._adopt(s, actor, pid, analysis)
-                if not state:
-                    state = StudioWorkspace(project_id=pid, analysis_set_id=analysis.id)
-                    s.add(state)
-                elif not aid:
-                    state.analysis_set_id = analysis.id
-            return {
-                "analysis_set_id": analysis.id,
-                "selection_version": analysis.selection_version,
-                "editable": editable,
-            }
+        if not analysis:
+            self.service.require(s, actor, pid, "knowledge:edit")
+            analysis = Analysis(
+                id=uid(), project_id=pid, key="studio-" + uid(), name="项目工作区", created_by=actor.id
+            )
+            s.add(analysis)
+            s.flush()
+        editable = analysis.state != "frozen" and (
+            "knowledge:edit" in scopes if scopes is not None else self.service._can(s, actor, pid, "knowledge:edit")
+        )
+        if editable and not probe:
+            if scopes is None or not {"source:read", "trace:read"} <= scopes:
+                self._complete_access(s, actor, pid, analysis)
+            if not installed:
+                self._adopt(s, actor, pid, analysis)
+            if not state:
+                state = StudioWorkspace(project_id=pid, analysis_set_id=analysis.id)
+                s.add(state)
+            elif not aid:
+                state.analysis_set_id = analysis.id
+        return {
+            "analysis_set_id": analysis.id,
+            "selection_version": analysis.selection_version,
+            "editable": editable,
+        }
 
     @staticmethod
     def _version_query(pid, complete):
@@ -692,7 +710,15 @@ class MaterialService:
     def _versions(self, s, actor, pid, trash):
         versions, removed = [], []
         complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
-        for release in s.scalars(self._version_query(pid, complete)):
+        query = self._version_query(pid, complete)
+        if complete and s.bind.dialect.name == "sqlite":
+            releases = s.execute(query.with_only_columns(
+                Release.id, Release.change_note, Release.release_no, Release.created_at,
+                Release.analysis_set_id, Release.storage_format,
+            ))
+        else:
+            releases = s.scalars(query)
+        for release in releases:
             if ("purged_version", release.id) in trash:
                 continue
             # This is a metadata directory, not snapshot restoration. A caller

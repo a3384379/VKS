@@ -2,6 +2,7 @@
 
 import subprocess
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -14,9 +15,7 @@ def test_compare_same_chapter_citations(tmp_path):
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { GraphGapComparison } from "./apps/studio/src/GraphGapComparison";
-const current = { analysis_set_id: "workspace", modules: [{ graph_key: "billing", module_label: "账单",
-    gaps: [{key: "gap", status: "待验证", question: "如何处理？"}] }] };
-createRoot(document.getElementById("app")).render(<GraphGapComparison project="p" current={current} />);
+createRoot(document.getElementById("app")).render(<GraphGapComparison project="p" analysis="workspace" />);
 """
     bundle = tmp_path / "comparison.js"
     subprocess.run(
@@ -43,10 +42,14 @@ createRoot(document.getElementById("app")).render(<GraphGapComparison project="p
             )
         if url.endswith("/app.js"):
             return route.fulfill(path=bundle)
+        query = parse_qs(urlsplit(url).query)
         if "/materials/versions?" in url:
+            assert query["analysis_set_id"] == ["workspace"]
             data = {"versions": [{"id": key, "name": key} for key in ("new", "legacy")]}
-        elif "/gaps/overview?" in url:
-            release = url.split("release_id=")[-1]
+        elif "/gaps/comparison?" in url:
+            assert query["analysis_set_id"] == ["workspace"]
+            release, = query["release_id"]
+            assert release in ("new", "legacy")
             refs = [
                 {"key": "same", "claim": text, "document_label": "规则", "label": "原文"}
                 for text in ("保存凭证", "核对流水")
@@ -72,13 +75,16 @@ createRoot(document.getElementById("app")).render(<GraphGapComparison project="p
                     ],
                 }
             data = {
+                "analysis_set_id": "workspace",
                 "release_id": release,
-                "modules": [
+                "matched": 1,
+                "unmatched": 0,
+                "changed": [
                     {
                         "graph_key": "billing",
-                        "gaps": [
-                            {"key": "gap", "status": "已核实", "verification_evidence": refs, **diagnostics},
-                        ],
+                        "label": "账单",
+                        "gap": {"key": "gap", "status": "待验证", "question": "如何处理？"},
+                        "before": {"key": "gap", "status": "已核实", "verification_evidence": refs, **diagnostics},
                     }
                 ],
             }
@@ -97,6 +103,7 @@ createRoot(document.getElementById("app")).render(<GraphGapComparison project="p
             page.goto("http://127.0.0.1/")
             for release in ("new", "legacy"):
                 page.get_by_label("对比保存版").select_option(release)
+                expect(page.get_by_text("全部模块 · 已匹配 1 条 · 状态变化 1 条")).to_be_visible()
                 page.locator(".gap-compare summary").first.click()
                 if release == "new":
                     expect(page.get_by_text("首次引用校验未通过", exact=False)).to_be_visible()

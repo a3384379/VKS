@@ -34,6 +34,7 @@ class _Corpus:
 
 
 def collect(s, key, choices):
+    s.info["vks_corpus_mapped"] = False
     s.info["vks_collect_corpus"] = _Corpus(key, choices)
     s.info["vks_no_embeds"] = set()
 
@@ -69,12 +70,17 @@ def finish(s, cache):
     if pending:
         pending.flush()
         key, choices, rows = pending.key, pending.choices, pending.rows
-        install(s, key[0], choices, rows, citations=True)
-        from .document_references import _input_fingerprint
+        s.info["vks_corpus_mapped"] = install(s, key[0], choices, rows, citations=True)
+        from .document_references import RESOLVER_VERSION, _input_fingerprint
         facts = sorted((eid, kind, stable, rid) for rid, eid, kind, stable, *_ in rows)
         analysis = SimpleNamespace(project_id=key[0], id=key[1])
         reference_inputs = key, _input_fingerprint(analysis, facts), s.info.pop("vks_no_embeds")
         del facts
+        # Store the complement, never a grant. Every ID that was not
+        # positively observed as plain still needs its original resolver.
+        exceptions = set(choices.values()) - reference_inputs[2]
+        if len(exceptions) <= 4096:
+            cache.put("reference-endpoints", [RESOLVER_VERSION, key], [reference_inputs[1], sorted(exceptions)])
         # A hand-off within the process. Never retain uncompressed bodies or
         # put a second copy of the keyword corpus on disk.
         if pending.size > 8 * 1024 * 1024:
@@ -130,6 +136,7 @@ def install(s, pid, choices, rows, *, citations=False):
             pairs[eid] = entity, revision
     # A partial or legacy map still goes through the full SQL resolver.
     members = s.info.setdefault("vks_mapped_section_members", set())
+    verified = 0
     for entity, doc in documents:
         try:
             ids, key = DocumentService._membership_mapping(entity, doc)
@@ -138,7 +145,9 @@ def install(s, pid, choices, rows, *, citations=False):
         if all(rid in chapters and chapters[rid][1:] == (doc.artifact_id, entity.stable_key) for rid in ids):
             if len({chapters[rid][0] for rid in ids}) == len(ids):
                 members.add(key)
+                verified += 1
     if citations:
         s.info["vks_corpus_documents"] = pid, choices, documents
+        return verified == len(documents)
     else:
         s.info["vks_corpus_rows"] = pid, choices, pairs

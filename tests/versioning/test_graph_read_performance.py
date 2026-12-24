@@ -551,3 +551,51 @@ def test_idle_comparison_selects_only_visible_history(auto):
     with service.db() as session:
         session.add(MaterialTrash(project_id=pid, kind="version", target_id=saved[0]["id"], deleted_by=owner.id))
     assert saved[0] not in check()
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_unchanged_modules_skip_scene_restore_after_authorized_reprojection(auto, monkeypatch):
+    from vks_api.business_graphs import BusinessGraphService, management_summary, workspace_projection_key
+    from vks_api.graph_inspection import InspectionScenes
+    from vks_api.graph_read_facts import read_facts
+
+    fixture, pid, aid, *_ = auto
+    service, actor = fixture["service"], fixture["owner"]
+    api = BusinessGraphService(service)
+    cache = service.projections
+
+    def inspect():
+        with api.reading.db() as session, read_facts(session, pid, actor=actor, aid=aid):
+            _, key = workspace_projection_key(api, session, actor, pid, aid)
+            assert key is not None
+            slot = cache._slot("inspection", key)
+            (cache.root / slot).unlink(missing_ok=True)
+            cache.hot.clear()
+            cache.bytes = 0
+            return management_summary(api, session, actor, pid, aid)[1]["inspection"]
+
+    first = inspect()
+    assert first["modules"]
+    with monkeypatch.context() as patch:
+        patch.setattr(InspectionScenes, "_restore", staticmethod(lambda group: pytest.fail("reloaded scene")))
+        assert inspect() == first
+    cache.enabled = False
+    with api.reading.db() as session, read_facts(session, pid, actor=actor, aid=aid):
+        assert management_summary(api, session, actor, pid, aid)[1]["inspection"] == first
+
+
+def test_module_cache_tracks_gap_evidence_resolved_by_other_scenes():
+    from types import SimpleNamespace
+
+    from vks_api.graph_inspection import _citation_inputs
+
+    ref = SimpleNamespace(document_revision_id="doc", section_revision_id="section", claim="claim")
+    gaps = [SimpleNamespace(evidence=[ref])]
+    corpus = SimpleNamespace(sections={})
+    key = ("doc", "section", "claim")
+    unresolved = _citation_inputs((), gaps, corpus, {})
+    assert unresolved == [(key, None, None)]
+    assert _citation_inputs((), gaps, corpus, {key: (True, "updated")}) != unresolved
+    assert _citation_inputs((), gaps, corpus, {("doc", "section", "other"): (True, "other")}) == unresolved
+    corpus.sections[key[:2]] = ("document", "chapter")
+    assert _citation_inputs((key,), gaps, corpus, {}) == [(key, ("document", "chapter"), None)]

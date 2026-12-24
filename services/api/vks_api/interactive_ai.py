@@ -298,9 +298,12 @@ def generation_system(form):
     return SYSTEM
 
 
+def token_runs(value):
+    return re.findall(r"[a-z0-9_]{2,}|[\u3400-\u9fff]+", value.lower())
+
+
 def tokens(value):
-    value = value.lower()
-    words = re.findall(r"[a-z0-9_]{2,}|[\u3400-\u9fff]+", value)
+    words = token_runs(value)
     return Counter(
         t
         for word in words

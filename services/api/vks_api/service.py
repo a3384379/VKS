@@ -262,10 +262,11 @@ class Service:
                 # (which only creates indexes for newly created tables).
                 ensure_sqlite_query_indexes(connection)
                 Base.metadata.create_all(connection)
-                from .query_indexes import install_storage_reads
+                from .query_indexes import install_endpoint_indexes, install_storage_reads
 
                 from .read_projections import install
                 install(connection)
+                install_endpoint_indexes(connection)
                 install_storage_reads(connection)
                 install_sqlite_build_revisions(connection)
                 from .versioning.migration import add_external_text_columns, migrate_sqlite_restore_receipts

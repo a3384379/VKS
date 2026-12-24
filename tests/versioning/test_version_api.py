@@ -1356,3 +1356,63 @@ def test_background_comparison_reuses_exact_pages_and_rechecks_retention(materia
     with service.db() as s:
         s.delete(s.get(RetentionRoot, ("commit", left["commit_id"])))
     assert data(web.get(task_url, headers=allowed), 409)["code"] == "VKS_CONTENT_PRUNED"
+
+
+def test_full_capture_batches_evidence_only_sources_and_checks_dependencies(materials):
+    from sqlalchemy import event
+    from vks_api.models import Artifact
+    from vks_api.object_store import CorruptObject
+    from vks_api.versioning.projection import WorkspaceProjection
+
+    _, service, _, _, ((pid, aid), (other, _)) = materials
+    with service.Session.begin() as s, service.objects.bound(s):
+        analysis = s.get(Analysis, aid)
+        payload = service.objects.put(s, b"proof").hash
+
+        def source(project, metadata):
+            return Artifact(
+                id=uid(), project_id=project, snapshot_id=uid(), relative_path="proof.txt",
+                sha256=payload, object_key=payload, kind="document", size_bytes=5, metadata_json=metadata,
+            )
+
+        linked = source(pid, {})
+        foreign = source(other, {})
+        sources = [source(pid, {"original_artifact_id": linked.id}) for _ in range(501)]
+        s.add_all([linked, foreign, *sources])
+        s.flush()
+        proofs = [
+            Evidence(
+                id=uid(), project_id=pid, analysis_set_id=aid, artifact_id=row.id, stable_key=row.id,
+                evidence_kind="manual", content_sha256=payload, excerpt="条款", claim=str(i),
+            )
+            for i, row in enumerate(sources)
+        ]
+        s.add_all(proofs)
+        s.flush()
+        projection = WorkspaceProjection(service, s, analysis, None)
+        lookups = []
+
+        def observe(_conn, _cursor, statement, *_):
+            if "FROM artifact " in " ".join(statement.split()):
+                lookups.append(statement)
+
+        connection = s.connection()
+        event.listen(connection, "before_cursor_execute", observe)
+        try:
+            with projection.tree.batch():
+                evidence, _ = projection._evidence(None)
+        finally:
+            event.remove(connection, "before_cursor_execute", observe)
+        assert len(lookups) == 4  # three evidence batches and one shared dependency
+        assert not projection.artifact_rows
+        assert set(projection.state["artifacts"]) == {linked.id, *(row.id for row in sources)}
+        assert set(evidence) == {row.id for row in proofs}
+        for proof in (proofs[0], proofs[-1]):
+            record = projection.tree.record(evidence[proof.id])
+            assert record["artifact_id"] == proof.artifact_id
+            assert (record["excerpt"], record["claim"]) == ("条款", proof.inline_claim)
+
+        sources[-1].metadata_json = {"original_artifact_id": foreign.id}
+        s.flush()
+        with pytest.raises(CorruptObject, match="does not belong"):
+            WorkspaceProjection(service, s, analysis, None)._evidence(None)
