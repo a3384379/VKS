@@ -7675,6 +7675,74 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/interactive/explanation-batches/review-evidence": {
+      "post": {
+        "summary": "Review Evidence",
+        "operationId": "review_evidence_api_v3_projects__pid__interactive_explanation_batches_review_evidence_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 96,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplanationBatchInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_EvidenceReviewResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/interactive/explanation-batches": {
       "post": {
         "summary": "Create",
@@ -11662,6 +11730,35 @@
           "scope_relation"
         ],
         "title": "EvidenceRef"
+      },
+      "EvidenceReviewResult": {
+        "properties": {
+          "selection_version": {
+            "type": "integer",
+            "title": "Selection Version"
+          },
+          "documents": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 1
+            },
+            "type": "object",
+            "title": "Documents"
+          },
+          "added": {
+            "type": "integer",
+            "title": "Added"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection_version",
+          "documents",
+          "added"
+        ],
+        "title": "EvidenceReviewResult"
       },
       "EvidenceSubmission": {
         "properties": {
@@ -20146,6 +20243,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[EmbedProjection]"
+      },
+      "PrototypeEnvelope_EvidenceReviewResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/EvidenceReviewResult"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[EvidenceReviewResult]"
       },
       "PrototypeEnvelope_ExplanationBatchState_": {
         "properties": {

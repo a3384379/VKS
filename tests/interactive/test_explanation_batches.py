@@ -649,3 +649,73 @@ def test_compatible_new_statement_expands_model_binding_and_lecture(assistant, m
     assert calls == [1, 1, "compare", 2, 2], (calls, history)
     assert len(saved_binding(web, pid, aid, grant)["sections"]) == 2
     assert any(step["action"] == "save_explanation" for steps, _ in history[1:] for step in steps)
+
+
+def test_review_missing_evidence_is_scoped_and_repeatable(assistant, monkeypatch):
+    from tests.interactive.test_materials import activate, stage
+
+    (web, service, owner, pid, aid, grant, package, section, raw), body, calls = assistant
+    manager = MaterialService(service)
+    manager.open(owner, pid, aid)
+    old = next(row for row in manager.library(owner, pid, aid)["packages"] if row["kind"] == "prototype")
+    replacement = stage(service, owner, manager, pid, aid, "prototype", raw + b"<p>Version two</p>", old["id"])
+    activate(service, owner, manager, pid, aid, [replacement])
+    package = body["package_id"] = replacement["artifact_id"]
+    initial = current(web, pid, aid, grant)["selection_version"]
+    assert web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                    headers=_headers(grant, initial, "bind")).status_code == 200
+    binding = saved_binding(web, pid, aid, grant)
+    version = current(web, pid, aid, grant)["selection_version"]
+    url = root(pid) + "/explanation-batches/review-evidence"
+    request = {"analysis_set_id": aid, "binding_ids": [binding["id"]]}
+
+    def review(key, v=version, token=grant):
+        return web.post(url, json=request, headers=_headers(token, v, key))
+
+    for capability in ("source:import", "knowledge:edit"):
+        limited = service.create_token(owner, pid, {"name": "limited", "scopes": ["knowledge:read", capability]})
+        assert review("limited", token=limited).status_code == 403
+    assert review("stale", version - 1).status_code == 409
+    assert saved_binding(web, pid, aid, grant) == binding
+    # A failed attachment must roll back material activation in the same transaction.
+    with monkeypatch.context() as patch:
+        patch.setattr("vks_api.explanation_review.attach_supplements", lambda *args: 0)
+        assert review("interrupted").status_code == 412
+    assert current(web, pid, aid, grant)["selection_version"] == version
+    assert saved_binding(web, pid, aid, grant) == binding
+    reply = review("renew")
+    assert reply.status_code == 200, reply.text
+    data = reply.json()["data"]
+    assert data["added"] == len(data["documents"]) == 1
+    assert review("renew").json()["data"] == data
+    assert review("again", data["selection_version"]).json()["data"]["added"] == 0
+    renewed = saved_binding(web, pid, aid, grant)
+    assert len(renewed["sections"]) == 2 and binding["sections"][0] in renewed["sections"]
+    for field in ("id", "target", "origin", "point_revision_id", "summary", "title", "validity_status"):
+        assert renewed[field] == binding[field]
+    assert not calls
+
+    def model(config, payload):
+        request = json.loads(payload["input"][1]["content"])
+        plan = request["citation_plan"]
+        ids = [plan["control"], *plan["business"]]
+        assert ids == [row["revision_id"] for row in request["chapters"]]
+        calls.append(ids)
+        result = test_assistant.response(ids[0])
+        message = result["output"][0]["content"][0]
+        message["text"] = json.dumps({
+            **json.loads(message["text"]), "section_revision_ids": ids if len(calls) > 1 else ids[::-1],
+            "explanation": "定位 Add 按钮。[1]\n\n核对手册条件。[2]",
+        })
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    for index in range(3):
+        reply = web.post(root(pid) + "/explain", json=body, headers={
+            **_headers(grant, 0, f"explain-{index}"), "X-VKS-Save-Bound-Explanation": "verify",
+        })
+        assert reply.status_code == 200, reply.text
+        assert (reply.json()["data"]["retrieval"] == "已保存 AI 讲解") == (index > 0)
+    assert len(calls) == 2
+    assert [row["revision_id"] for row in reply.json()["data"]["sections"]] == calls[-1]
+    assert saved_binding(web, pid, aid, grant) == renewed

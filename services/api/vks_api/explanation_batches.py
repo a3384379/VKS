@@ -149,6 +149,12 @@ class ExplanationBatchInput(Input):
     binding_ids: list[Ref] = Field(min_length=1, max_length=10000)
 
 
+class EvidenceReviewResult(Input):
+    selection_version: int
+    documents: dict[str, Ref]
+    added: int
+
+
 class HistoryRange(Input):
     lower_seconds: int
     upper_seconds: int
@@ -263,6 +269,32 @@ def install_explanation_batches(app, service, actor, envelope):
     links = InteractiveKnowledgeService(service)
     ActorDep = Annotated[object, Depends(actor)]
     prefix = "/api/v3/projects/{pid}/interactive/explanation-batches"
+
+    @app.post(prefix + "/review-evidence", response_model=PrototypeEnvelope[EvidenceReviewResult])
+    def review_evidence(
+        pid: str,
+        request: Request,
+        a: ActorDep,
+        payload: ExplanationBatchInput,
+        expected: Annotated[str, Header(alias="If-Match")],
+        key: Annotated[str, Header(alias="Idempotency-Key", max_length=96)],
+    ):
+        from .chatgpt_plan import studio_plan
+        from .explanation_review import review
+
+        with studio_plan(service, request, a, pid), service.db() as s:
+            service.require(s, a, pid, "knowledge:read")
+            service.require(s, a, pid, "source:import")
+            s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
+            manager = MaterialService(service)
+            analysis = manager._draft(s, a, pid, payload.analysis_set_id)
+            manager._complete_access(s, a, pid, analysis)
+            response = service.idem(
+                s, a, pid, "explanation.review", key,
+                {**payload.model_dump(), "expected": expected, "access": readable_capabilities(service, s, a, pid)},
+                lambda: review(service, s, a, pid, analysis, payload.binding_ids, expected),
+            )
+            return envelope(request, response)
 
     @app.post(prefix, status_code=202, response_model=PrototypeEnvelope[ExplanationBatchState])
     def create(

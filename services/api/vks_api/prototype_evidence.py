@@ -412,11 +412,22 @@ def safe_package(s, pid, package):
     )
 
 
+def observation_document(routes, evidence):
+    from .material_parser import parse
+
+    title = "原型界面核对记录"
+    chapters = [chapter(routes[k], *evidence[k]) for k in sorted(evidence)]
+    content = ("# " + title + "\n\n" + "\n\n".join(chapters) + "\n").encode()
+    files = [(f"{title}-{sha(content)[:16]}.md", content)]
+    parsed = parse("documents", files)
+
+    return title, files, parsed
+
+
 def investigate(executor, actor, pid, aid, version, candidates, step):
     """Record a bounded group once, then use the normal reassociation and lecture validators."""
     from .business_graph_gap_ai import gap_model_config
     from .knowledge_maintenance import run_origin
-    from .material_parser import parse
     from .materials import ActivateMaterials, MaterialService, MaterialSource
     from .models import Analysis, Artifact
     from .service import DomainError
@@ -463,11 +474,7 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
     evidence = inspect_targets(raw, routes.values())
     if not evidence:
         return False
-    title = "原型界面核对记录"
-    chapters = [chapter(routes[k], *evidence[k]) for k in sorted(evidence)]
-    content = ("# " + title + "\n\n" + "\n\n".join(chapters) + "\n").encode()
-    files = [(f"{title}-{sha(content)[:16]}.md", content)]
-    parsed = parse("documents", files)
+    title, files, parsed = observation_document(routes, evidence)
 
     def write(s, job, run, principal, config, state):
         manager = MaterialService(service)
@@ -503,7 +510,7 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         state.update(pending_snapshot=True, snapshot_version=analysis.selection_version)
         state["steps"] = [
             *state.get("steps", []),
-            *[step("inspect_prototype") for _ in chapters],
+            *[step("inspect_prototype") for _ in evidence],
             *[step("supplement_binding") for _ in range(added)],
         ]
         return True
@@ -525,10 +532,34 @@ def executor_links(service, session, actor, pid, aid):
     return InteractiveAssistant(service).links.bindings(actor, pid, aid, session=session)
 
 
-def attach_supplements(service, s, actor, pid, analysis, group):
+def supplement_point(s, analysis, item, section):
     from sqlalchemy import select
 
-    from .models import Artifact, Relation, Revision
+    from .models import Relation, Revision
+
+    point = s.get(Revision, item["point_revision_id"])
+    # A shared point would change the evidence set of unrelated, healthy bindings.
+    if s.scalar(select(Relation.id).where(
+        Relation.analysis_set_id == analysis.id,
+        Relation.to_revision_id == point.id,
+        Relation.relation_type == "has_business_point",
+        Relation.id != item["id"], ~Relation.excluded,
+    ).limit(1)):
+        return None
+    edges = list(s.scalars(select(Relation).where(
+        Relation.analysis_set_id == analysis.id,
+        Relation.from_revision_id == point.id,
+        Relation.relation_type == "supported_by_section",
+    )))
+    if section and any(e.to_revision_id == section.id for e in edges):
+        return None
+    if {e.to_revision_id for e in edges if not e.excluded} != {x["revision_id"] for x in item["sections"]}:
+        return None
+    return point
+
+
+def attach_supplements(service, s, actor, pid, analysis, group):
+    from .models import Artifact
     from .prototype_edit import _evidence, _write_relation
 
     preserved = [x for x in group if x["validity_status"] == "valid"]
@@ -538,23 +569,8 @@ def attach_supplements(service, s, actor, pid, analysis, group):
         section = verified.get(marker(item))
         if not section:
             continue
-        point = s.get(Revision, item["point_revision_id"])
-        # A shared point would change the evidence set of unrelated, healthy bindings.
-        if s.scalar(select(Relation.id).where(
-            Relation.analysis_set_id == analysis.id,
-            Relation.to_revision_id == point.id,
-            Relation.relation_type == "has_business_point",
-            Relation.id != item["id"], ~Relation.excluded,
-        ).limit(1)):
-            continue
-        edges = list(s.scalars(select(Relation).where(
-            Relation.analysis_set_id == analysis.id,
-            Relation.from_revision_id == point.id,
-            Relation.relation_type == "supported_by_section",
-        )))
-        if any(e.to_revision_id == section.id for e in edges):
-            continue
-        if {e.to_revision_id for e in edges if not e.excluded} != {x["revision_id"] for x in item["sections"]}:
+        point = supplement_point(s, analysis, item, section)
+        if not point:
             continue
         ev = _evidence(s, analysis, section, s.get(Artifact, section.artifact_id))
         edge = _write_relation(s, analysis, point, section, "supported_by_section", ev, origin="prototype_inspection")
