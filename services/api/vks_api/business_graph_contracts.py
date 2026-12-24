@@ -275,6 +275,9 @@ class GraphGapLocation(GraphRecord):
 
 
 class GraphAssessmentState(GraphRecord):
+    stale_reasons: list[Literal["question_changed", "evidence_changed", "model_changed", "model_unavailable"]] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
     assessment_id: UUID | None = None
     origin: Literal["service_model", "external_agent", "manual", "legacy"]
     answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]

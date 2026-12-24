@@ -117,7 +117,11 @@ function assessmentText(item: NonNullable<GraphGapItem["assessment_state"]>) {
     insufficient: "资料不足", conflicting: "依据冲突", unknown: "待判断",
   }[item.answerability];
   const validity = { current: "依据有效", stale: "依据已变化", unavailable: "依据不可读取", unknown: "依据待核对" }[item.validity];
-  return `${outcome} · ${validity}`;
+  const reasons = item.stale_reasons?.map(reason => ({
+    question_changed: "问题或关联依据变化", evidence_changed: "评估输入未通过原文或版本校验",
+    model_changed: "模型配置或评估规则变化", model_unavailable: "模型配置不可用",
+  })[reason]);
+  return `${outcome} · ${reasons?.length ? "需重新评估（" + reasons.join("、") + "）" : validity}`;
 }
 
 function openCount(module: GraphGapModule, gaps = module.gaps) {
@@ -294,7 +298,9 @@ function ModuleGaps({
                 title="重新调用当前模型，使用项目 AI 预算" onClick={() => onReview(gap.gap_id!)}>
                 强制复核本题（使用 AI 预算）
               </button>}
-              {gap.auto_updated ? <p>已由资料补齐</p> : gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
+              {gap.auto_updated && <p>已由资料补齐</p>}
+              {gap.assessment_state && (!gap.auto_updated || gap.assessment_state.validity === "stale") &&
+                <p>{assessmentText(gap.assessment_state)}</p>}
               {gap.progress_note && <p>补充进度 · {gap.progress_note}</p>}
               <GraphReviewDetails gap={gap} />
               {gap.review_detail && <p>核实结论 · {gap.review_detail}</p>}

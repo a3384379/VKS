@@ -202,6 +202,7 @@ def test_real_template(x, batch):
 @pytest.mark.parametrize("kind", ["same", "new", "changed"])
 def test_actual_ui_prompt(x, kind):
     import subprocess
+    from uuid import uuid4
 
     from vks_api.models import Release
 
@@ -246,13 +247,20 @@ console.log(prompt.split('```json')[1].split('```')[0]);"""
 
     r = send(m["release_id"], m["release_no"], "normal")
     assert r.is_success and m["release_id"] == new and m["release_no"] == new_no
-    review = x.review(gap_ids=[g["gap_id"]])
+    args = {"gap_ids": [g["gap_id"]], "operation_id": str(uuid4())}
+    review = x.review(**args)
     assert ANSWER in str(x.calls)
     if kind == "new":
         # The UI selected the new notification question. The same lookup
         # evidence must reach review, but cannot close a different question.
         assert review.status_code == 422
-        assert review.json()["error"]["details"]["citation_issue"] == "insufficient_support"
+        details = review.json()["error"]["details"]
+        assert details["citation_issue"] == "insufficient_support"
+        assert details["coverage_issue"] == "requirement"
+        assert details["missing_requirements"] != ["通知方式"]
+        status = data(x.review(**args, status_only=True))["operation_status"]
+        assert status["citation_diagnostics"][g["gap_id"]]["coverage_issue"] == "requirement"
+        assert not status["safe_to_retry"] and not status["result_persisted"]
         assert next(item for item in gaps(x) if item["gap_id"] == g["gap_id"])["status"] != "已核实"
     else:
         data(review)

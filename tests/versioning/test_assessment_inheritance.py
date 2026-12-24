@@ -118,3 +118,58 @@ def test_repeated_carry_preserves_original_receipt_and_cannot_revive_changed_inp
     assert overview(x, changed)["gaps"][0]["assessment_state"] == expected
     result = _data(x.w.get(prefix + "/assessments/" + receipt["assessment_id"], headers=auth))
     assert result["validity"] == "stale"
+
+
+def test_model_input_reuse_checks_effective_revisions_and_freezes_both_causes(x):
+    from sqlalchemy import select
+    from vks_api.ai_gateway import ModelPolicy
+    from vks_api.business_graph_gap_ai import gap_model_config
+    from vks_api.knowledge_assessments import graph_question, matches_model_inputs, save_assessment
+    from vks_api.knowledge_evidence import EvidenceCollect, collect_evidence
+    quote = "4. 审批退款超时时进入渠道回查原单。"
+    text = "# 渠道回查\n\n" + quote + "\n\n## 其他业务\n\n备注。\n"
+    job, package = import_document(x.auto, text, with_package=True)
+    x.s.process_job(job)
+    module = overview(x)
+    gap = module["gaps"][0]
+    subject = module["source_release_id"], module["graph_key"], gap["key"]
+
+    def collect():
+        request = EvidenceCollect(analysis_set_id=x.aid, question=gap["question"])
+        pack = collect_evidence(x.s, x.o, x.pid, request.model_dump(mode="json", exclude_none=True))
+        return pack["pack_id"], next(item for item in pack["items"] if quote in item["quote"])
+
+    pack_id, item = collect()
+    config = gap_model_config(x.s, x.o, x.pid)
+    with x.s.db() as s:
+        receipt = save_assessment(x.s, s, x.o, x.pid, {
+            "graph_release_id": subject[0], "graph_key": subject[1], "gap_key": subject[2],
+            "pack_id": pack_id, "answerability": "answerable", "reason": "引文有直接答案。",
+            "quotes": [{"pack_id": pack_id, "item_id": item["item_id"], "quote": quote}],
+        }, model_config=config, used_item_ids={item["item_id"]})
+
+    def replace(content):
+        job = import_document(x.auto, content, package_id=package["package_id"])
+        x.s.cancel_job(x.o, job, pid=x.pid)
+
+    replace(text.replace("备注", "其他"))
+    _, new = collect()
+    assert new["source"]["document_revision_id"] != item["source"]["document_revision_id"]
+    assert x.read()["assessment_state"]["validity"] == "current"
+    with x.s.db() as s:
+        question, refs = graph_question(x.s, s, x.o, x.pid, *subject)
+
+        def matches(items, settings=config):
+            return matches_model_inputs(x.s, s, x.o, x.pid, receipt, question, refs, items, settings)
+
+        assert matches([new])
+        assert not matches([new, new])
+        assert not matches([dict(new, quote="错误引文")])
+        assert not matches([new], dict(config, model_id="other"))
+        policy = s.scalar(select(ModelPolicy).where(ModelPolicy.project_id == x.pid))
+        policy.settings = dict(policy.settings, model_id="other")
+    assert x.read()["assessment_state"]["stale_reasons"] == ["model_changed"]
+    saved = x.snapshot("model change")
+    replace(text.replace("进入", "禁止进入"))
+    assert x.read()["assessment_state"]["stale_reasons"] == ["evidence_changed", "model_changed"]
+    assert overview(x, saved)["gaps"][0]["assessment_state"]["stale_reasons"] == ["model_changed"]

@@ -272,16 +272,19 @@ def substantive_quote(quote, question):
     return classify(quote).supports(question)
 
 
-def rejection(question, quotes, *, target=None, passages=(), conflicts=None):
+def rejection(question, quotes, *, target=None, passages=(), conflicts=None, diagnostics=None):
     """Single decision for a proposed answer, regardless of how it was found."""
-    from .graph_answer_coverage import covers
+    from .graph_answer_coverage import coverage_issue
     from .graph_proofs import answers_supported
 
     if pair := find_target_conflict(target or {}, quotes) or find_conflict(quotes, passages or quotes):
         if conflicts is not None:
             conflicts.extend(pair)
         return "conflict"
-    if not quotes or not answers_supported(quotes) or not covers(question, quotes):
+    issue = "unsupported_quote" if not quotes or not answers_supported(quotes) else coverage_issue(question, quotes)
+    if issue:
+        if diagnostics is not None:
+            diagnostics["coverage_issue"] = issue
         return "insufficient"
     return None
 

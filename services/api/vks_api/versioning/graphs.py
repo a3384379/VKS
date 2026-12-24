@@ -485,6 +485,8 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
             if state and state.assessment_id:
                 rid = str(state.assessment_id)
                 pins[gap.key] = {"assessment_id": rid, "validity": state.validity, "mapped_revisions": mappings[rid]}
+                if state.stale_reasons:
+                    pins[gap.key]["stale_reasons"] = state.stale_reasons
             elif gap.key in record.get("gap_judgments", {}):
                 pins.pop(gap.key, None)
         for gap in module.gaps:

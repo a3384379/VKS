@@ -884,7 +884,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                             graphs.previews.service, s, actor, pid, graph, gap.key, pins[gap.key], frozen=True,
                         )
                         if receipt:
-                            gap.assessment_state = GraphAssessmentState(**{
+                            gap.assessment_state = GraphAssessmentState(stale_reasons=pins[gap.key].get("stale_reasons", []), **{
                                 field: receipt[field] for field in ("assessment_id", "origin", "answerability", "validity")
                             })
             project_legacy_states(gap for gaps in module_gaps.values() for gap in gaps)

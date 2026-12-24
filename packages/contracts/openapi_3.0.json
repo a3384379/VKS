@@ -12653,6 +12653,19 @@
       },
       "GraphAssessmentState": {
         "properties": {
+          "stale_reasons": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "question_changed",
+                "evidence_changed",
+                "model_changed",
+                "model_unavailable"
+              ]
+            },
+            "type": "array",
+            "title": "Stale Reasons"
+          },
           "assessment_id": {
             "anyOf": [
               {

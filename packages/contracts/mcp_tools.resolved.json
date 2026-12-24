@@ -15967,6 +15967,19 @@
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "stale_reasons": {
+                                    "items": {
+                                      "enum": [
+                                        "question_changed",
+                                        "evidence_changed",
+                                        "model_changed",
+                                        "model_unavailable"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "title": "Stale Reasons",
+                                    "type": "array"
+                                  },
                                   "assessment_id": {
                                     "anyOf": [
                                       {
@@ -18946,6 +18959,19 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "stale_reasons": {
+                        "items": {
+                          "enum": [
+                            "question_changed",
+                            "evidence_changed",
+                            "model_changed",
+                            "model_unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "title": "Stale Reasons",
+                        "type": "array"
+                      },
                       "assessment_id": {
                         "anyOf": [
                           {
@@ -19833,6 +19859,19 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "stale_reasons": {
+                        "items": {
+                          "enum": [
+                            "question_changed",
+                            "evidence_changed",
+                            "model_changed",
+                            "model_unavailable"
+                          ],
+                          "type": "string"
+                        },
+                        "title": "Stale Reasons",
+                        "type": "array"
+                      },
                       "assessment_id": {
                         "anyOf": [
                           {
@@ -20965,6 +21004,19 @@
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "stale_reasons": {
+                                    "items": {
+                                      "enum": [
+                                        "question_changed",
+                                        "evidence_changed",
+                                        "model_changed",
+                                        "model_unavailable"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "title": "Stale Reasons",
+                                    "type": "array"
+                                  },
                                   "assessment_id": {
                                     "anyOf": [
                                       {

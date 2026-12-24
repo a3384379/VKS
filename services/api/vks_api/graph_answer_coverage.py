@@ -265,6 +265,32 @@ _SERVER_ACTION = re.compile(r"提交|写入|落库|校验|回滚|更新|保存|�
 _NON_ACTION = re.compile(r"禁止|不能|不得|无需|不必|不支持|无法|尚未|待补|未执行|不允许|不需要|未能|不再|不要|[未不]$")
 
 
+def _validation_subject(question):
+    """Separate precondition checks from an explicit post-failure lookup."""
+    spec = _SPEC.fullmatch(",".join(sentences(question, include_questions=True)))
+    if not spec or not (check := re.search(r"(?:复核|核验|核对|查验|复查)$", spec["objects"])):
+        return None
+    objects = spec["objects"][:check.start()]
+    details = spec["details"]
+    if (_FAILURE.search(objects) or _VERIFY.search(objects) or _LOOKUP.search(details)
+            or not _FACETS["failure"].search(details) or not _LIST.search(details)
+            or not any(_FACETS[key].search(details) for key in ("fields", "interface"))):
+        return None
+    return objects if _anchors(_SERVER.sub("", objects)) else None
+
+
+def _server_validation(objects, propositions):
+    subject = _SERVER.sub("", objects)
+    for text, fact in propositions:
+        if not fact.business or _REPORT.search(text):
+            continue
+        for clause in re.split(r"[,:|]", text):
+            if (_SERVER.search(clause) and _related(subject, clause) and not _NON_ACTION.search(clause)
+                    and re.search(r"校验|检查|验证|核对|核验|查验|复核|重查|复查", clause)):
+                return True
+    return False
+
+
 def _recovery_coverage(question, propositions):
     """Return None when ordinary subject or measurement matching applies."""
     if not (_FAILURE.search(question) and _VERIFY.search(question)):
@@ -317,21 +343,24 @@ def requirement_supported(need, propositions):
     return any(need.matches(text, fact) for text, fact in propositions)
 
 
-def covers(question, quotes):
+def coverage_issue(question, quotes):
     if not specification_covered(question, quotes):
-        return False
+        return "specification"
     needs = list(requirements(question))
     propositions = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
-    recovery = None if needs else _recovery_coverage(question, propositions)
+    objects = _validation_subject(question)
+    if objects and _SERVER.search(question) and not _server_validation(objects, propositions):
+        return "server_validation"
+    recovery = None if needs or objects else _recovery_coverage(question, propositions)
     if recovery is False:
-        return False
+        return "recovery"
     if recovery is None and not needs:
         needs = [Requirement("business", question)]
     if not all(requirement_supported(need, propositions) for need in needs):
-        return False
+        return "requirement"
     # Supporting material can supply a separate condition or exception. A
     # pure progress report may only contribute a requested measurement.
-    return all(
+    if not all(
         classify(q).business
         or any(
             need.kind == "measure" and need.matches(_normalize(line), classify(line))
@@ -339,7 +368,13 @@ def covers(question, quotes):
             for line in sentences(q)
         )
         for q in quotes
-    )
+    ):
+        return "non_business"
+    return None
+
+
+def covers(question, quotes):
+    return coverage_issue(question, quotes) is None
 
 
 def grounded_fact(fact, quote):
