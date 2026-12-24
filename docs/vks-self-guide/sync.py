@@ -319,7 +319,7 @@ def review_evidence(call, path, aid, bindings, limit, docs, journal, prior_id):
     version = call("GET", path + "/catalog" + scope)["selection_version"]
     payload = {"analysis_set_id": aid, "binding_ids": [row["id"] for row in targets]}
     try:
-        result = call("POST", path + "/explanation-batches/review-evidence", payload, version=version)
+        result = call("POST", path + "/explanation-batches/renew-evidence", payload, version=version)
     except RuntimeError as error:
         if error.args[0] not in {"VKS_MODEL_NOT_CONFIGURED", "VKS_CHATGPT_RECONNECT"}:
             raise

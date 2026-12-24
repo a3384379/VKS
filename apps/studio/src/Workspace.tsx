@@ -63,7 +63,7 @@ import {
   type MarkdownReferenceLink,
   type ReadingContext,
 } from "./RichMarkdown";
-import { ApiError, api, mutation } from "../../web/src/api";
+import { ApiError, api, apiPage, mutation } from "../../web/src/api";
 import { OriginalRuntime, PrototypeMaterial, isTarget, samePage } from "./runtime";
 import type {
   Target,
@@ -3605,10 +3605,32 @@ export default function Workspace({
   const graphNavigation = useGraphResource<GraphGapOverview>(
     !checkingSession && !waitForGraph && readsGraphSummary ? graphSummaryPath : "",
     `${accountId}:${inGraphManagement ? `management-${graphAdoptionRevision}` : graphCatalogRevision}:${graphNavigationRetry}`,
-    inGraphManagement ? `${graphCatalogRevision}:${graphAssessmentRevision}:${graphManagementTab === "progress"}` : directoryOnly ? 0 : graphAssessmentRevision,
+    inGraphManagement ? `${graphCatalogRevision}:${graphAssessmentRevision}` : directoryOnly ? 0 : graphAssessmentRevision,
     (sequence) => graphAuto.observeRead(sequence),
     undefined, "", inGraphGaps && !!graphGapsAnalysis,
   );
+  // Revalidate a retained construction summary on entry. A tab change alone
+  // must not replace a matching authorized summary and its inspection rows.
+  const inProgress = inGraphManagement && graphManagementTab === "progress";
+  useEffect(() => {
+    if (!inProgress || graphNavigation.phase !== "ready") return;
+    const refresh = () => setGraphNavigationRetry(attempt => attempt + 1);
+    const snapshot = graphNavigation.snapshot;
+    if (!snapshot || !graphGapsAnalysis) {
+      refresh();
+      return;
+    }
+    const controller = new AbortController();
+    const path = `/api/v5/projects/${encodeURIComponent(route.project)}/graphs/automatic?analysis_set_id=${encodeURIComponent(graphGapsAnalysis)}`;
+    void apiPage(path, { signal: controller.signal, cache: "no-store", headers: { Prefer: "return=minimal" } })
+      .then(({ meta }) => {
+        if (!controller.signal.aborted && meta.graph_snapshot !== snapshot) refresh();
+      })
+      .catch(() => { if (!controller.signal.aborted) refresh(); });
+    return () => controller.abort();
+    // Only check on entry. Direct links and newly loaded summaries already perform a fresh read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inProgress, navigationScope]);
   // A new authorized response also expires the last inspection across tabs.
   const inspectionCache = useMemo(() => ({}), [graphNavigation, navigationScope]);
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);

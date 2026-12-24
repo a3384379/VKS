@@ -270,7 +270,7 @@ def install_explanation_batches(app, service, actor, envelope):
     ActorDep = Annotated[object, Depends(actor)]
     prefix = "/api/v3/projects/{pid}/interactive/explanation-batches"
 
-    @app.post(prefix + "/review-evidence", response_model=PrototypeEnvelope[EvidenceReviewResult])
+    @app.post(prefix + "/renew-evidence", response_model=PrototypeEnvelope[EvidenceReviewResult])
     def review_evidence(
         pid: str,
         request: Request,

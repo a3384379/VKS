@@ -666,7 +666,7 @@ def test_review_missing_evidence_is_scoped_and_repeatable(assistant, monkeypatch
                     headers=_headers(grant, initial, "bind")).status_code == 200
     binding = saved_binding(web, pid, aid, grant)
     version = current(web, pid, aid, grant)["selection_version"]
-    url = root(pid) + "/explanation-batches/review-evidence"
+    url = root(pid) + "/explanation-batches/renew-evidence"
     request = {"analysis_set_id": aid, "binding_ids": [binding["id"]]}
 
     def review(key, v=version, token=grant):

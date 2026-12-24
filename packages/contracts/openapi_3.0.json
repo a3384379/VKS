@@ -7675,10 +7675,10 @@
         }
       }
     },
-    "/api/v3/projects/{pid}/interactive/explanation-batches/review-evidence": {
+    "/api/v3/projects/{pid}/interactive/explanation-batches/renew-evidence": {
       "post": {
         "summary": "Review Evidence",
-        "operationId": "review_evidence_api_v3_projects__pid__interactive_explanation_batches_review_evidence_post",
+        "operationId": "review_evidence_api_v3_projects__pid__interactive_explanation_batches_renew_evidence_post",
         "parameters": [
           {
             "name": "pid",
