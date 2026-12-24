@@ -16,7 +16,6 @@ from .graph_review_citations import ReplyRejected
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
-    latest_assessments,
     matches_model_inputs,
     model_fingerprint,
     require_current_assessment,
@@ -358,7 +357,9 @@ class MaintenanceExecutor:
         current = None
         try:
             with self.reader.db() as s:
-                current = latest_assessments(self.service, s, actor, pid, [subject]).get(subject)
+                from .assessment_inheritance import scoped_assessments
+
+                current = scoped_assessments(self.service, s, actor, pid, [subject], aid=aid).get(subject)
             if (
                 current
                 and not self.refresh_sources

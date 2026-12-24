@@ -1347,6 +1347,10 @@ class GraphGenerator:
             from .versioning.graphs import graph_selection_record, update_graph_workspace
 
             active_choices = self.graphs._active_choices(session, actor, pid) if managed else None
+            from .assessment_inheritance import carry_receipts, review_index
+
+            prior_reviews = review_index(managed[0], pid, managed[1]) if managed else {}
+            review_entries = {}
             selections = []
             for proposal in proposals:
                 if managed:
@@ -1471,6 +1475,13 @@ class GraphGenerator:
                         from .graph_review_history import carry_history
 
                         carry_history(record_before, selection)
+                        if key in prior_reviews:
+                            keep = carry_receipts(
+                                session, original.graph, proposal.graph, record_before, selection, prior_reviews,
+                            )
+                            review_entries[key] = {
+                                "revision_id": selection["revision_id"], "assessment_pins": keep or {}, "citation_pins": {},
+                            }
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:
@@ -1481,7 +1492,8 @@ class GraphGenerator:
             from .graph_read_facts import prime_inputs
 
             prime_inputs(self.service, session, release, proposals)
-            return update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections)
+            return update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections,
+                                          review_entries=review_entries)
         index_path = active_graph_revisions_path(directory, release.id)
         current_index = load_active_graph_revisions(directory, release.id)
         if (index_path.exists() and current_index is None) or (

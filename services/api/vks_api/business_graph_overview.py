@@ -7,7 +7,6 @@ from functools import cache, partial
 
 from sqlalchemy import select
 
-from .read_metrics import stage
 from .business_graph_contracts import (
     GraphAssessmentState,
     GraphDirectory,
@@ -45,6 +44,7 @@ from .models import Release, Revision
 from .object_store import ObjectCatalog
 from .prototype_menu import menu_position_lookup
 from .prototype_previews import PreviewTarget
+from .read_metrics import stage
 from .reading import chunks
 
 
@@ -212,7 +212,8 @@ def compare_statuses(saved, current):
 @stage("gap_overview")
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
                  summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
-                 invalidation_sink=None, include_checklist=True, include_assessments=True, expand_evidence=True):
+                 invalidation_sink=None, citation_sink=None, assessment_sink=None,
+                 include_checklist=True, include_assessments=True, expand_evidence=True):
     if directory and (not summary or construction):
         from .service import DomainError
 
@@ -243,6 +244,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 refs = {key: ref for key, ref in tree.find_many(pid, root, "graphs", graph_keys).items() if ref}
                 values = tree.record_values(refs.values())
                 pinned = {key: values[ref] for key, ref in refs.items()}
+        if pinned and not directory and (release_id or (include_assessments and not summary)):
+            from .assessment_inheritance import review_index, review_pins
+
+            review_links = review_index(tree, pid, root)
+            pinned = {k: record | review_pins(review_links, record) for k, record in pinned.items()}
         payloads = {record["payload_hash"] for record in pinned.values()}
         outlines = {}
         # A frozen module or comparison needs menu roots and exact cited
@@ -695,7 +701,24 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 if current_ids is not None:
                     from .graph_review_sources import proof_evidence
 
+                    original_refs = evidence
                     evidence = proof_evidence(graphs, s, actor, pid, choices, record, evidence)
+                    if citation_sink is not None:
+                        citation_sink[plan.key] = {
+                            k: {"document_revision_id": str(e.document_revision_id),
+                                "section_revision_id": str(e.section_revision_id),
+                                "content_sha256": s.get(Revision, str(e.section_revision_id)).content_sha256}
+                            for k, e in evidence.items() if e != original_refs.get(k)
+                        }
+                elif release_id and record.get("citation_pins"):
+                    from .business_graph_contracts import GraphEvidenceInput
+
+                    refs = [GraphEvidenceInput(key=k, claim=evidence[k].claim, **pin)
+                            for k, pin in record["citation_pins"].items() if k in evidence]
+                    if refs:
+                        # An inaccessible replacement must never fall back to the old passage.
+                        evidence = {k: v for k, v in evidence.items() if k not in record["citation_pins"]}
+                        evidence.update(verify_evidence(release_id, refs))
                 pending = GraphSupplements(graphs).pending_reviews(
                     s, actor, pid, projection.graph, record, choices,
                 ) if aid and include_supplement_status else set()
@@ -835,7 +858,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
             if not summary and include_assessments:
-                project_assessment_states(graphs.previews.service, s, actor, pid, targets)
+                project_assessment_states(graphs.previews.service, s, actor, pid, targets, assessment_sink)
         for gap, status, detail in reviewed:
             gap.status = status
             if not summary:
@@ -849,6 +872,21 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
             # Apply once, after supplement, review and proof precedence has
             # been settled, including for frozen snapshots without live lookup.
+            if managed and release_id:
+                from .assessment_inheritance import pinned_receipt
+
+                for graph, gaps in module_gaps.items():
+                    pins = pinned[graph].get("assessment_pins", {})
+                    for gap in gaps:
+                        if gap.assessment_state is not None or gap.key not in pins:
+                            continue
+                        receipt = pinned_receipt(
+                            graphs.previews.service, s, actor, pid, graph, gap.key, pins[gap.key], frozen=True,
+                        )
+                        if receipt:
+                            gap.assessment_state = GraphAssessmentState(**{
+                                field: receipt[field] for field in ("assessment_id", "origin", "answerability", "validity")
+                            })
             project_legacy_states(gap for gaps in module_gaps.values() for gap in gaps)
         open_count = closed = 0
         for module in modules:

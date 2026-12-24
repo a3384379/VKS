@@ -148,3 +148,32 @@ def test_chapter_equivalence_keeps_business_scope_and_ignores_only_envelope(fiel
     else:
         latest.metadata_json[field] = "其他范围"
     assert not same_chapter(doc, doc, chapter, latest)
+
+
+@pytest.mark.parametrize("change", ["none", "missing", "other_owner", "body", "metadata", "duplicate", "identity"])
+def test_block_equivalence_requires_complete_unique_authorized_subtree(change):
+    from types import SimpleNamespace
+
+    from vks_api.graph_review_sources import same_question_block
+
+    doc = SimpleNamespace(project_id="p", entity_id="d", name="rules")
+    rows = {
+        k: SimpleNamespace(project_id="p", entity_id=k[0], id=k, name=k[0], content="same", metadata_json={})
+        for k in ("a1", "a2", "b1", "b2")
+    }
+    session = SimpleNamespace(get=lambda _, key: rows.get(key))
+    left = {"question": ({"a1", "b1"}, "whole block")}
+    right = {"question": ({"a2", "b2"}, "whole block")}
+    if change == "missing":
+        right.clear()
+    elif change == "other_owner":
+        right["other"] = right.pop("question")
+    elif change == "duplicate":
+        right["other"] = right["question"]
+    elif change == "body":
+        right["question"] = ({"a2", "b2"}, "different rule")
+    elif change == "metadata":
+        rows["b2"].metadata_json["applicability"] = "restricted"
+    elif change == "identity":
+        rows["b2"].entity_id = "new"
+    assert same_question_block(session, doc, doc, rows["a1"], rows["a2"], left, right) == (change == "none")

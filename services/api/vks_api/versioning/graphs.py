@@ -420,7 +420,8 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
         }
 
 
-def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.update", operation_id=None):
+def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.update", operation_id=None,
+                           review_entries=None):
     from .commits import locked_head, publish, working_analysis
     from .models import ProjectCommit
     from .state_tree import StateTree
@@ -439,8 +440,13 @@ def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.
     for record in proposals:
         origin = s.get(Release, record["release_id"])
         records[record["graph_key"]] = put_graph_selection(tree, record, origin)
+    updates = {"graphs": records}
+    if review_entries:
+        from ..assessment_inheritance import update_index
+
+        update_index(tree, pid, root, updates, review_entries)
     receipt = publish(
-        s, service.objects, actor_id, analysis, {"graphs": records},
+        s, service.objects, actor_id, analysis, updates,
         expected=head.workspace_generation, kind=kind, operation_id=operation_id, tree=tree,
     )
     s.info.setdefault("v5_captured_projects", set()).add(pid)
@@ -457,9 +463,12 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
     root = s.get(ProjectCommit, head.head_commit_id).root_hash
     if not graph_workspace(tree, pid, root):
         return
-    reasons = {}
+    from ..assessment_inheritance import review_index, review_pins, update_index
+
+    index = review_index(tree, pid, root)
+    reasons, citations, mappings, entries = {}, {}, {}, {}
     overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s,
-                            invalidation_sink=reasons)
+                            invalidation_sink=reasons, citation_sink=citations, assessment_sink=mappings)
     changes = {}
     for module in overview.modules:
         ref = tree.find(pid, root, "graphs", module.graph_key)
@@ -469,6 +478,15 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
         # Never replace an unobserved question with a low-privilege projection.
         statuses = dict(record.get("gap_statuses", {}))
         invalidations = dict(record.get("gap_invalidations", {}))
+        pins = dict(review_pins(index, record).get("assessment_pins", {}))
+        aligned = citations.get(module.graph_key, {})
+        for gap in module.gaps:
+            state = gap.assessment_state
+            if state and state.assessment_id:
+                rid = str(state.assessment_id)
+                pins[gap.key] = {"assessment_id": rid, "validity": state.validity, "mapped_revisions": mappings[rid]}
+            elif gap.key in record.get("gap_judgments", {}):
+                pins.pop(gap.key, None)
         for gap in module.gaps:
             if gap.status == "未补资料" and gap.key in record.get("gap_judgments", {}):
                 continue
@@ -476,6 +494,9 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
             invalidations.pop(gap.key, None)
             if gap.key in reasons:
                 invalidations[gap.key] = reasons[gap.key]
+        entries[module.graph_key] = {
+            "revision_id": record["revision_id"], "assessment_pins": pins, "citation_pins": aligned,
+        }
         if statuses != record.get("gap_statuses", {}) or invalidations != record.get("gap_invalidations", {}):
             if invalidations:
                 record["gap_invalidations"] = invalidations
@@ -483,9 +504,11 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
                 record.pop("gap_invalidations", None)
             record["gap_statuses"] = statuses
             changes[module.graph_key] = put_graph_selection(tree, record, s.get(Release, record["release_id"]))
-    if changes:
+    updates = {"graphs": changes} if changes else {}
+    update_index(tree, pid, root, updates, entries)
+    if updates:
         publish(
-            s, service.objects, actor.id, analysis, {"graphs": changes},
+            s, service.objects, actor.id, analysis, updates,
             expected=head.workspace_generation, kind="graph.gap_status", tree=tree,
         )
         s.info.setdefault("v5_captured_projects", set()).add(pid)

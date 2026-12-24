@@ -354,14 +354,26 @@ def _readable_revision(service, s, actor, pid, revision_id):
 
 
 def _current_refs(service, s, actor, pid, refs):
+    from .assessment_inheritance import equivalent_ref
+    from .knowledge_evidence import _selected_scope
+
     scopes = {}
+    selections = s.info.setdefault("vks_evidence_scope", {}) if s.info.get("vks_read_only") else {}
+    mapped = set()
     for ref in refs:
         baseline = ref["source_scope"]
         if aid := baseline.get("analysis_set_id"):
             if aid not in scopes:
                 _, _, scopes[aid] = resolve_scope(service, s, actor, pid, {"analysis_set_id": aid})
             ref = dict(ref, source_scope=scopes[aid])
-        validate_evidence_ref(service, s, actor, pid, ref)
+            _, _, choices = _selected_scope(service, s, actor, pid, scopes[aid], selections)
+            candidate = equivalent_ref(service, s, actor, pid, choices, ref)
+            if candidate is not ref:
+                mapped.add((ref["document_revision_id"], ref["section_revision_id"],
+                            candidate["document_revision_id"], candidate["section_revision_id"]))
+                ref = candidate
+        validate_evidence_ref(service, s, actor, pid, ref, scopes=selections)
+    return [list(pair) for pair in sorted(mapped)]
 
 
 def _authorize_receipt_inputs(service, s, actor, pid, record):
@@ -437,7 +449,7 @@ def input_revisions(service, s, actor, pid, assessment_id):
     return _authorize_receipt_inputs(service, s, actor, pid, record)
 
 
-def _project_receipt(service, s, actor, pid, assessment_id):
+def _project_receipt(service, s, actor, pid, assessment_id, *, mapped=None):
     from .business_graph_gap_ai import gap_model_config
 
     record = _stored_receipt(service, s, actor, pid, assessment_id)
@@ -448,7 +460,9 @@ def _project_receipt(service, s, actor, pid, assessment_id):
         question = _question_fingerprint(gap, supporting)
         if question != record["question"]:
             raise _stale()
-        _current_refs(service, s, actor, pid, record["used_evidence"])
+        replacements = _current_refs(service, s, actor, pid, record["used_evidence"])
+        if mapped is not None:
+            mapped.extend(replacements)
         if receipt["origin"] == "service_model":
             fingerprints = s.info.setdefault("vks_receipt_models", {}) if s.info.get("vks_read_only") else {}
             key = actor, pid
@@ -490,7 +504,7 @@ def require_current_assessment(service, s, actor, pid, assessment_id, *, target=
     return receipt
 
 
-def latest_assessments(service, s, actor, pid, subjects):
+def latest_assessments(service, s, actor, pid, subjects, mappings=None):
     """Find the newest authorized receipt for each exact subject, across its full history."""
     graph = Artifact.metadata_json["graph_key"].as_string()
     gap = Artifact.metadata_json["gap_key"].as_string()
@@ -510,15 +524,17 @@ def latest_assessments(service, s, actor, pid, subjects):
             if before:
                 query = query.where(position < before)
             rows = s.execute(query.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(64)).all()
-            if facts := s.info.get("vks_graph_read_facts"):
-                if facts.project == pid:
-                    facts.prepare_graphs(service, s, {(row[2], row[3]) for row in rows})
+            if (facts := s.info.get("vks_graph_read_facts")) and facts.project == pid:
+                facts.prepare_graphs(service, s, {(row[2], row[3]) for row in rows})
             prefetch_receipts(service, s, actor, pid, (row[0] for row in rows), check_quotes=True)
             for rid, _, release_id, graph_key, gap_key in rows:
                 key = (release_id, graph_key, gap_key)
                 if key in pending:
                     try:
-                        found[key] = _project_receipt(service, s, actor, pid, rid)
+                        mapped = [] if mappings is not None else None
+                        found[key] = _project_receipt(service, s, actor, pid, rid, mapped=mapped)
+                        if mappings is not None:
+                            mappings[rid] = mapped
                     except DomainError as error:
                         if error.code != "VKS_TARGET_UNAVAILABLE":
                             raise
@@ -530,13 +546,26 @@ def latest_assessments(service, s, actor, pid, subjects):
     return found
 
 
-def project_assessment_states(service, s, actor, pid, targets):
+def project_assessment_states(service, s, actor, pid, targets, mappings=None):
     # Workspace judgments are bound to the actual graph and its selected sources.
     by_key = {
         (target.release.id, target.graph_key, gap.key): gap
         for target in targets for gap in target.gaps if gap.assessment_state is None
     }
-    assessments = latest_assessments(service, s, actor, pid, by_key)
+    assessments = latest_assessments(service, s, actor, pid, by_key, mappings)
+    from .assessment_inheritance import pinned_receipt
+
+    for target in targets:
+        if not getattr(target, "workspace_graph", None):
+            continue
+        pins = target.workspace_graph[1].get("assessment_pins", {})
+        for gap in target.gaps:
+            key = target.release.id, target.graph_key, gap.key
+            if key in by_key and key not in assessments and gap.key in pins:
+                prior = pinned_receipt(service, s, actor, pid, target.graph_key, gap.key, pins[gap.key],
+                                       frozen=False, mappings=mappings)
+                if prior:
+                    assessments[key] = prior
     for key, assessment in assessments.items():
         by_key[key].assessment_state = GraphAssessmentState(
             **{
