@@ -262,7 +262,7 @@ def _structured_judgments(protocol, response, items):
     return decisions
 
 
-def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None):
+def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None, retry_check=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -290,7 +290,16 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 preflight()
             sent = True
             tokens = (None, None)
-            response = ai_gateway.request_model(config, body)
+            from .model_recovery import request_with_recovery
+
+            def revalidate():
+                check_policy()
+                if retry_check is not None:
+                    retry_check()
+                elif preflight is not None:
+                    preflight()
+
+            response = request_with_recovery(pid, config, body, revalidate)
             try:
                 tokens = usage(response)
                 if tokens[1] > config["max_output_tokens"]:
@@ -343,7 +352,7 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             if on_correction is not None:
                 on_correction(first.details["citation_issue"])
             # No model output is echoed. Each new send has its own reservation,
-            # authorization and version fence. Never retry transport failures.
+            # authorization and version fence. Never replay a possibly dispatched request.
             messages = body.get("input") or body["messages"]
             messages[0]["content"] += " 上次引用格式不合格。" + first.message
             if "citation_index" in first.details:

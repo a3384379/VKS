@@ -30,6 +30,7 @@ from .chatgpt_plan import studio_plan
 from .graph_gap_rules import Rule, Witness, branch_conflicts, find_conflict, rejection
 from .graph_proofs import compact, proof_keys, proof_map
 from .graph_review_citations import CitationIndex, ReplyRejected, resolve
+from .graph_review_resume import claim, pause, plan, recovery_status
 from .graph_review_sources import aligned_sources, anchor_key
 from .models import Entity, Idempotency, Revision
 from .prototype_contracts import PrototypeEnvelope
@@ -53,6 +54,7 @@ class EvidenceSubmission(GapQuery):
 
 
 class GapReview(GraphRecord):
+    resume_token: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     status_only: bool = Field(default=False, exclude_if=lambda value: not value)
     operation_id: UUID | None = None
     analysis_set_id: UUID
@@ -61,7 +63,10 @@ class GapReview(GraphRecord):
 
 
 def overview(graphs, s, actor, pid, form):
-    return gap_overview(graphs, actor, pid, None, str(form.analysis_set_id), session=s, graph_keys={form.graph_key})
+    from .reading import review_policy_scope
+
+    with review_policy_scope(s):
+        return gap_overview(graphs, actor, pid, None, str(form.analysis_set_id), session=s, graph_keys={form.graph_key})
 
 
 def find_gap(view, form):
@@ -164,6 +169,13 @@ def linked_materials(graphs, s, actor, pid, graph, targets, choices, config, rec
 
 
 def prepare(graphs, s, actor, pid, form, config):
+    from .reading import review_policy_scope
+
+    with review_policy_scope(s):
+        return _prepare(graphs, s, actor, pid, form, config)
+
+
+def _prepare(graphs, s, actor, pid, form, config):
     service = graphs.links.service
     service.require(s, actor, pid, "knowledge:edit")
     aid = str(form.analysis_set_id)
@@ -352,7 +364,7 @@ _COVERAGE_MESSAGES = {
 
 
 _DIAGNOSTIC_FIELDS = (
-    "citation_index", "evidence_id", "fact_issue", "actual_length", "allowed_length",
+    "missing_checks", "citation_index", "evidence_id", "fact_issue", "actual_length", "allowed_length",
     "first_issue", "correction_attempted", "correction_failure_reason", "chapter_id",
     "quote_start", "quote_end", "measurement_index", "measurement_kind", "measurement_mismatch", "coverage_issue",
 )
@@ -365,10 +377,17 @@ class ReviewRun:
         self.operation_id = operation_id
         self.receipts: dict[str, GraphReviewReceipt] = {}
         self.diagnostics = {}
+        self.plan = {}
+        self.expected = None
+        self.paused = None
+        self.unfinished = set()
+
+    def pause_fields(self):
+        return {"paused": self.paused} if self.paused else {}
 
     def locate(self, identity, exc):
         # Only protocol IDs and server-controlled values may survive a replay.
-        fields = ("citation_issue", *_DIAGNOSTIC_FIELDS)
+        fields = ("citation_issue", "selected_references", *_DIAGNOSTIC_FIELDS)
         self.diagnostics[identity] = {k: exc.details[k] for k in fields if k in exc.details}
 
     def diagnostic_fields(self):
@@ -384,6 +403,8 @@ class ReviewRun:
     def attach(self, view):
         for module in view.modules:
             for gap in module.gaps:
+                if gap.gap_id in self.unfinished and not gap.review_notice:
+                    gap.review_notice = "此前未完成，需单独核对。"
                 if gap.gap_id in self.receipts:
                     gap.review_receipt = self.receipts[gap.gap_id]
         return view
@@ -426,11 +447,21 @@ def operation_state(row):
     return {
         "operation_id": row.key, "status": state, "request_received": True,
         "model_request_sent": None if state in ("running", "unconfirmed") else sent,
-        "result_persisted": written, "safe_to_retry": bool(data.get("not_sent")),
+        "result_persisted": written, "safe_to_retry": bool(data.get("not_sent")) and data["not_sent"].get("retryable", True),
         "retry_after_seconds": 30 if state in ("pending", "running") else None,
         "last_error": data.get("code") or data.get("not_sent", {}).get("code"),
         **data.get("diagnostics", {}),
+        **recovery_status(data),
     }
+
+
+def attach_operation_status(view, row):
+    view.operation_status = operation_state(row)
+    visible = {g.gap_id for module in view.modules for g in module.gaps}
+    diagnostics = {key: details for key, details in row.response_json.get("citation_diagnostics", {}).items()
+                   if key in visible}
+    if diagnostics:
+        view.operation_status["citation_diagnostics"] = diagnostics
 
 
 def review_status(authoring, actor, pid, form):
@@ -444,12 +475,7 @@ def review_status(authoring, actor, pid, form):
         if not row:
             raise missing()
         view = overview(authoring.graphs, s, actor, pid, form)
-        view.operation_status = operation_state(row)
-        visible = {g.gap_id for module in view.modules for g in module.gaps}
-        diagnostics = {key: details for key, details in row.response_json.get("citation_diagnostics", {}).items()
-                       if key in visible}
-        if diagnostics:
-            view.operation_status["citation_diagnostics"] = diagnostics
+        attach_operation_status(view, row)
         run = ReviewRun(form.operation_id)
         run.receipts = {k: GraphReviewReceipt.model_validate(v) for k, v in review_log(row.response_json).items()}
         return run.attach(view)
@@ -457,6 +483,8 @@ def review_status(authoring, actor, pid, form):
 
 def reassess(authoring, actor, pid, form):
     run = ReviewRun(form.operation_id)
+    if form.resume_token and (not form.operation_id or form.status_only):
+        raise DomainError("VKS_INVALID_INPUT", "续跑需要原操作编号，不能与状态查询同时使用。", 422)
     if form.status_only:
         return review_status(authoring, actor, pid, form)
     if form.operation_id is None:
@@ -466,16 +494,23 @@ def reassess(authoring, actor, pid, form):
 
     service = authoring.graphs.links.service
     operation, key = "graph.gaps.review", str(form.operation_id)
-    payload = form.model_dump(mode="json")
+    payload = form.model_dump(mode="json", exclude={"resume_token"})
     digest = sha(canonical(payload))
     with authoring.generator._write_session(pid) as s:
         service.require(s, actor, pid, "knowledge:edit")
         service._idempotency_lock(s, actor, pid, operation, key)
         receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
-        if receipt and (failure := receipt.response_json.get("not_sent")):
-            raise DomainError(failure["code"], "上次请求确定未发送，可以用新操作编号重试。", failure["status"],
+        if form.resume_token:
+            previous = receipt.response_json if receipt else {}
+            run.expected = claim(receipt, form.resume_token)
+            run.unfinished = set(previous.get("unfinished", [])) - run.expected.keys()
+            run.receipts = {k: GraphReviewReceipt.model_validate(row) for k, row in previous["reviews"].items()}
+            run.diagnostics = previous.get("citation_diagnostics", {})
+            form = form.model_copy(update={"gap_ids": list(run.expected)})
+        elif receipt and (failure := receipt.response_json.get("not_sent")):
+            raise DomainError(failure["code"], "上次请求未发送，请查询原操作的续跑状态。", failure["status"],
                               {"operation_status": operation_state(receipt)})
-        if receipt:
+        elif receipt:
             if failure := receipt.response_json.get("rejected"):
                 raise DomainError(
                     receipt.response_json.get("code", "VKS_INVALID_EVIDENCE"),
@@ -498,8 +533,11 @@ def reassess(authoring, actor, pid, form):
             run.receipts = {
                 k: GraphReviewReceipt.model_validate(row) for k, row in receipt.response_json.get("reviews", {}).items()
             }
+            if receipt.response_json.get("paused") or receipt.response_json.get("citation_diagnostics"):
+                attach_operation_status(view, receipt)
             return run.attach(view)
-        service.idem(s, actor, pid, operation, key, payload, lambda: {"completed": False, "state": "pending"})
+        if not receipt:
+            service.idem(s, actor, pid, operation, key, payload, lambda: {"completed": False, "state": "pending"})
     try:
         result = run.attach(_reassess(authoring, actor, pid, form, run))
     except Exception as error:
@@ -509,15 +547,25 @@ def reassess(authoring, actor, pid, form):
         with authoring.generator._write_session(pid) as s:
             receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
             if not receipt.response_json.get("completed"):
-                outcome = {"reviews": run.public_log(), "code": exc.code, "status": exc.status}
+                outcome = {"reviews": run.public_log(), "unfinished": sorted(run.unfinished), "code": exc.code, "status": exc.status}
                 outcome.update(run.diagnostic_fields())
+                outcome.update(run.pause_fields())
+                if exc.code == "VKS_DEPENDENCY_UNAVAILABLE":
+                    outcome["diagnostics"] = {k: exc.details[k] for k in ("failure_class", "connection_attempts", "upstream_status")
+                                              if k in exc.details}
                 diagnostics = {k: exc.details[k] for k in _DIAGNOSTIC_FIELDS if k in exc.details}
                 if diagnostics:
                     outcome["diagnostics"] = diagnostics
                 if isinstance(exc, ReplyRejected):
                     outcome["rejected"] = exc.details["review_receipt"]
+                elif run.paused:
+                    outcome["state"] = "failed"
+                    if not any(row.model_calls for row in run.receipts.values()):
+                        outcome["not_sent"] = {"code": exc.code, "status": exc.status}
                 elif not any(row.model_calls for row in run.receipts.values()):
                     outcome["not_sent"] = {"code": exc.code, "status": exc.status}
+                    if isinstance(exc, ModelNotSent) and exc.details.get("failure_class") and not exc.retryable:
+                        outcome["not_sent"]["retryable"] = False
                 elif exc.code == "VKS_VERSION_CONFLICT":
                     outcome["state"] = "failed"
                 else:
@@ -530,9 +578,11 @@ def reassess(authoring, actor, pid, form):
     with authoring.generator._write_session(pid) as s:
         receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
         receipt.response_json = {
-            "completed": True, "reviews": run.public_log(), **run.diagnostic_fields(),
+            "completed": True, "reviews": run.public_log(), **run.diagnostic_fields(), **run.pause_fields(),
             "unfinished": [g.gap_id for m in result.modules for g in m.gaps if g.review_notice],
         }
+        if run.paused or run.diagnostics or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
+            attach_operation_status(result, receipt)
     return result
 
 
@@ -545,7 +595,11 @@ def _reassess(authoring, actor, pid, form, run):
 
     with graphs.reading.db() as s:
         initial = prepare(graphs, s, actor, pid, form, config)
-        if len(initial[2]) <= 1:
+        if run.operation_id:
+            run.plan = plan(initial, config)
+            if run.expected is not None and run.plan != run.expected:
+                raise DomainError("VKS_VERSION_CONFLICT", "断点对应的原文、核实状态或配置已变化。", 412)
+        if len(initial[2]) <= 1 and not (initial[2] and initial[-1]):
             batch = None
         else:
             view = overview(graphs, s, actor, pid, form)
@@ -569,7 +623,13 @@ def _reassess(authoring, actor, pid, form, run):
             _review_one(authoring, actor, pid, single, config, current, run)
         except DomainError as error:
             notices[key] = error.message if isinstance(error, ReplyRejected) else "本题核实未完成，请检查依据后单独重试。"
-            stopped = error.status not in (403, 422) or error.code == "VKS_LIMIT_EXCEEDED"
+            # Only deterministic question-local failures permit another send.
+            local = isinstance(error, ReplyRejected) or error.code in {
+                "VKS_EVIDENCE_STALE", "VKS_INVALID_EVIDENCE",
+            }
+            stopped = (not local or error.status in (401, 403) or error.status >= 500
+                       or error.code == "VKS_LIMIT_EXCEEDED"
+                       or any(r.outcome == "unconfirmed" for r in run.receipts.values()))
     with graphs.reading.db() as s:
         view = overview(graphs, s, actor, pid, form)
     for module in view.modules:
@@ -641,6 +701,8 @@ def _review_one(authoring, actor, pid, form, config, original, run):
                 receipt.outcome = "rejected"
             elif not receipt.model_calls:
                 receipt.outcome = "not_sent"
+                if isinstance(exc, ModelNotSent):
+                    pause(run, identity, exc)
             elif exc.code == "VKS_VERSION_CONFLICT":
                 receipt.outcome = "failed"
             else:
@@ -685,7 +747,13 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         else:
             reviews[identity].update(model_calls=receipt.model_calls + 1, outcome="unconfirmed")
         row.response_json = {"state": "running", "updated_at": datetime.now(UTC).isoformat(),
-                             "completed": complete, "reviews": reviews, "unfinished": [], **run.diagnostic_fields()}
+                             "completed": complete, "reviews": reviews, "unfinished": sorted(run.unfinished), **run.diagnostic_fields()}
+
+    def retry_check():
+        with graphs.reading.db() as s:
+            if not s.get(Idempotency, slot_id):
+                raise DomainError("VKS_STATE_CONFLICT", "核实任务已失效", 409)
+            check(prepare(graphs, s, actor, pid, form, config))
 
     def preflight():
         check(read())
@@ -697,7 +765,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
     try:
         decisions = evaluate_gap_materials(
             service, actor, pid, list(requests.values()), structured=True,
-            expected_config=config, preflight=preflight,
+            expected_config=config, preflight=preflight, retry_check=retry_check,
             on_correction=lambda issue: setattr(receipt, "first_issue", issue),
         )
     except ReplyRejected as exc:
@@ -764,7 +832,8 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             model_conflict = decision["answerability"] == "conflicting"
             if decision["answerability"] == "answerable":
                 diagnostics = {}
-                issue = rejection(item["question"], quotes, target=item["target"], passages=index.excerpts,
+                issue = rejection(item["question"], quotes, target={**item["target"], "menu": original[0][key][1].label},
+                                  passages=index.excerpts,
                                   conflicts=pair, diagnostics=diagnostics)
                 if issue == "conflict":
                     decision["answerability"] = "conflicting"
@@ -780,6 +849,12 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
                     )
 
                     facts = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
+                    # Persist only request-local identifiers from the validated
+                    # index. No source text, opaque model values or private IDs.
+                    diagnostics["selected_references"] = [
+                        {"chapter": f"C{i + 1}", **({"evidence": ref} if ref in index.selected else {})}
+                        for ref, i, _ in resolved
+                    ]
                     error.details.update(diagnostics)
                     reason = diagnostics["coverage_issue"]
                     missing = [need.scope + need.subject for need in requirements(item["question"])

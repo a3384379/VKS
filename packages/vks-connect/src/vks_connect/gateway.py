@@ -112,7 +112,8 @@ MAX_PREVIEW_API_BYTES = 320 * 1024
 MAX_GRAPH_GAPS = 120
 # Two sequential model requests (initial + citation correction), plus
 # per-question source revalidation, credential refresh and writeback.
-GAP_REVIEW_SECONDS = 2 * 120 + 60
+# Each model call can spend another 24 seconds in connection recovery.
+GAP_REVIEW_SECONDS = 2 * (120 + 24) + 60
 
 
 class GatewayError(Exception):
@@ -432,7 +433,7 @@ class APIBridge:
             if action == "detail":
                 return await self.request("POST", path, body=a)
             if action == "reassess":
-                count = min(len(a.get("gap_ids") or ()) or MAX_GRAPH_GAPS, MAX_GRAPH_GAPS)
+                count = 0 if a.get("status_only") else min(len(a.get("gap_ids") or ()) or MAX_GRAPH_GAPS, MAX_GRAPH_GAPS)
             else:
                 count = 1 if a.get("reassess", True) else 0
             try:
@@ -442,7 +443,7 @@ class APIBridge:
                 replayable = action == "reassess" and bool(a.get("operation_id"))
                 message = "未收到完整回执，服务端可能仍在执行。请先回读缺口。"
                 if replayable:
-                    message += "重试须沿用原 operation_id 和全部原参数。"
+                    message += "先用原 operation_id 和 status_only=true 查询。重试须沿用原 operation_id 和全部原参数。"
                 else:
                     message += "请勿自动重复提交。"
                 raise GatewayError({**exc.error, "message": message, "retryable": replayable}) from None

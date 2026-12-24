@@ -12541,6 +12541,18 @@
       },
       "GapReview": {
         "properties": {
+          "resume_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume Token"
+          },
           "status_only": {
             "type": "boolean",
             "title": "Status Only",

@@ -142,12 +142,38 @@ def scenario_source_required(s, pid, metadata):
     return capture_source_required(s, pid, ids)
 
 
+@contextmanager
+def review_policy_scope(s):
+    """One non-mutating projection within a locked review or snapshot.
+
+    Keep the ancestry in every policy cache key. Never carry loaded rows or
+    decisions across a retry, model call, write or transaction boundary.
+    """
+    keys = ("vks_policy_traversal", "vks_review_policy_rows", "vks_review_selection_facts")
+    prior = {key: s.info[key] for key in keys if key in s.info}
+    try:
+        for key in keys:
+            s.info[key] = {}
+        yield
+    finally:
+        for key in keys:
+            s.info.pop(key, None)
+        s.info.update(prior)
+
+
 def _policy_record(s, model, key, pid):
     if not isinstance(key, str):
         return None
     records = s.info.get("vks_relation_policy_records", {})
     cache_key = (pid, model, key)
-    return records[cache_key] if cache_key in records else s.get(model, key)
+    if cache_key in records:
+        return records[cache_key]
+    rows = s.info.get("vks_review_policy_rows")
+    if rows is None:
+        return s.get(model, key)
+    if cache_key not in rows:
+        rows[cache_key] = s.get(model, key)
+    return rows[cache_key]
 
 
 def _provenance_requirements(s, pid, provenance, active):

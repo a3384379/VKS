@@ -16,7 +16,7 @@ def anchor_key(gap, key):
     return "anchor_" + sha256(f"{gap}/{key}".encode()).hexdigest()
 
 
-def same_chapter(doc, target, previous, current):
+def same_scope(doc, target, previous, current):
     """Compare the full business input, independent of the importer and revision envelope."""
     if not all((doc, target, previous, current)):
         return False
@@ -24,18 +24,29 @@ def same_chapter(doc, target, previous, current):
             or current.project_id != doc.project_id or doc.entity_id != target.entity_id
             or previous.entity_id != current.entity_id or previous.name != current.name
             or not previous.content or not current.content
-            or previous.content.rstrip("\r\n") != current.content.rstrip("\r\n")):
+            or any(getattr(row, "metadata_json", {}).get("status") == "removed" for row in (doc, target, previous, current))):
         return False
     if previous.id == current.id:
         return doc.name == target.name
+
+    ignored = {"ordinal", "material_package_id", "identity_origin"}
+    if previous.content.rstrip("\r\n") != current.content.rstrip("\r\n"):
+        # Only the local-passage path may accept a different body. Its caller
+        # separately requires a unique matching quote and unchanged neighbours.
+        ignored.add("body_fingerprint")
 
     def scope(row):
         # Re-import may change source packaging and physical position. Keep
         # heading ancestry, applicability and every unknown field significant.
         return {k: v for k, v in row.metadata_json.items()
-                if k not in {"ordinal", "material_package_id", "identity_origin"}}
+                if k not in ignored}
 
     return doc.name == target.name and scope(previous) == scope(current)
+
+
+def same_chapter(doc, target, previous, current):
+    return (same_scope(doc, target, previous, current)
+            and previous.content.rstrip("\r\n") == current.content.rstrip("\r\n"))
 
 
 def same_question_block(s, doc, target, previous, current, left, right):
@@ -127,7 +138,9 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
         old = visible[key]
         previous, current = (s.get(Revision, str(item.section_revision_id)) for item in (old, ref))
         doc, target = (s.get(Revision, str(item.document_revision_id)) for item in (old, ref))
-        if target.entity_id != doc.entity_id or previous.entity_id != current.entity_id:
+        # Local paragraph equality cannot override changed applicability,
+        # heading ancestry or a removed document. Both refs passed _evidence.
+        if not same_scope(doc, target, previous, current):
             continue
         equivalent = same_chapter(doc, target, previous, current)
         if identical_only and not equivalent:

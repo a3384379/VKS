@@ -46,9 +46,21 @@ def equivalent_ref(service, s, actor, pid, choices, ref):
     return dict(ref, document_revision_id=new_doc, section_revision_id=new_section)
 
 
+def _append_only(old, new, extra):
+    """Remove only annotations bound to the newly added citations for comparison."""
+    if isinstance(new, list):
+        return (isinstance(old, list) and len(old) == len(new)
+                and all(_append_only(a, b, extra) for a, b in zip(old, new, strict=True)))
+    if not isinstance(new, dict) or not isinstance(old, dict):
+        return old == new
+    if "knowledge" in new:
+        new = {**new, "knowledge": [note for note in new["knowledge"] if note.get("evidence_key") not in extra]}
+    return old.keys() == new.keys() and all(_append_only(old[k], new[k], extra) for k in old)
+
+
 def carry_receipts(s, before, after, previous, selection, index):
     """Follow only a continuous identity with unchanged assertion and full proof set."""
-    from .business_graph_generation import review_contexts
+    from .business_graph_generation import review_contexts, track_gaps
     from .graph_review_sources import same_review_input
 
     pins = review_pins(index, previous).get("assessment_pins", {})
@@ -56,20 +68,63 @@ def carry_receipts(s, before, after, previous, selection, index):
     if (not pins or before.menu.package_key != after.menu.package_key
             or before.menu.page_ref != after.menu.page_ref):
         return
+    previous_ids = track_gaps(before, before, previous)
     old, new = review_contexts(before), review_contexts(after)
     prior, current = proof_map(previous), proof_map(selection)
     left, right = ({e.key: e for e in graph.evidence} for graph in (before, after))
     for key, pin in pins.items():
-        if (key not in old or old[key] != new.get(key)
+        if (key not in old or key not in new
                 or not selection["gap_ids"].get(key)
-                or selection["gap_ids"][key] != previous.get("gap_ids", {}).get(key)
+                or selection["gap_ids"][key] != previous_ids.get(key)
                 or prior.get(key) != current.get(key)
                 or key in selection.get("gap_judgments", {})):
             continue
         inputs = set(old[key][1]) | set(proof_keys(prior.get(key)))
         if inputs and all(same_review_input(s, key, k, left.get(k), right.get(k), {}) for k in inputs):
-            keep[key] = pin
+            if old[key] == new[key]:
+                keep[key] = pin
+            elif (set(old[key][1]) < set(new[key][1])
+                  and _append_only(old[key][0], new[key][0], set(new[key][1]) - set(old[key][1]))):
+                # An expanded step can retain provenance, never authority.
+                # All old references and the complete proof were checked above.
+                keep[key] = dict(pin, validity="stale", expanded_inputs=True,
+                                 stale_reasons=list(dict.fromkeys([*pin.get("stale_reasons", ()), "question_changed"])))
     return keep
+
+
+def predecessor_pins(service, s, actor, pid, record, graph=None):
+    """Recover only from the exact parent in the named source snapshot, for live reads."""
+    from .versioning.graphs import graph_read_root, graph_revision
+    from .versioning.service import VersionService
+    from .versioning.state_tree import StateTree
+
+    ref = record.get("previous_graph_ref")
+    if not ref or not record.get("gap_ids") or not proof_map(record):
+        return {}
+    key, rid = record["graph_key"], record["release_id"]
+    versions = VersionService(service)
+    try:
+        versions.authorize_read_scope(s, actor, pid, rid)
+        versions._named(s, pid, rid)
+        root = graph_read_root(s, pid, rid, None)
+        tree = StateTree.for_read(service.objects, s)
+        if not root or tree.find(pid, root, "graphs", key) != ref:
+            return {}
+        index = review_index(tree, pid, root)
+        if key not in index:
+            return {}
+        prior = tree.record(ref)
+        if prior.get("graph_key") != key or prior.get("project_id") != pid or prior.get("gap_ids"):
+            return {}
+        before = graph_revision(service, s, pid, prior).graph
+        after = graph or graph_revision(service, s, pid, record).graph
+        pins = carry_receipts(s, before, after, prior, record, index) or {}
+        # A previously disconnected receipt is historical evidence only.
+        return {k: dict(pin, expanded_inputs=True, validity="stale") for k, pin in pins.items()}
+    except DomainError as error:
+        if error.status in (403, 404) or error.code == "VKS_CONTENT_PRUNED":
+            return {}
+        raise
 
 
 def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=None, reasons=None):
@@ -83,7 +138,13 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
             result = _project_receipt(service, s, actor, pid, rid, mapped=mapped, reasons=reasons)
             if mappings is not None:
                 mappings[rid] = mapped
-            return result if result["subject"] == subject else None
+            if result["subject"] != subject:
+                return None
+            if pin.get("expanded_inputs"):
+                result = dict(result, validity="stale")
+                if reasons is not None and "question_changed" not in reasons.setdefault(rid, []):
+                    reasons[rid].append("question_changed")
+            return result
         record = _stored_receipt(service, s, actor, pid, rid)
         receipt = record["receipt"]
         if receipt["subject"] != subject:
@@ -128,6 +189,8 @@ def scoped_assessments(service, s, actor, pid, subjects, *, aid=None, release_id
         if not record or subject in found or (not release_id and record["release_id"] != rid):
             continue
         pin = review_pins(index, record).get("assessment_pins", {}).get(gap)
+        if not pin and not release_id:
+            pin = predecessor_pins(service, s, actor, pid, record).get(gap)
         if pin and (result := pinned_receipt(service, s, actor, pid, graph, gap, pin, frozen=bool(release_id))):
             found[subject] = result
     return found
