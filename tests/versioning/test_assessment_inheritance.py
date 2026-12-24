@@ -173,3 +173,23 @@ def test_model_input_reuse_checks_effective_revisions_and_freezes_both_causes(x)
     replace(text.replace("进入", "禁止进入"))
     assert x.read()["assessment_state"]["stale_reasons"] == ["evidence_changed", "model_changed"]
     assert overview(x, saved)["gaps"][0]["assessment_state"]["stale_reasons"] == ["model_changed"]
+
+
+def test_new_step_citation_keeps_history_only(x):
+    *_, receipt = assess(x)
+    extra, _ = x.add_doc("渠道保留超时后的交易回执，等待后台处理。")
+    saved = x.snapshot("original assessment")
+
+    def expand(graph):
+        graph["evidence"].append(dict(extra, key="new-reference"))
+        step = next(r for r in graph["steps"] if r["key"] == "secret_step")
+        step["evidence_keys"].append("new-reference")
+
+    x.change(saved, expand)
+    current = x.read()["assessment_state"]
+    assert current["assessment_id"] == receipt["assessment_id"]
+    assert current["validity"] == "stale" and "question_changed" in current["stale_reasons"]
+    revised = x.snapshot("expanded scope")
+    assert overview(x, revised)["gaps"][0]["assessment_state"] == current
+    assert x.read()["assessment_state"] == current
+    assert overview(x, saved)["gaps"][0]["assessment_state"]["validity"] == "current"

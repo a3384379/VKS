@@ -577,12 +577,17 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
     }
     reasons = {}
     assessments = latest_assessments(service, s, actor, pid, by_key, mappings, reasons)
-    from .assessment_inheritance import pinned_receipt
+    from .assessment_inheritance import pinned_receipt, predecessor_pins
 
     for target in targets:
         if not getattr(target, "workspace_graph", None):
             continue
         pins = target.workspace_graph[1].get("assessment_pins", {})
+        if not pins and any(
+            (target.release.id, target.graph_key, g.key) in by_key
+            and (target.release.id, target.graph_key, g.key) not in assessments for g in target.gaps
+        ):
+            pins = predecessor_pins(service, s, actor, pid, target.workspace_graph[1], target.workspace_graph[0])
         for gap in target.gaps:
             key = target.release.id, target.graph_key, gap.key
             if key in by_key and key not in assessments and gap.key in pins:

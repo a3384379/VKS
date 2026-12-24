@@ -281,7 +281,9 @@ def rejection(question, quotes, *, target=None, passages=(), conflicts=None, dia
         if conflicts is not None:
             conflicts.extend(pair)
         return "conflict"
-    issue = "unsupported_quote" if not quotes or not answers_supported(quotes) else coverage_issue(question, quotes)
+    issue = "unsupported_quote" if not quotes or not answers_supported(quotes) else coverage_issue(
+        question, quotes, topic=(target or {}).get("menu") or (target or {}).get("label"), diagnostics=diagnostics,
+    )
     if issue:
         if diagnostics is not None:
             diagnostics["coverage_issue"] = issue

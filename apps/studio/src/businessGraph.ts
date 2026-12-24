@@ -235,7 +235,7 @@ export type GraphGapItem = {
     answerability: "answerable" | "insufficient" | "conflicting" | "unknown";
     first_issue?: string | null;
   }[];
-  review_receipt?: { first_issue?: string };
+  review_receipt?: { first_issue?: string; outcome?: string };
   first_issue?: string;
   progress_note?: string;
   review_detail?: string;
@@ -283,7 +283,17 @@ export type GraphGapModule = {
   open_gap_count?: number;
 };
 
+export type ReviewDiagnostic = {
+  coverage_issue?: string;
+  missing_checks?: string[];
+  selected_references?: { chapter: string; evidence?: string }[];
+};
+
 export type GraphGapOverview = {
+  operation_status?: {
+    citation_diagnostics?: Record<string, ReviewDiagnostic>;
+    operation_id: string; recovery_state?: string; resume_token?: string; retry_after_seconds?: number;
+  };
   analysis_set_id?: string;
   release_id?: string;
   release_no?: string;

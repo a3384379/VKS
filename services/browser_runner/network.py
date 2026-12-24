@@ -13,6 +13,10 @@ class NetworkDenied(ValueError):
     pass
 
 
+class TemporaryResolutionError(NetworkDenied):
+    pass
+
+
 BUSINESS_HEADERS = {"x-csrf-token", "x-xsrf-token", "requestverificationtoken", "x-requested-with"}
 
 
@@ -74,7 +78,9 @@ class NetworkPolicy:
             raise NetworkDenied("控制服务端口不可用于业务采集")
         try:
             addresses = sorted({a[4][0] for a in socket.getaddrinfo(p.hostname, port, type=socket.SOCK_STREAM)})
-        except OSError:
+        except OSError as error:
+            if isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN:
+                raise TemporaryResolutionError("登记环境暂时无法解析") from None
             raise NetworkDenied("无法解析登记环境") from None
         if not addresses:
             raise NetworkDenied("登记环境没有有效地址")

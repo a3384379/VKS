@@ -11,6 +11,7 @@ import http.client
 import json
 import math
 import os
+import time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
@@ -22,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import JSON, ForeignKey, Integer, String, UniqueConstraint, select
 from sqlalchemy.orm import Mapped, mapped_column
 
-from services.browser_runner.network import NetworkDenied, NetworkPolicy, origin
+from services.browser_runner.network import NetworkDenied, NetworkPolicy, TemporaryResolutionError, origin
 
 from .model_connections import ModelConnection  # noqa: F401 - register mapped table
 from .models import Analysis, Artifact, Base, Entity, Identified, Job, Project, uid
@@ -157,6 +158,8 @@ def _model_preflight():
     """Classify known domain rejections only inside code that cannot send."""
     try:
         yield
+    except ModelNotSent:
+        raise
     except DomainError as exc:
         raise ModelNotSent(exc.code, exc.message, exc.status, details=exc.details, retryable=False) from exc
 
@@ -248,8 +251,9 @@ def _request_model(config, body):
 
     stream = CURRENT_MODEL_STREAM.get()
     if profile := config.get("_chatgpt_plan"):
-        from .chatgpt_plan import domain_error, runtime
         from vks_connect.chatgpt_plan import PlanError
+
+        from .chatgpt_plan import domain_error, runtime
 
         callbacks = {"check": stream.check, "preview": stream.preview} if stream else {}
         if before_send := config.get("_plan_before_send"):
@@ -272,17 +276,22 @@ def _request_model(config, body):
         policy, url = endpoint_policy(config)
         try:
             p, ip, port = policy.resolve(url)
+        except TemporaryResolutionError as exc:
+            raise ModelNotSent("VKS_DEPENDENCY_UNAVAILABLE", "模型地址暂时无法解析", 503,
+                               details={"failure_class": "dns_temporary"}, retryable=True) from exc
         except (NetworkDenied, ValueError):
             failure("VKS_INVALID_INPUT", "模型端点解析或出站策略拒绝请求")
         from .model_credentials import key_for_ref
 
         key = key_for_ref(config.get("secret_ref"), config["endpoint"])
         if config.get("secret_ref") and not key:
-            failure("VKS_DEPENDENCY_UNAVAILABLE", "模型凭证引用未配置", 503)
+            raise ModelNotSent("VKS_DEPENDENCY_UNAVAILABLE", "模型凭证引用未配置", 503,
+                               details={"failure_class": "credential_missing"})
         if search_call:
             request_timeout = search_call.timeout()
     # From connection construction onward any unclassified error is uncertain.
     # In particular, never infer not-sent from an HTTP status or exception code.
+    from .model_recovery import connection_failure, setup_deadline
     from .model_transport import MODEL_CONNECTIONS, PinnedTLSConnection
 
     # Include the freshly validated pinned address and credential identity.
@@ -303,12 +312,22 @@ def _request_model(config, body):
         # failure in request()/getresponse() remains an uncertain submission.
         if getattr(conn, "sock", False) is None and callable(getattr(conn, "connect", None)):
             try:
+                deadline = setup_deadline.get()
+                if deadline is not None:
+                    conn.timeout = max(0.01, min(6, deadline - time.monotonic()))
                 conn.connect()
+                if deadline is not None and conn.sock is not None:
+                    conn.timeout = request_timeout
+                    conn.sock.settimeout(request_timeout)
             except OSError as exc:
+                kind, transient = connection_failure(exc)
                 raise ModelNotSent(
                     "VKS_DEPENDENCY_UNAVAILABLE", "模型连接未建立，请稍后重试", 503,
-                    details={"failure_class": "connection_error"}, retryable=True,
+                    details={"failure_class": kind}, retryable=transient,
                 ) from exc
+        if (deadline := setup_deadline.get()) is not None and time.monotonic() >= deadline:
+            raise ModelNotSent("VKS_DEPENDENCY_UNAVAILABLE", "模型连接等待超时", 503,
+                               details={"failure_class": "connect_timeout"}, retryable=True)
         if search_call:
             search_call.attach(conn)
         host = (f"[{p.hostname}]" if ":" in p.hostname else p.hostname) + (f":{port}" if port not in (80, 443) else "")
@@ -1013,8 +1032,8 @@ def install_ai(app, service, actor, envelope, API="/api/v1"):
     def usage(pid: str, request: Request, a=Depends(actor)):
         return envelope(request, ai.usage(a, pid))
 
-    from .model_connections import install_connections
     from .chatgpt_plan import install_chatgpt_plan
+    from .model_connections import install_connections
 
     install_connections(app, service, actor, envelope)
     install_chatgpt_plan(app, service, actor, envelope)

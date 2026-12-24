@@ -467,8 +467,11 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
 
     index = review_index(tree, pid, root)
     reasons, citations, mappings, entries = {}, {}, {}, {}
-    overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s,
-                            invalidation_sink=reasons, citation_sink=citations, assessment_sink=mappings)
+    from ..reading import review_policy_scope
+
+    with review_policy_scope(s):
+        overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s,
+                                invalidation_sink=reasons, citation_sink=citations, assessment_sink=mappings)
     changes = {}
     for module in overview.modules:
         ref = tree.find(pid, root, "graphs", module.graph_key)
@@ -484,7 +487,11 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
             state = gap.assessment_state
             if state and state.assessment_id:
                 rid = str(state.assessment_id)
+                prior_pin = pins.get(gap.key, {})
                 pins[gap.key] = {"assessment_id": rid, "validity": state.validity, "mapped_revisions": mappings[rid]}
+                if ("question_changed" in state.stale_reasons or
+                        (prior_pin.get("assessment_id") == rid and prior_pin.get("expanded_inputs"))):
+                    pins[gap.key].update(expanded_inputs=True, validity="stale")
                 if state.stale_reasons:
                     pins[gap.key]["stale_reasons"] = state.stale_reasons
             elif gap.key in record.get("gap_judgments", {}):

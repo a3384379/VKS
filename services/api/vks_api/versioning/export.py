@@ -180,10 +180,18 @@ def snapshot_fact(service, tree, pid, root, name, read, *, cacheable=None):
 
 
 def selected_entities(service, tree, pid, root):
-    return snapshot_fact(service, tree, pid, root, "entities", lambda: {
+    # A review may project many receipts against one immutable root during a
+    # write transaction. Never promote those reads into the process cache.
+    local = tree.session.info.get("vks_review_selection_facts")
+    if local is not None and (pid, root) in local:
+        return local[pid, root]
+    result = snapshot_fact(service, tree, pid, root, "entities", lambda: {
         eid: (row["id"], row["entity_type"], row["name"], row["payload_hash"])
         for eid, row in tree.records(pid, root, "entities")
     })
+    if local is not None and len(local) < 16:
+        local[pid, root] = result
+    return result
 
 
 class _GraphRelease(SimpleNamespace):

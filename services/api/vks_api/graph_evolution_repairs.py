@@ -109,7 +109,11 @@ def inspect_citations(evolution, s, actor, pid, base, origin, target):
                 continue
             previous = unique_passage(doc, chapter, ref.claim)
             aligned = unique_passage(saved_doc, current, ref.claim)
-            if same_citation_context(chapter, current, previous, aligned):
+            from .graph_review_sources import same_scope
+
+            if (same_scope(doc, saved_doc, chapter, current)
+                    and chapter.content_sha256 == ref.content_sha256
+                    and same_citation_context(chapter, current, previous, aligned)):
                 status = "moved"
             elif ref.claim in current.content and aligned is None:
                 status = "ambiguous"

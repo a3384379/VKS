@@ -291,28 +291,101 @@ def _server_validation(objects, propositions):
     return False
 
 
-def _recovery_coverage(question, propositions):
-    """Return None when ordinary subject or measurement matching applies."""
+_INCIDENT = re.compile(_FAILURE.pattern + r"|无法(?:发送|提交|执行|保存|写入|读取)|未(?:恢复|完成|成功)")
+_UNSAFE = re.compile(r"禁止|不得|无需|不必|不要|不能|尚未|未能|不支持|不允许|不应|未实现|待确认|改进建议|计划|不再")
+_LOOKUP_OBJECT = re.compile(r"记录|明细|状态|结果|回执|轨迹|日志|流水|编号|原单|详情|批次|进度|凭证|余额|历史")
+
+
+def _same_record(text):
+    return re.match(rf"^(?:原|该|同一|本次|对应)(?:{_LOOKUP_OBJECT.pattern})", text)
+
+
+def _recovery_units(quote, subject):
+    """Join only adjacent instructions in one literal citation, never across citations."""
+    from .graph_source_text import non_fact
+
+    previous = ""
+    header = ""
+    checklist = []
+    for line in quote.splitlines():
+        line = line.strip()
+        if not line:
+            previous = ""
+            continue
+        if checklist:
+            number = re.match(r"^(\d+)[.、)]\s*(.+)", line)
+            if (number and len(checklist) <= 16 and number[1] == str(len(checklist))
+                    and not re.search(r"[?？|]", line) and not _UNSAFE.search(line)
+                    and not _REPORT.search(line) and not non_fact(line)):
+                item = number[2].strip("；;。")
+                checklist.append(item)
+                # The first numbered step can name the subject of the whole
+                # procedure. A setting alone is not a post-failure lookup.
+                if (_LOOKUP_OBJECT.search(item) and classify(item).business and (
+                    _related(subject, item) or (
+                        _related(subject, checklist[1])
+                        and re.search(r"(?:是否|有无)(?:已|正常)?(?:创建|生成|写入|回写|保存|落库)", item)
+                    )
+                )):
+                    yield checklist[0], item
+                continue
+            checklist = []
+        if line.startswith("#"):
+            previous = ""
+            header = line if (_INCIDENT.search(line) and not re.search(r"[?？]|如何|为何|待补", line)
+                              and not _REPORT.search(line) and not _UNSAFE.search(line)) else ""
+            continue
+        if non_fact(line) or "|" in line or re.search(r"[?？]", line):
+            previous = header = ""
+            continue
+        if header and re.fullmatch(r"(?:建议|请|应)?(?:按以下顺序|依次)?(?:检查|核对|回查)[:：]", line):
+            checklist, header = [header.lstrip("# ")], ""
+            continue
+        header = ""
+        for match in re.finditer(r"[^。；;！？!?]+", line):
+            raw = match[0]
+            parts = list(sentences(raw))
+            prior, previous = previous, ""
+            if len(parts) != 1 or _REPORT.search(raw) or _UNSAFE.search(raw):
+                continue
+            part = parts[0]
+            action = re.match(rf"^(?:请|应当|应|必须|先|再|随后|此时|需要|立即)*(?:{_LOOKUP.pattern})", part)
+            if prior and action and _related(subject, prior) and classify(part).business:
+                obj = part[action.end():]
+                if (_LOOKUP_OBJECT.search(obj) and not _INCIDENT.search(obj)
+                        and (_related(subject, obj) or _same_record(obj))):
+                    yield prior, part
+            if _INCIDENT.search(part) and not _LOOKUP.search(part) and not re.search(r"成功|已解决|已恢复", part):
+                previous = part
+
+
+def _recovery_coverage(question, propositions, quotes, topic, diagnostics):
     if not (_FAILURE.search(question) and _VERIFY.search(question)):
         return None
     subject = _GENERIC.sub("", _SERVER.sub("", _VERIFY.sub("", _FAILURE.sub("", question))))
     subject = re.sub(r"以及|[及与和、,的]", " ", subject)
+    if not _anchors(subject):
+        subject = topic if isinstance(topic, str) else ""
+    if not _anchors(subject):
+        if diagnostics is not None:
+            diagnostics["missing_checks"] = ["business_subject"]
+        return False
     backend = not _SERVER.search(question)
-    recovery = False
+    recovery = any(pair for quote in quotes for pair in _recovery_units(quote, subject))
     for text, fact in propositions:
         if not fact.business or _REPORT.search(text) or not _related(subject.strip(), text):
             continue
         failure_seen = False
         for clause in re.split(r"[,、:|]", text):
             server = _SERVER.search(clause)
-            if server or "事务" in clause:
+            if (server or "事务" in clause) and _related(subject, clause):
                 operation = _SERVER_ACTION.search(clause)
                 if (operation and not _NON_ACTION.search(clause[:operation.start()])) or (
                     server and "事务" in clause and not _NON_ACTION.search(clause)
                 ):
                     backend = True
             # A failed lookup is not an instruction to look up the result.
-            failure = _FAILURE.search(clause)
+            failure = _INCIDENT.search(clause)
             if failure:
                 failure_seen = True
                 clause = clause[failure.end():]
@@ -320,10 +393,16 @@ def _recovery_coverage(question, propositions):
                 continue
             for action in _LOOKUP.finditer(clause):
                 before, after = clause[:action.start()], clause[action.end():]
-                if _NON_ACTION.search(before) or _FAILURE.search(after):
+                if _NON_ACTION.search(before) or _UNSAFE.search(before) or _INCIDENT.search(after):
+                    continue
+                if not (_related(subject, before + after) or _same_record(after)):
                     continue
                 if _anchors(after) or _CALL.search(before):
                     recovery = True
+    if diagnostics is not None and not (backend and recovery):
+        diagnostics["missing_checks"] = [kind for kind, ok in (
+            ("server_action", backend), ("failure_lookup", recovery)
+        ) if not ok]
     return backend and recovery
 
 
@@ -343,7 +422,7 @@ def requirement_supported(need, propositions):
     return any(need.matches(text, fact) for text, fact in propositions)
 
 
-def coverage_issue(question, quotes):
+def coverage_issue(question, quotes, *, topic=None, diagnostics=None):
     if not specification_covered(question, quotes):
         return "specification"
     needs = list(requirements(question))
@@ -351,7 +430,7 @@ def coverage_issue(question, quotes):
     objects = _validation_subject(question)
     if objects and _SERVER.search(question) and not _server_validation(objects, propositions):
         return "server_validation"
-    recovery = None if needs or objects else _recovery_coverage(question, propositions)
+    recovery = None if needs or objects else _recovery_coverage(question, propositions, quotes, topic, diagnostics)
     if recovery is False:
         return "recovery"
     if recovery is None and not needs:

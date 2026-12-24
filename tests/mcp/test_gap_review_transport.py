@@ -24,6 +24,7 @@ def test_implicit_batch_bound_covers_the_service_contract():
 @pytest.mark.parametrize(
     "tool,options,count",
     [
+        (REVIEW, {"status_only": True, "operation_id": str(uuid4())}, 0),
         (REVIEW, {"gap_ids": IDS[:1]}, 1),
         (REVIEW, {"gap_ids": IDS[:4]}, 4),
         (REVIEW, {"gap_ids": IDS}, MAX_GRAPH_GAPS),
@@ -52,7 +53,7 @@ async def test_review_window_only_extends_reads(tool, options, count):
     read = timeout.pop("read")
     assert timeout == {"pool": 30, "connect": 30, "write": 30}
     if count:
-        assert read > 2 * 120 * count
+        assert read >= 30 + (2 * (120 + 24) + 60) * count
     else:
         assert read == 30
 
