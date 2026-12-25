@@ -34,11 +34,18 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     async def lifespan(app):
         with (checkpoints.running() if checkpoints else nullcontext()), collector.running():
             try:
+                from .graph_review_maintenance import startup_recovery
+                from .graph_review_retry import ReviewRetry
+
+                service.review_retry = ReviewRetry() if enable_worker else None
+                app.state.review_recovery = await run_in_threadpool(startup_recovery, service)
                 if enable_worker:
+                    service.review_retry.collecting = False
                     service.start_worker()
                 yield
             finally:
                 service.stop_worker()
+                service.review_retry = None
 
     app = FastAPI(title="知境 VKS · Project Knowledge API", version=VERSION, lifespan=lifespan)
     from .read_metrics import ReadMetrics

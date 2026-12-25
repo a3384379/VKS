@@ -1401,6 +1401,18 @@ class GraphGenerator:
                                     for k in decision["inputs"] if k not in extra
                                 )
                                 if same and (extra or gap_key in retained or decision["answerability"] != "answerable"):
+                                    if decision.get("conflict"):
+                                        from .graph_review_sources import rebind_conflict
+
+                                        moves = {
+                                            k: (old_refs[k].model_dump(mode="json"), new_refs[k].model_dump(mode="json"),
+                                                session.get(Revision, str(new_refs[k].section_revision_id)).content)
+                                            for k in decision["inputs"]
+                                            if k not in extra and old_refs[k] != new_refs[k]
+                                        }
+                                        decision = rebind_conflict(decision, moves)
+                                        if decision is None:
+                                            continue
                                     keep[gap_key] = decision
                                 elif decision["answerability"] == "answerable":
                                     retained.pop(gap_key, None)

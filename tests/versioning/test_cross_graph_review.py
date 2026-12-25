@@ -109,3 +109,25 @@ def test_incomplete_review_survives_equivalent_revision_and_new_snapshot(x):
         assert row["assessment_state"]["answerability"] == "insufficient"
         assert not row.get("verification_evidence")
     assert len(x.calls) == calls
+
+
+def test_conflict_witness_needs_exact_old_revision_and_literal_target():
+    from copy import deepcopy
+
+    from vks_api.graph_review_sources import rebind_conflict
+
+    old = {"key": "a", "document_revision_id": "old_doc", "section_revision_id": "old_section"}
+    new = {"key": "b", "document_revision_id": "new_doc", "section_revision_id": "new_section"}
+    witness = {"evidence_key": "a", "document_revision_id": "old_doc", "section_revision_id": "old_section",
+               "text": "不得自动执行。"}
+    path = {"target_path": "steps.x", "text": "自动执行。"}
+    original = {"inputs": ["a"], "conflict": {"opposing": witness, "cited": path}}
+    frozen = deepcopy(original)
+    updated = rebind_conflict(original, {"a": (old, new, witness["text"])})
+    assert updated["conflict"]["opposing"] == {**witness, "evidence_key": "b",
+                                             "document_revision_id": "new_doc", "section_revision_id": "new_section"}
+    assert updated["conflict"]["cited"] == path
+    assert rebind_conflict(original, {"a": (old, new, "自动执行。")}) is None
+    wrong = dict(old, section_revision_id="unrelated")
+    assert rebind_conflict(original, {"a": (wrong, new, witness["text"])}) is None
+    assert original == frozen

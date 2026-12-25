@@ -129,6 +129,11 @@ def test_late_model_reply_cannot_replace_newer_review(x, monkeypatch):
             with x.s.db() as db:
                 slot = db.scalar(select(Idempotency).filter_by(project_id=x.pid, operation="graph.gaps.inflight"))
                 slot.created_at = "2000-01-01T00:00:00Z"
+            # Aging a reserved dispatch can no longer authorize a second send.
+            assert x.review(gap_ids=ids, operation_id=str(uuid4())).status_code == 409
+            # Simulate out-of-band loss of the slot to keep testing late reply fencing.
+            with x.s.db() as db:
+                db.delete(db.scalar(select(Idempotency).filter_by(project_id=x.pid, operation="graph.gaps.inflight")))
             data(x.review(gap_ids=ids, operation_id=new))
         return focused(item)
 

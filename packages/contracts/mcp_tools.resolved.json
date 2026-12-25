@@ -15812,6 +15812,35 @@
                             "default": null,
                             "title": "Auto Updated"
                           },
+                          "recovery_reason": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "later_receipt",
+                                  "order_unproven"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Recovery Reason"
+                          },
+                          "review_operation_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Operation Id"
+                          },
                           "receipt_comparison": {
                             "anyOf": [
                               {
@@ -15942,6 +15971,87 @@
                                           ],
                                           "title": "Status",
                                           "type": "string"
+                                        },
+                                        "input_role": {
+                                          "default": "ambiguous",
+                                          "enum": [
+                                            "selected",
+                                            "context",
+                                            "ambiguous"
+                                          ],
+                                          "title": "Input Role",
+                                          "type": "string"
+                                        },
+                                        "excerpt_status": {
+                                          "anyOf": [
+                                            {
+                                              "enum": [
+                                                "current",
+                                                "migrated",
+                                                "quote_missing",
+                                                "quote_ambiguous",
+                                                "context_changed",
+                                                "scope_changed",
+                                                "chapter_changed",
+                                                "unavailable",
+                                                "revalidation_required"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "default": null,
+                                          "title": "Excerpt Status"
+                                        },
+                                        "selected_quote_checks": {
+                                          "items": {
+                                            "enum": [
+                                              "current",
+                                              "migrated",
+                                              "quote_missing",
+                                              "quote_ambiguous",
+                                              "context_changed",
+                                              "scope_changed",
+                                              "chapter_changed",
+                                              "unavailable",
+                                              "revalidation_required"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "title": "Selected Quote Checks",
+                                          "type": "array"
+                                        },
+                                        "chapter_equivalent": {
+                                          "anyOf": [
+                                            {
+                                              "type": "boolean"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "default": null,
+                                          "title": "Chapter Equivalent"
+                                        },
+                                        "blocking_reasons": {
+                                          "items": {
+                                            "enum": [
+                                              "current",
+                                              "migrated",
+                                              "quote_missing",
+                                              "quote_ambiguous",
+                                              "context_changed",
+                                              "scope_changed",
+                                              "chapter_changed",
+                                              "unavailable",
+                                              "revalidation_required"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "title": "Blocking Reasons",
+                                          "type": "array"
                                         },
                                         "original_document_revision_id": {
                                           "format": "uuid",
@@ -19040,6 +19150,35 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "recovery_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "later_receipt",
+                      "order_unproven"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Recovery Reason"
+              },
+              "review_operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Operation Id"
+              },
               "receipt_comparison": {
                 "anyOf": [
                   {
@@ -19170,6 +19309,87 @@
                               ],
                               "title": "Status",
                               "type": "string"
+                            },
+                            "input_role": {
+                              "default": "ambiguous",
+                              "enum": [
+                                "selected",
+                                "context",
+                                "ambiguous"
+                              ],
+                              "title": "Input Role",
+                              "type": "string"
+                            },
+                            "excerpt_status": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "current",
+                                    "migrated",
+                                    "quote_missing",
+                                    "quote_ambiguous",
+                                    "context_changed",
+                                    "scope_changed",
+                                    "chapter_changed",
+                                    "unavailable",
+                                    "revalidation_required"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Excerpt Status"
+                            },
+                            "selected_quote_checks": {
+                              "items": {
+                                "enum": [
+                                  "current",
+                                  "migrated",
+                                  "quote_missing",
+                                  "quote_ambiguous",
+                                  "context_changed",
+                                  "scope_changed",
+                                  "chapter_changed",
+                                  "unavailable",
+                                  "revalidation_required"
+                                ],
+                                "type": "string"
+                              },
+                              "title": "Selected Quote Checks",
+                              "type": "array"
+                            },
+                            "chapter_equivalent": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Chapter Equivalent"
+                            },
+                            "blocking_reasons": {
+                              "items": {
+                                "enum": [
+                                  "current",
+                                  "migrated",
+                                  "quote_missing",
+                                  "quote_ambiguous",
+                                  "context_changed",
+                                  "scope_changed",
+                                  "chapter_changed",
+                                  "unavailable",
+                                  "revalidation_required"
+                                ],
+                                "type": "string"
+                              },
+                              "title": "Blocking Reasons",
+                              "type": "array"
                             },
                             "original_document_revision_id": {
                               "format": "uuid",
@@ -19537,7 +19757,7 @@
     {
       "name": "submit_business_graph_gap_evidence",
       "title": "追加缺口原文依据",
-      "description": "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。检查 review_notice，核实失败可单独重试。",
+      "description": "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。发送前生成并保存 operation_id（UUID）。断线后使用 reassess_business_graph_gaps、相同图谱、原 operation_id 和 status_only=true 查询核实。回包给出 review_operation_id 时以它为准。仅保存时回读缺口，勿重复提交。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -19555,6 +19775,19 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Gap Id",
             "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Operation Id"
           },
           "release_id": {
             "format": "uuid",
@@ -20176,6 +20409,35 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "recovery_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "later_receipt",
+                      "order_unproven"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Recovery Reason"
+              },
+              "review_operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Operation Id"
+              },
               "receipt_comparison": {
                 "anyOf": [
                   {
@@ -20306,6 +20568,87 @@
                               ],
                               "title": "Status",
                               "type": "string"
+                            },
+                            "input_role": {
+                              "default": "ambiguous",
+                              "enum": [
+                                "selected",
+                                "context",
+                                "ambiguous"
+                              ],
+                              "title": "Input Role",
+                              "type": "string"
+                            },
+                            "excerpt_status": {
+                              "anyOf": [
+                                {
+                                  "enum": [
+                                    "current",
+                                    "migrated",
+                                    "quote_missing",
+                                    "quote_ambiguous",
+                                    "context_changed",
+                                    "scope_changed",
+                                    "chapter_changed",
+                                    "unavailable",
+                                    "revalidation_required"
+                                  ],
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Excerpt Status"
+                            },
+                            "selected_quote_checks": {
+                              "items": {
+                                "enum": [
+                                  "current",
+                                  "migrated",
+                                  "quote_missing",
+                                  "quote_ambiguous",
+                                  "context_changed",
+                                  "scope_changed",
+                                  "chapter_changed",
+                                  "unavailable",
+                                  "revalidation_required"
+                                ],
+                                "type": "string"
+                              },
+                              "title": "Selected Quote Checks",
+                              "type": "array"
+                            },
+                            "chapter_equivalent": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Chapter Equivalent"
+                            },
+                            "blocking_reasons": {
+                              "items": {
+                                "enum": [
+                                  "current",
+                                  "migrated",
+                                  "quote_missing",
+                                  "quote_ambiguous",
+                                  "context_changed",
+                                  "scope_changed",
+                                  "chapter_changed",
+                                  "unavailable",
+                                  "revalidation_required"
+                                ],
+                                "type": "string"
+                              },
+                              "title": "Blocking Reasons",
+                              "type": "array"
                             },
                             "original_document_revision_id": {
                               "format": "uuid",
@@ -20674,7 +21017,7 @@
     {
       "name": "reassess_business_graph_gaps",
       "title": "重新核实业务缺口",
-      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。传 status_only=true 和原 operation_id 仅查询 operation_status，不调用模型。若返回 waiting_connection，等待 retry_after_seconds 后查原状态，携带原参数、原编号和最新 resume_token 仅续跑未发送项。结果不明禁止重发。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
+      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。传 status_only=true 和原 operation_id 仅查询 operation_status，不调用模型。若返回 waiting_connection，等待 retry_after_seconds 后查原状态，携带原参数、原编号和最新 resume_token 仅续跑未发送项。结果不明禁止重发。检查 next_action 与 effective_now，历史回执不能代替当前结论。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -21570,6 +21913,35 @@
                             "default": null,
                             "title": "Auto Updated"
                           },
+                          "recovery_reason": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "later_receipt",
+                                  "order_unproven"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Recovery Reason"
+                          },
+                          "review_operation_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Operation Id"
+                          },
                           "receipt_comparison": {
                             "anyOf": [
                               {
@@ -21700,6 +22072,87 @@
                                           ],
                                           "title": "Status",
                                           "type": "string"
+                                        },
+                                        "input_role": {
+                                          "default": "ambiguous",
+                                          "enum": [
+                                            "selected",
+                                            "context",
+                                            "ambiguous"
+                                          ],
+                                          "title": "Input Role",
+                                          "type": "string"
+                                        },
+                                        "excerpt_status": {
+                                          "anyOf": [
+                                            {
+                                              "enum": [
+                                                "current",
+                                                "migrated",
+                                                "quote_missing",
+                                                "quote_ambiguous",
+                                                "context_changed",
+                                                "scope_changed",
+                                                "chapter_changed",
+                                                "unavailable",
+                                                "revalidation_required"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "default": null,
+                                          "title": "Excerpt Status"
+                                        },
+                                        "selected_quote_checks": {
+                                          "items": {
+                                            "enum": [
+                                              "current",
+                                              "migrated",
+                                              "quote_missing",
+                                              "quote_ambiguous",
+                                              "context_changed",
+                                              "scope_changed",
+                                              "chapter_changed",
+                                              "unavailable",
+                                              "revalidation_required"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "title": "Selected Quote Checks",
+                                          "type": "array"
+                                        },
+                                        "chapter_equivalent": {
+                                          "anyOf": [
+                                            {
+                                              "type": "boolean"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "default": null,
+                                          "title": "Chapter Equivalent"
+                                        },
+                                        "blocking_reasons": {
+                                          "items": {
+                                            "enum": [
+                                              "current",
+                                              "migrated",
+                                              "quote_missing",
+                                              "quote_ambiguous",
+                                              "context_changed",
+                                              "scope_changed",
+                                              "chapter_changed",
+                                              "unavailable",
+                                              "revalidation_required"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          "title": "Blocking Reasons",
+                                          "type": "array"
                                         },
                                         "original_document_revision_id": {
                                           "format": "uuid",

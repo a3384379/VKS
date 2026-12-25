@@ -421,7 +421,7 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
 
 
 def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.update", operation_id=None,
-                           review_entries=None):
+                           review_entries=None, judged_keys=()):
     from .commits import locked_head, publish, working_analysis
     from .models import ProjectCommit
     from .state_tree import StateTree
@@ -441,14 +441,29 @@ def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.
         origin = s.get(Release, record["release_id"])
         records[record["graph_key"]] = put_graph_selection(tree, record, origin)
     updates = {"graphs": records}
-    if review_entries:
+    if review_entries or judged_keys:
         from ..assessment_inheritance import update_index
+        from ..graph_review_authority import record_origins
 
-        update_index(tree, pid, root, updates, review_entries)
+        origins = None
+        if judged_keys:
+            source, = proposals
+            origins = record_origins(s, pid, analysis.id, source, judged_keys, head.workspace_generation + 1)
+        update_index(tree, pid, root, updates, review_entries or {}, origins=origins)
     receipt = publish(
         s, service.objects, actor_id, analysis, updates,
         expected=head.workspace_generation, kind=kind, operation_id=operation_id, tree=tree,
     )
+    if kind == "graph.review.restore":
+        from ..assessment_inheritance import review_index
+
+        # Verify the actual new root, never a cached before-image. An assertion
+        # or a check after commit would leave a broken workspace on mismatch.
+        fresh = StateTree(service.objects, s)
+        after = receipt["root_hash"]
+        if (receipt["no_op"] or any(fresh.find(pid, after, "graphs", k) != ref for k, ref in records.items())
+                or any(review_index(fresh, pid, after).get(k) != entry for k, entry in (review_entries or {}).items())):
+            raise DomainError("VKS_OBJECT_CORRUPT", "历史核实写入回读不一致，已取消本次恢复", 409)
     s.info.setdefault("v5_captured_projects", set()).add(pid)
     return receipt
 

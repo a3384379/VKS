@@ -17,7 +17,7 @@ from .document_reference_contracts import LogicalKey
 from .knowledge_evidence import require_current_evidence_pack, validate_evidence_ref
 from .knowledge_workbench_contracts import Assessment, AssessmentQuote, OriginEvent
 from .knowledge_workbench_scope import resolve_scope
-from .models import Analysis, Artifact, Entity, KnowledgeOriginEvent, Revision, now, uid
+from .models import Analysis, Artifact, Entity, KnowledgeOriginEvent, Project, Revision, now, uid
 from .reading import ReadingService
 from .service import DomainError, canonical, sha
 
@@ -202,6 +202,10 @@ def save_assessment(
 ):
     """Register current evidence and derive provenance from the authenticated entry point."""
     service.require(s, actor, pid, "knowledge:edit")
+    # Use the graph publisher's project lock so independent receipts and the
+    # judgment's observed receipt frontier have one transactional order.
+    if s.bind.dialect.name != "sqlite":
+        s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
     graph_release_id = request["graph_release_id"]
     gap, supporting = graph_question(service, s, actor, pid, graph_release_id, request["graph_key"], request["gap_key"])
     pack = require_current_evidence_pack(service, s, actor, pid, request["pack_id"])
@@ -356,7 +360,9 @@ def _stored_receipt(service, s, actor, pid, assessment_id):
         if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
             raise ValueError("Invalid stored digest")
         saved = json.loads(raw)
-        if saved["version"] != 1 or saved["receipt"]["assessment_id"] != assessment_id:
+        subject = {key: artifact.metadata_json.get(key) for key in ("graph_key", "gap_key")}
+        if (saved["version"] != 1 or saved["receipt"]["assessment_id"] != assessment_id
+                or saved["receipt"]["subject"] != subject or saved["graph_release_id"] != artifact.snapshot_id):
             raise ValueError("Invalid stored receipt")
         return saved
     except (OSError, ValueError, KeyError) as error:
@@ -540,8 +546,14 @@ def require_current_assessment(service, s, actor, pid, assessment_id, *, target=
     return receipt
 
 
-def latest_assessments(service, s, actor, pid, subjects, mappings=None, reasons=None):
-    """Find the newest authorized receipt for each exact subject, across its full history."""
+def latest_assessments(service, s, actor, pid, subjects, mappings=None, reasons=None, active=()):
+    """Never promote a superseded answer in a managed workspace.
+
+    An exact historical release can still show its latest readable receipt.
+    Its permissions may legitimately exclude later draft-only materials.
+    """
+    from .assessment_inheritance import _latest_pin
+
     graph = Artifact.metadata_json["graph_key"].as_string()
     gap = Artifact.metadata_json["gap_key"].as_string()
     subject_key = tuple_(Artifact.snapshot_id, graph, gap)
@@ -566,6 +578,9 @@ def latest_assessments(service, s, actor, pid, subjects, mappings=None, reasons=
             for rid, _, release_id, graph_key, gap_key in rows:
                 key = (release_id, graph_key, gap_key)
                 if key in pending:
+                    if key in active and not _latest_pin(s, pid, graph_key, gap_key, {"assessment_id": rid}):
+                        pending.remove(key)
+                        continue
                     try:
                         mapped = [] if mappings is not None else None
                         found[key] = _project_receipt(service, s, actor, pid, rid, mapped=mapped, reasons=reasons)
@@ -574,6 +589,8 @@ def latest_assessments(service, s, actor, pid, subjects, mappings=None, reasons=
                     except DomainError as error:
                         if error.code != "VKS_TARGET_UNAVAILABLE":
                             raise
+                        if key in active:
+                            pending.remove(key)
                     else:
                         pending.remove(key)
             if len(rows) < 64:
@@ -592,7 +609,9 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
         and not (getattr(target, "workspace_graph", None) and gap.key in target.workspace_graph[1].get("gap_judgments", {}))
     }
     reasons = {}
-    assessments = latest_assessments(service, s, actor, pid, by_key, mappings, reasons)
+    active = {(target.release.id, target.graph_key, gap.key) for target in targets
+              if getattr(target, "workspace_graph", None) for gap in target.gaps}
+    assessments = latest_assessments(service, s, actor, pid, by_key, mappings, reasons, active)
     from .assessment_inheritance import pinned_receipt, predecessor_pins
 
     for target in targets:

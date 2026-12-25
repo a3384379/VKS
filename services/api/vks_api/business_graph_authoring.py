@@ -343,42 +343,46 @@ class GraphAuthoring:
 
         bind_write_target(form.release_id)
         with self.generator._write_session(pid) as s:
-            target, current = self._read(s, actor, pid, key, form.release_id, writing=True)
-            payload = {"key": key, **form.model_dump(mode="json", exclude_none=True)}
-            fingerprint = sha(canonical(payload))
-            saved = None
+            return self.save_in_session(s, actor, pid, key, form)
 
-            def write():
-                nonlocal saved
-                if form.patch is not None and current.graph_version != form.base_graph_version:
-                    raise DomainError("VKS_VERSION_CONFLICT", "图谱已更新，请重新读取后合并增量", 412)
-                identities = None
-                if form.patch and form.patch.gap_edits:
-                    from .business_graph_generation import track_gaps
+    def save_in_session(self, s, actor, pid, key, form):
+        """Allow an authorized caller to commit a dependent intent with the graph write."""
+        target, current = self._read(s, actor, pid, key, form.release_id, writing=True)
+        payload = {"key": key, **form.model_dump(mode="json", exclude_none=True)}
+        fingerprint = sha(canonical(payload))
+        saved = None
 
-                    active, _ = self.generator._workspace_proposal(s, pid, str(form.release_id), key)
-                    if active and current.graph:
-                        tree, root = active
-                        ref = tree.find(pid, root, "graphs", key)
-                        if ref:
-                            identities = track_gaps(current.graph, current.graph, tree.record(ref))
-                graph = form.patch.apply(current.graph, identities=identities) if form.patch is not None else form.graph
-                saved = self._write(s, actor, pid, key, target, current, form, graph, identities)
-                return {"graph_version": saved.graph_version}
+        def write():
+            nonlocal saved
+            if form.patch is not None and current.graph_version != form.base_graph_version:
+                raise DomainError("VKS_VERSION_CONFLICT", "图谱已更新，请重新读取后合并增量", 412)
+            identities = None
+            if form.patch and form.patch.gap_edits:
+                from .business_graph_generation import track_gaps
 
-            # Keep only a digest in the transaction. Never replay an old graph across permission changes.
-            receipt = self.generator.service.idem(s, actor, pid, "graph.authoring", fingerprint, payload, write)
-            replay = saved is None
-            if replay:
-                if current.graph_version != receipt["graph_version"]:
-                    raise DomainError("VKS_VERSION_CONFLICT", "本次保存已成功，图谱随后发生变化，请重新读取", 412)
-                saved = self._checked(s, actor, pid, key, current)
-            if form.patch is not None:
-                return GraphPatchReceipt(
-                    graph_key=key, release_id=form.release_id, graph_version=saved.graph_version,
-                    workspace_check=saved.workspace_check, evidence_count=len(saved.graph.evidence),
-                ), replay
-            return saved, replay
+                active, _ = self.generator._workspace_proposal(s, pid, str(form.release_id), key)
+                if active and current.graph:
+                    tree, root = active
+                    ref = tree.find(pid, root, "graphs", key)
+                    if ref:
+                        identities = track_gaps(current.graph, current.graph, tree.record(ref))
+            graph = form.patch.apply(current.graph, identities=identities) if form.patch is not None else form.graph
+            saved = self._write(s, actor, pid, key, target, current, form, graph, identities)
+            return {"graph_version": saved.graph_version}
+
+        # Keep only a digest in the transaction. Never replay an old graph across permission changes.
+        receipt = self.generator.service.idem(s, actor, pid, "graph.authoring", fingerprint, payload, write)
+        replay = saved is None
+        if replay:
+            if current.graph_version != receipt["graph_version"]:
+                raise DomainError("VKS_VERSION_CONFLICT", "本次保存已成功，图谱随后发生变化，请重新读取", 412)
+            saved = self._checked(s, actor, pid, key, current)
+        if form.patch is not None:
+            return GraphPatchReceipt(
+                graph_key=key, release_id=form.release_id, graph_version=saved.graph_version,
+                workspace_check=saved.workspace_check, evidence_count=len(saved.graph.evidence),
+            ), replay
+        return saved, replay
 
     def _write(self, s, actor, pid, key, target, current, form, graph, identities=None):
         self._validate_identity(pid, key, current, graph)

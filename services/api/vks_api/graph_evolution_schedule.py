@@ -203,6 +203,37 @@ def _deliver(s, events, outcome, run_id=None):
         s.add(GraphEvolutionEventDelivery(consumer=CONSUMER, event_id=event_id, run_id=run_id, outcome=outcome))
 
 
+# Keep the stored digest format for existing schedules. A differing ref can
+# represent the same scan input only when both selections are verifiable.
+_REVIEW_FIELDS = frozenset({
+    "gap_judgments", "review_history", "gap_statuses", "gap_reviews",
+    "gap_proof_sets", "auto_resolved_gaps", "gap_invalidations",
+})
+
+
+def _only_reviews_changed(s, pid, latest, tree, graphs, digest_for, previous_digest):
+    from .graph_evolution_runs import _scope_commit
+    from .versioning.models import ProjectCommit
+
+    if not latest or latest.project_id != pid or not latest.scope.get("automatic") or not graphs:
+        return False
+    commit_id = _scope_commit(latest)
+    prior = s.get(ProjectCommit, commit_id) if commit_id else None
+    if not prior or prior.project_id != pid:
+        return False
+    before = sorted(tree.items(pid, prior.root_hash, "graphs"))
+    # Recreate the exact old digest using today's policy, ACL, manifest,
+    # dependencies and references. No graph comparison may mask their changes.
+    if digest_for(before) != previous_digest or len(before) != len(graphs):
+        return False
+
+    def business(ref):
+        return {k: v for k, v in tree.record(ref).items() if k not in _REVIEW_FIELDS}
+
+    return all(a == b and (left == right or business(left) == business(right))
+               for (a, left), (b, right) in zip(before, graphs, strict=True))
+
+
 def _dispatch_project(runs, pid):
     from .graph_evolution_extraction import RULES_VERSION, model_config
     from .graph_evolution_runs import chapter_digest, work_rows
@@ -253,8 +284,15 @@ def _dispatch_project(runs, pid):
                           for doc, entity, chapter in sources)
         references = sorted(_references(tree, pid, commit.root_hash, visible))
         graphs = sorted(tree.items(pid, commit.root_hash, "graphs")) if {"source:read", "trace:read"} <= actor.scopes else []
-        digest = sha(canonical([analysis.id, policy.engine, sorted(actor.scopes), config or RULES_VERSION, graphs, references, manifest]))
-        if digest == policy.last_input_sha256:
+
+        def digest_for(selection):
+            return sha(canonical([analysis.id, policy.engine, sorted(actor.scopes), config or RULES_VERSION,
+                                  selection, references, manifest]))
+
+        digest = digest_for(graphs)
+        if digest == policy.last_input_sha256 or _only_reviews_changed(
+            s, pid, latest, tree, graphs, digest_for, policy.last_input_sha256,
+        ):
             if job and job.state == "succeeded" and s.scalar(
                 work_rows(s, latest.id).where(GraphEvolutionChapter.state.in_(("queued", "model_inflight"))).limit(1)
             ):

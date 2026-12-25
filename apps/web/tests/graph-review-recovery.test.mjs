@@ -17,7 +17,7 @@ const pause = {
     recovery_state: "waiting_connection",
   },
 };
-function client(responses, calls) {
+function client(responses, calls, storage) {
   const module = {};
   const api = async (_, form) => {
     calls.push(form);
@@ -25,12 +25,12 @@ function client(responses, calls) {
     if (next instanceof Error) throw next;
     return next;
   };
-  new Function("module", "require", code)(module, () => ({
+  new Function("module", "require", "sessionStorage", code)(module, () => ({
     api,
     mutation: (_, form) => form,
     ApiError: Error,
-  }));
-  return module.exports.reviewWithRecovery;
+  }), storage);
+  return storage ? module.exports : module.exports.reviewWithRecovery;
 }
 
 test("status precedes one bounded continuation with the same operation", async () => {
@@ -49,5 +49,63 @@ test("never resend after a lost response or a consumed checkpoint", async () => 
   const run = client([new Error("lost"), {}], calls);
   await assert.rejects(run("p", body, undefined, () => true, () => {}), /lost/);
   await assert.rejects(run("p", body, "ticket", () => true, () => {}), /断点/);
+  assert.deepEqual(calls, [body, { ...body, status_only: true }, { ...body, status_only: true }]);
+});
+
+test("refresh uses authorized status only and never persists a continuation token", async () => {
+  const calls = [], memory = new Map();
+  const storage = {
+    getItem: key => memory.get(key),
+    setItem: (key, value) => memory.set(key, value),
+    removeItem: key => memory.delete(key),
+  };
+  const completed = { operation_status: {
+    operation_id: body.operation_id, status: "written", effective_now: true, scope_match: true,
+  } };
+  const { saveCheckpoint, readCheckpoint, reviewWithRecovery } = client([completed], calls, storage);
+  const waiting = { ...body, analysis_set_id: "a" };
+  const remaining = [{ ...waiting, operation_id: "later", graph_key: "other" }];
+  saveCheckpoint("p", "a", { body: waiting, token: "secret-ticket", remaining });
+  assert.equal([...memory.values()][0].includes("secret-ticket"), false);
+  assert.equal(readCheckpoint("other", "a"), undefined);
+  assert.equal(readCheckpoint("p", "other"), undefined);
+  assert.deepEqual(readCheckpoint("p", "a"), { body: waiting, remaining });
+  assert.equal(await reviewWithRecovery("p", waiting, undefined, () => true, () => {}, true), completed);
+  assert.deepEqual(calls, [{ ...waiting, status_only: true }]);
+  saveCheckpoint("p", "a");
+  assert.equal(memory.size, 0);
+});
+
+test("server error followed by unknown usage never sends a second review", async () => {
+  const calls = [];
+  const error = Object.assign(new Error("timeout"), { status: 504 });
+  const run = client([error, { operation_status: { operation_id: body.operation_id, status: "unconfirmed" } }], calls);
+  await assert.rejects(run("p", body, undefined, () => true, () => {}), /未重发/);
   assert.deepEqual(calls, [body, { ...body, status_only: true }]);
+});
+
+test("interrupted lease consumes only the server-authorized continuation, restore needs no dispatch", async () => {
+  const calls = [];
+  const interrupted = { operation_status: { ...pause.operation_status, recovery_state: "interrupted",
+    next_action: "resume_unsent", scope_match: true, resume_gap_ids: ["one"] } };
+  const restored = { operation_status: { operation_id: body.operation_id, status: "satisfied_by_restore",
+    effective_now: true, scope_match: true } };
+  const run = client([interrupted, restored, restored], calls);
+  assert.equal(await run("p", body, undefined, () => true, () => {}, true), restored);
+  assert.equal(await run("p", body, undefined, () => true, () => {}, true), restored);
+  assert.deepEqual(calls, [{ ...body, status_only: true }, { ...body, resume_token: "ticket" },
+    { ...body, status_only: true }]);
+});
+
+test("pending intent needs positive non-delivery, a scope match and an explicit continuation", async () => {
+  const pending = { operation_id: body.operation_id, status: "pending", next_action: "resume_unsent",
+    scope_match: true, model_request_sent: false, result_persisted: false };
+  for (const sent of [true, null, false]) {
+    const calls = [];
+    const run = client([{ operation_status: { ...pending, model_request_sent: sent } }, {}], calls);
+    const result = run("p", body, undefined, () => true, () => {}, true);
+    if (sent === false) await result;
+    else await assert.rejects(result);
+    assert.deepEqual(calls, [{ ...body, status_only: true }, ...(sent === false ? [body] : [])]);
+  }
 });

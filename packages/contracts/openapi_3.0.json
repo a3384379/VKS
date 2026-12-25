@@ -11777,6 +11777,18 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Gap Id"
           },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
           "release_id": {
             "type": "string",
             "format": "uuid",
@@ -13792,6 +13804,33 @@
               }
             ],
             "title": "Auto Updated"
+          },
+          "recovery_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "later_receipt",
+                  "order_unproven"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Reason"
+          },
+          "review_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Operation Id"
           },
           "receipt_comparison": {
             "anyOf": [
@@ -22609,6 +22648,85 @@
               "revalidation_required"
             ],
             "title": "Status"
+          },
+          "input_role": {
+            "type": "string",
+            "enum": [
+              "selected",
+              "context",
+              "ambiguous"
+            ],
+            "title": "Input Role",
+            "default": "ambiguous"
+          },
+          "excerpt_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "current",
+                  "migrated",
+                  "quote_missing",
+                  "quote_ambiguous",
+                  "context_changed",
+                  "scope_changed",
+                  "chapter_changed",
+                  "unavailable",
+                  "revalidation_required"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt Status"
+          },
+          "selected_quote_checks": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "current",
+                "migrated",
+                "quote_missing",
+                "quote_ambiguous",
+                "context_changed",
+                "scope_changed",
+                "chapter_changed",
+                "unavailable",
+                "revalidation_required"
+              ]
+            },
+            "type": "array",
+            "title": "Selected Quote Checks"
+          },
+          "chapter_equivalent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Equivalent"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "current",
+                "migrated",
+                "quote_missing",
+                "quote_ambiguous",
+                "context_changed",
+                "scope_changed",
+                "chapter_changed",
+                "unavailable",
+                "revalidation_required"
+              ]
+            },
+            "type": "array",
+            "title": "Blocking Reasons"
           },
           "original_document_revision_id": {
             "type": "string",

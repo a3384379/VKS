@@ -1364,12 +1364,24 @@ class GraphSupplements:
                     for item, row in pairs
                 ):
                     continue
-                rename = {}
-                for item, row in pairs:
-                    key = "supp_" + UUID(row.id).hex
-                    rename[item["key"]] = key
-                    item.update(key=key, document_revision_id=rid, section_revision_id=row.id,
-                                content_sha256=row.content_sha256)
+                from .graph_review_sources import rebind_conflict
+
+                moves = {
+                    item["key"]: (item, dict(item, key="supp_" + UUID(row.id).hex, document_revision_id=rid,
+                                             section_revision_id=row.id, content_sha256=row.content_sha256),
+                                  self._model_excerpt(row))
+                    for item, row in pairs
+                }
+                rename = {k: new["key"] for k, (_, new, _) in moves.items()}
+                if (len(moves) != len(pairs) or len(set(rename.values())) != len(pairs)
+                        or (set(judgment["inputs"]) - moves.keys()).intersection(rename.values())):
+                    continue
+                rebound = rebind_conflict(judgment, moves)
+                if rebound is None:
+                    continue
+                for item, new, _ in moves.values():
+                    item.update(new)
+                judgment = record["gap_judgments"][ref.gap_key] = rebound
                 for field in ("members", "inputs"):
                     judgment[field] = [rename.get(k, k) for k in judgment[field]]
                 changed[graph] = record

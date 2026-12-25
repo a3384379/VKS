@@ -332,10 +332,18 @@ class GraphGapReview(GraphGapState):
     auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+ExcerptStatus = Literal["current", "migrated", "quote_missing", "quote_ambiguous", "context_changed",
+                    "scope_changed", "chapter_changed", "unavailable", "revalidation_required"]
+
+
 class ReceiptEvidenceCheck(GraphRecord):
     index: int = Field(ge=1)
-    status: Literal["current", "migrated", "quote_missing", "quote_ambiguous", "context_changed",
-                    "scope_changed", "chapter_changed", "unavailable", "revalidation_required"]
+    status: ExcerptStatus
+    input_role: Literal["selected", "context", "ambiguous"] = "ambiguous"
+    excerpt_status: ExcerptStatus | None = None
+    selected_quote_checks: list[ExcerptStatus] = Field(default_factory=list)
+    chapter_equivalent: bool | None = None
+    blocking_reasons: list[ExcerptStatus] = Field(default_factory=list)
     original_document_revision_id: UUID
     original_section_revision_id: UUID | None = None
     current_document_revision_id: UUID | None = None
@@ -363,6 +371,8 @@ class ReceiptComparison(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapReview):
+    recovery_reason: Literal["later_receipt", "order_unproven"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_operation_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
     receipt_comparison: ReceiptComparison | None = Field(default=None, exclude_if=lambda value: value is None)
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText

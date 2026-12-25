@@ -84,3 +84,18 @@ async def test_lost_receipt_requires_safe_replay(tool, with_id):
         assert "operation_id" in failed.value.error["message"]
         assert (await bridge.dispatch(tool, args))["data"]["written"]
         assert bodies[0] == bodies[1]
+
+
+@pytest.mark.asyncio
+async def test_evidence_timeout_guides_to_read_without_automatic_replay():
+    attempts = []
+
+    def timeout(request):
+        attempts.append(request.content)
+        raise httpx.ReadTimeout("lost response", request=request)
+
+    bridge = APIBridge("http://127.0.0.1", "test", transport=httpx.MockTransport(timeout))
+    with pytest.raises(GatewayError) as lost:
+        await bridge.dispatch(SUBMIT, {"project_id": str(uuid4()), "operation_id": str(uuid4())})
+    assert len(attempts) == 1 and not lost.value.error["retryable"]
+    assert "status_only=true" in lost.value.error["message"] and REVIEW in lost.value.error["message"]

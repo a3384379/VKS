@@ -59,7 +59,7 @@ def test_existing_sqlite_upgrade_adds_only_indexes_and_is_repeatable(materials):
         for table in ("integration_client", "integration_request"):
             connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN check_kind")
         extra = {"document_reference_index": {"ix_reference_out_page", "ix_reference_in_page"},
-                 "evidence": {"ix_evidence_scope_id"}}
+                 "evidence": {"ix_evidence_scope_id"}, "artifact": {"ix_artifact_project_kind_snapshot"}}
         for names in extra.values():
             for name in names:
                 connection.exec_driver_sql(f'DROP INDEX "{name}"')

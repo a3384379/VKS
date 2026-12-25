@@ -291,6 +291,8 @@ export type ReviewDiagnostic = {
 
 export type GraphGapOverview = {
   operation_status?: {
+    status?: string; next_action?: string; effective_now?: boolean; scope_match?: boolean;
+    safe_to_retry?: boolean; result_persisted?: boolean; model_request_sent?: boolean | null;
     resume_gap_ids?: string[];
     gap_blockers?: Record<string, string>;
     citation_diagnostics?: Record<string, ReviewDiagnostic>;

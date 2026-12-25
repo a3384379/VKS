@@ -152,7 +152,7 @@ def storage_full_error(exc):
 
 
 class Service:
-    def __init__(self, data_dir=None, database_url=None):
+    def __init__(self, data_dir=None, database_url=None, *, initialize=True):
         from .knowledge_locator import studio_base_url
         from .object_store import ObjectStore
         from . import graph_evolution_models  # noqa: F401 - register tables
@@ -187,14 +187,16 @@ class Service:
         self.personal_mode = os.getenv("VKS_PERSONAL_MODE", "0") == "1"
         self.expected_instance_id = os.getenv("VKS_EXPECTED_INSTANCE_ID")
         self._check_data_volume()
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.data_dir.chmod(0o700)
+        if initialize:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self.data_dir.chmod(0o700)
         self.objects = ObjectStore(self.data_dir)
         from .versioning.prototype_files import PrototypeRuntimeCache
 
         self.prototype_runtime = PrototypeRuntimeCache()
         self.checkpoints = None
-        self.objects.directory.mkdir(exist_ok=True)
+        if initialize:
+            self.objects.directory.mkdir(exist_ok=True)
         from .connection import database_url as configured_database_url
 
         url = database_url or configured_database_url(f"sqlite:///{self.data_dir}/vks.db")
@@ -241,7 +243,7 @@ class Service:
                     deterministic=True,
                 )
 
-        if url.startswith("sqlite"):
+        if initialize and url.startswith("sqlite"):
             with self.engine.connect() as connection:
                 from .personal_migration import migrate_sqlite
 
@@ -299,7 +301,7 @@ class Service:
                         "ALTER TABLE prototype_settings ADD COLUMN menu_groups JSON NOT NULL DEFAULT '{}'"
                     )
                 connection.commit()
-        elif os.getenv("VKS_AUTO_MIGRATE") == "1":
+        elif initialize and os.getenv("VKS_AUTO_MIGRATE") == "1":
             Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(self.engine, expire_on_commit=False, info={"vks_objects": self.objects})
         self.objects.sessions = self.Session

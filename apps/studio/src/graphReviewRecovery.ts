@@ -7,11 +7,43 @@ export type ReviewRequest = {
   operation_id: string;
   gap_ids: string[];
 };
-export type Checkpoint = { body: ReviewRequest; token: string };
+export type Checkpoint = { body: ReviewRequest; token?: string; remaining?: ReviewRequest[] };
+
+function storageKey(project: string, analysis: string) {
+  return JSON.stringify(["vks-gap-review-v1", project, analysis]);
+}
+
+export function saveCheckpoint(project: string, analysis: string, checkpoint?: Checkpoint) {
+  try {
+    const key = storageKey(project, analysis);
+    if (!checkpoint) sessionStorage.removeItem(key);
+    else {
+      // Persist only operation references. Never persist tokens, text or responses.
+      const refs = [checkpoint.body, ...(checkpoint.remaining ?? [])].map(row =>
+        [row.graph_key, row.operation_id, row.gap_ids]);
+      sessionStorage.setItem(key, JSON.stringify(refs));
+    }
+  } catch { /* Private browsing can disable storage. In-memory recovery still works. */ }
+}
+
+export function readCheckpoint(project: string, analysis: string): Checkpoint | undefined {
+  try {
+    const refs: unknown = JSON.parse(sessionStorage.getItem(storageKey(project, analysis)) ?? "null");
+    if (!Array.isArray(refs) || !refs.length) return;
+    const bodies = refs.map(([graph_key, operation_id, gap_ids]) => {
+      if (typeof graph_key !== "string" || !graph_key || typeof operation_id !== "string" ||
+          !Array.isArray(gap_ids) || !gap_ids.every(id => typeof id === "string")) throw new Error();
+      return { analysis_set_id: analysis, graph_key, operation_id, gap_ids };
+    });
+    const [body, ...remaining] = bodies;
+    return { body, remaining };
+  } catch { return; }
+}
 
 export async function reviewWithRecovery(
   project: string, body: ReviewRequest, token: string | undefined,
   active: () => boolean, waiting: (pause: Checkpoint, seconds: number) => void,
+  restoring = false,
 ): Promise<GraphGapOverview> {
   const url = `/api/v3/projects/${encodeURIComponent(project)}/business-graphs/gaps/reassess`;
   const request = (extra: object) => {
@@ -19,11 +51,23 @@ export async function reviewWithRecovery(
     return api<GraphGapOverview>(url, mutation("POST", { ...body, ...extra }));
   };
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (token) {
-      const state = (await request({ status_only: true })).operation_status;
-      if (state?.operation_id !== body.operation_id || state.resume_token !== token ||
-          state.recovery_state !== "waiting_connection" || state.retry_after_seconds !== 0)
-        throw new Error("断点已变化或仍在冷却，未重发。");
+    if (token || restoring) {
+      const current = await request({ status_only: true });
+      const state = current?.operation_status;
+      if (!state || state.operation_id !== body.operation_id || state.scope_match === false)
+        throw new Error("无法确认原断点，未重发。");
+      if (!state.resume_token && (state.status === "written" || state.status === "satisfied_by_restore") && state.effective_now) return current;
+      if (restoring && !token && !state.resume_token && state.scope_match === true &&
+          state.status === "pending" && state.next_action === "resume_unsent" &&
+          state.model_request_sent === false && !state.result_persisted) {
+        // Only an explicit continuation of the same, confirmed unsent intent.
+        restoring = false;
+      } else if (!state.resume_token || (token && state.resume_token !== token) ||
+          !(state.recovery_state === "waiting_connection" || state.recovery_state === "interrupted") || state.retry_after_seconds !== 0 ||
+          (state.next_action && state.next_action !== "resume_unsent"))
+        throw new Error(state.next_action === "reconcile_usage" ? "发送结果未知，请核对用量，禁止重发。" :
+          "断点已变化或仍在冷却，未重发。");
+      token = state.resume_token;
     }
     let state;
     try {
@@ -31,20 +75,28 @@ export async function reviewWithRecovery(
       state = result.operation_status;
       if (!state?.resume_token) return result;
     } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      if (error.status === 422) {
+      if (!active()) throw error;
+      if (error instanceof ApiError && error.status === 422) {
         const detail = reviewDiagnostic(error.details as ReviewDiagnostic | undefined);
         if (detail) throw new Error(error.message + " " + detail);
       }
-      if (error.status !== 503) throw error;
-      state = (error.details as Partial<GraphGapOverview> | undefined)?.operation_status;
-      if (!state?.resume_token) throw error;
+      if (error instanceof ApiError && error.status && error.status < 500 && error.status !== 408) throw error;
+      state = error instanceof ApiError && error.status === 503
+        ? (error.details as Partial<GraphGapOverview> | undefined)?.operation_status : undefined;
+      if (!state?.resume_token) {
+        // A transport failure is not evidence of a failed dispatch.
+        const current = await request({ status_only: true }).catch(() => undefined);
+        state = current?.operation_status;
+        if (!current || state?.operation_id !== body.operation_id || state.scope_match === false) throw error;
+        if ((state.status === "written" || state.status === "satisfied_by_restore") && state.effective_now && !state.resume_token) return current;
+        if (!state.resume_token) throw new Error("无法确认原操作完成，请核对原编号和用量，未重发。");
+      }
     }
-    if (!active() || state.operation_id !== body.operation_id || state.recovery_state !== "waiting_connection")
+    if (!active() || state.operation_id !== body.operation_id || !(state.recovery_state === "waiting_connection" || state.recovery_state === "interrupted"))
       throw new Error("无法确认原操作，已暂停。");
     const seconds = state.retry_after_seconds ?? 30;
     waiting({ body, token: state.resume_token }, seconds);
-    if (token) break;
+    if (token || state.recovery_state === "interrupted") break;
     token = state.resume_token;
     await new Promise(resolve => setTimeout(resolve, seconds * 1000));
   }
