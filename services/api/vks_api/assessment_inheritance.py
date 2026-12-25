@@ -189,6 +189,9 @@ def scoped_assessments(service, s, actor, pid, subjects, *, aid=None, release_id
     index = review_index(tree, pid, root)
     refs = tree.find_many(pid, root, "graphs", {key for _, key, _ in subjects})
     records = tree.record_values(ref for ref in refs.values() if ref)
+    # The maintenance view must respect the same decision precedence as the gap panel.
+    subjects = [subject for subject in subjects
+                if subject[2] not in records.get(refs.get(subject[1]), {}).get("gap_judgments", {})]
     found = {} if release_id else latest_assessments(service, s, actor, pid, subjects)
     for subject in subjects:
         rid, graph, gap = subject

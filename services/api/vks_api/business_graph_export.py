@@ -335,9 +335,17 @@ def project_business_graphs(
         record = getattr(frozen_graphs, "selections", {}).get((saved.id, graph.graph_key))
         if record:
             from .business_graphs import selected_gap_status, supplement_refs
+            from .graph_review_sources import needs_recheck, resolve_review_refs
 
-            readable = projection.evidence | evidence(release.id, supplement_refs(record))
+            changed = set()
+            readable = projection.evidence | resolve_review_refs(
+                graphs, s, actor, pid, choices, supplement_refs(record),
+                changed=changed, allowed_pairs=document_sections,
+            )
             for gap in gaps.values():
+                if needs_recheck(record.get("gap_judgments", {}).get(gap.key), readable, changed):
+                    gap.status = "待验证"
+                    continue
                 gap.status = selected_gap_status(
                     record, gap, readable, frozen=frozen_graphs.named_snapshot,
                 )

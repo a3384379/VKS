@@ -16,7 +16,6 @@ from sqlalchemy import select
 
 from packages.private_files import read_private_file
 
-from .owner_snapshot import graph_snapshot as graph_read_snapshot
 from .business_graph_contracts import (
     BusinessGraphInput,
     GraphDataObject,
@@ -44,6 +43,7 @@ from .business_graph_contracts import (
 )
 from .graph_read_facts import read_facts
 from .models import Analysis, Release, Revision
+from .owner_snapshot import graph_snapshot as graph_read_snapshot
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_previews import PrototypePreviews
 from .service import Actor, DomainError, canonical, sha
@@ -174,11 +174,15 @@ def supplement_refs(record):
             for ref in judgment.get("supplements", ())]
 
 
-def review_evidence(graphs, s, actor, pid, choices, record, evidence):
+def review_evidence(graphs, s, actor, pid, choices, record, evidence, *, changed=None, selection=None):
+    from .graph_review_sources import resolve_review_refs
+
     refs = supplement_refs(record)
     if not refs:
         return evidence
-    return evidence | graphs._evidence(s, actor, pid, choices, refs)
+    return evidence | resolve_review_refs(
+        graphs, s, actor, pid, choices, refs, changed=changed, selection=selection,
+    )
 
 
 def stale_gap_inputs(record, gap, evidence, current_ids):
@@ -1216,7 +1220,10 @@ class BusinessGraphService:
                 GraphSupplements(self).apply_statuses(s, actor, pid, [target])
             if selection:
                 current_ids = set(choices.values()) if aid and not update_job_id and not release_id else None
-                evidence = review_evidence(self, s, actor, pid, choices, record, projection.evidence)
+                from .graph_review_sources import needs_recheck
+
+                changed = set()
+                evidence = review_evidence(self, s, actor, pid, choices, record, projection.evidence, changed=changed)
                 if current_ids is not None:
                     from .graph_review_sources import proof_evidence
 
@@ -1225,7 +1232,9 @@ class BusinessGraphService:
                     s, actor, pid, projection.graph, record, choices,
                 ) if current_ids is not None else set()
                 for gap in result.gaps:
-                    if gap.key in pending or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)):
+                    judgment = record.get("gap_judgments", {}).get(gap.key)
+                    if (gap.key in pending or needs_recheck(judgment, evidence, changed)
+                            or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids))):
                         gap.status = "待验证"
                         continue
                     gap.status = selected_gap_status(

@@ -98,7 +98,7 @@ def question_blocks(graphs, s, actor, pid, choices):
     return blocks
 
 
-def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False):
+def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False, changed=None, allowed_pairs=None):
     """Prior visibility is required. Recheck scope, membership and visibility at the destination."""
     blocks = question_blocks(graphs, s, actor, pid, choices)
     selected = set(choices.values())
@@ -122,7 +122,7 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
             continue
         current_doc = choices.get(doc.entity_id)
         current_section = choices.get(section.entity_id)
-        if not current_doc or not current_section:
+        if not current_doc or not current_section or (allowed_pairs is not None and (current_doc, current_section) not in allowed_pairs):
             continue
         latest = s.get(Revision, current_section)
         if not latest or latest.project_id != pid:
@@ -140,6 +140,10 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
         doc, target = (s.get(Revision, str(item.document_revision_id)) for item in (old, ref))
         # Local paragraph equality cannot override changed applicability,
         # heading ancestry or a removed document. Both refs passed _evidence.
+        if changed is not None:
+            # Both endpoints are authorized members. This is a recheck signal,
+            # never permission to use the prior quote as current evidence.
+            changed.add(key)
         if not same_scope(doc, target, previous, current):
             continue
         equivalent = same_chapter(doc, target, previous, current)
@@ -154,7 +158,57 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
             previous, current, unique_passage(doc, previous, old.claim), unique_passage(target, current, old.claim),
         ):
             accepted[key] = ref
+            if changed is not None:
+                changed.discard(key)
     return accepted
+
+
+def resolve_review_refs(graphs, s, actor, pid, choices, refs, *, changed=None, selection=None, allowed_pairs=None):
+    """Resolve stored review anchors against this workspace or this exact snapshot."""
+    from .document_references import _revisions_without_body
+
+    if not refs:
+        return {}
+    # Never bind two different physical inputs through a shared key.
+    by_key = {}
+    ambiguous = set()
+    for ref in refs:
+        if by_key.setdefault(ref.key, ref) != ref:
+            ambiguous.add(ref.key)
+    refs = [v for k, v in by_key.items() if k not in ambiguous]
+    if selection is not None:
+        # Narrow frozen reads load only menu roots. Resolve these identities
+        # from the same immutable root, never from the live workspace.
+        ids = {str(r) for ref in refs for r in (ref.document_revision_id, ref.section_revision_id)}
+        rows = _revisions_without_body(s, ids)
+        choices = selection({row.entity_id for row in rows.values() if row.project_id == pid})
+    direct = graphs._evidence(s, actor, pid, choices, refs)
+    if allowed_pairs is not None:
+        direct = {k: ref for k, ref in direct.items()
+                  if (str(ref.document_revision_id), str(ref.section_revision_id)) in allowed_pairs}
+    missing = [ref for ref in refs if ref.key not in direct]
+    if not missing:
+        return direct
+    ids = {str(r) for ref in missing for r in (ref.document_revision_id, ref.section_revision_id)}
+    rows = _revisions_without_body(s, ids)
+    visible = graphs.links._visible_rows(
+        s, actor, pid, ((row.entity_id, row.id) for row in rows.values() if row.project_id == pid),
+        types={"document", "section"}, metadata_only=True,
+    )
+    original = graphs._project_evidence(s, visible, missing)
+    if not original:
+        return direct
+    return direct | aligned_sources(
+        graphs, s, actor, pid, choices, original, identical_only=True, changed=changed, allowed_pairs=allowed_pairs,
+    )
+
+
+def needs_recheck(judgment, evidence, changed):
+    """A readable replacement may explain a missing key, but never a hidden sibling."""
+    if not judgment or not changed:
+        return False
+    missing = set(judgment["inputs"]).difference(evidence)
+    return bool(missing) and missing <= changed
 
 
 def required_inputs(record):
