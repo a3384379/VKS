@@ -2278,18 +2278,22 @@ def test_gap_resolution_requires_question_terms_in_one_passage():
 
 def test_gap_proof_reimport_checks_logical_identity_and_text():
     from types import SimpleNamespace as Row
+    from uuid import uuid4
 
     from vks_api.business_graph_generation import retained_gap_proofs
 
     gap = Row(target_key="step", question="如何核对收款？", missing_evidence="收款规则", evidence_keys=["context"])
     key = graph_auto_evolution.graph_gap_key("billing", gap)
     refs = {key: "proof"}
-    rows = {}
+    rows = {"doc": Row(id=str(uuid4()), entity_id="doc", name="doc", project_id="project",
+                       metadata_json={}, locator={})}
+
     def graph(version):
         evidence = []
         for name in ("proof", "context"):
             rid = name + version
-            rows[rid] = Row(entity_id=name, name=name, content="请核对原收款。")
+            rows[rid] = Row(entity_id=name, name=name, content="请核对原收款。", id=str(uuid4()),
+                            project_id="project", metadata_json={}, content_sha256=version)
             evidence.append(Row(key=name, document_revision_id="doc", section_revision_id=rid,
                                 claim="核对原收款", content_sha256=version))
         return Row(evidence=evidence, graph_key="billing", gaps=[gap], transitions=[], effects=[],

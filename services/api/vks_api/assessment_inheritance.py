@@ -9,7 +9,7 @@ def equivalent_ref(service, s, actor, pid, choices, ref):
     """Relocate only an entire unchanged chapter within the same logical document."""
     from .documents import DocumentService
     from .graph_material import graph_evidence
-    from .graph_review_sources import question_blocks, same_chapter, same_question_block
+    from .graph_review_sources import equivalent_chapter, question_blocks
 
     if not (sid := ref.get("section_revision_id")) or ref.get("scope_relation") != "root":
         return ref
@@ -27,17 +27,15 @@ def equivalent_ref(service, s, actor, pid, choices, ref):
     if (doc.entity_id != ref["document_id"] or doc.name != target.name
             or any(row.metadata_json.get("status") == "removed" for row in (doc, target, old, chapter))
             or old.semantic_content_sha256 != ref["content_sha256"]
-            or chapter.semantic_content_sha256 != ref["content_sha256"]
-            or not same_chapter(doc, target, old, chapter)):
+            or chapter.semantic_content_sha256 != ref["content_sha256"]):
         return ref
+    blocks = None
     if graph_evidence(doc) or graph_evidence(target):
         from .business_graphs import BusinessGraphService
 
-        if not (graph_evidence(doc) and graph_evidence(target)):
-            return ref
         blocks = question_blocks(BusinessGraphService(service), s, actor, pid, choices)
-        if not same_question_block(s, doc, target, old, chapter, blocks(did), blocks(new_doc)):
-            return ref
+    if not equivalent_chapter(s, doc, target, old, chapter, blocks):
+        return ref
     entity = s.get(Entity, doc.entity_id)
     if sid not in DocumentService.section_members(s, entity, doc, {sid}):
         return ref
@@ -58,7 +56,7 @@ def _append_only(old, new, extra):
     return old.keys() == new.keys() and all(_append_only(old[k], new[k], extra) for k in old)
 
 
-def carry_receipts(s, before, after, previous, selection, index):
+def carry_receipts(s, before, after, previous, selection, index, *, equivalent=None):
     """Follow only a continuous identity with unchanged assertion and full proof set."""
     from .business_graph_generation import review_contexts, track_gaps
     from .graph_review_sources import same_review_input
@@ -80,7 +78,7 @@ def carry_receipts(s, before, after, previous, selection, index):
                 or key in selection.get("gap_judgments", {})):
             continue
         inputs = set(old[key][1]) | set(proof_keys(prior.get(key)))
-        if inputs and all(same_review_input(s, key, k, left.get(k), right.get(k), {}) for k in inputs):
+        if inputs and all(same_review_input(s, key, k, left.get(k), right.get(k), {}, equivalent=equivalent) for k in inputs):
             if old[key] == new[key]:
                 keep[key] = pin
             elif (set(old[key][1]) < set(new[key][1])
@@ -118,7 +116,14 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
             return {}
         before = graph_revision(service, s, pid, prior).graph
         after = graph or graph_revision(service, s, pid, record).graph
-        pins = carry_receipts(s, before, after, prior, record, index) or {}
+        from .business_graphs import BusinessGraphService
+        from .graph_review_sources import write_equivalence
+        from .versioning.graphs import graph_origin
+
+        graphs = BusinessGraphService(service)
+        _, _, choices = graph_origin(graphs, s, actor, pid, rid)
+        pins = carry_receipts(s, before, after, prior, record, index,
+                              equivalent=write_equivalence(graphs, s, actor, pid, choices)) or {}
         # A previously disconnected receipt is historical evidence only.
         return {k: dict(pin, history_only=True, validity="stale") for k, pin in pins.items()}
     except DomainError as error:

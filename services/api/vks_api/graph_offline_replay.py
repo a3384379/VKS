@@ -543,6 +543,22 @@ class GraphReplay:
                 if other_page is not None and self.evolution.graphs._same_menu_slot(other_page, page):
                     return self._result(row, "conflict")
 
+        review_entries = {}
+        if current:
+            from .assessment_inheritance import review_index
+            from .graph_review_recovery import prepare_reviews
+            from .graph_review_sources import write_equivalence
+
+            prior = tree.record(current)
+            before = graph_revision(self.service, s, pid, prior).graph
+            equivalent = write_equivalence(self.evolution.graphs, s, actor, pid, choices)
+            # The portable selection is immutable. Reject an unexplained loss
+            # instead of silently rewriting its authenticated digest.
+            review_entries = prepare_reviews(
+                self.evolution.graphs, s, actor, pid, choices, before, graph,
+                prior, selected, review_index(tree, pid, root), equivalent,
+            )
+
         for content in (packet.graph_archive, packet.facts_archive):
             self.service.objects.put(s, content.encode("utf-8"))
         fields = affected_fields(graph)
@@ -562,6 +578,7 @@ class GraphReplay:
         prime_inputs(self.service, s, release, [archive])
         receipt = update_graph_workspace(
             self.service, s, pid, actor.id, [selected], kind="graph.offline_replay", operation_id=row.operation_id,
+            review_entries=review_entries,
         )
         record(s, pid, "graph", row.operation_id, stable_id=packet.graph_key, scope_id=release.id, digest=packet.graph_sha256)
         self.service.audit(s, actor, pid, "graph.offline_replay", row.operation_id, metadata={

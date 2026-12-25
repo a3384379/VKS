@@ -741,7 +741,7 @@ def review_contexts(graph):
             for gap in graph.gaps}
 
 
-def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
+def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None, equivalent=None):
     """Carry proof only while the gap, source section and supporting graph facts survive."""
     from .business_graphs import graph_gap_key
 
@@ -800,41 +800,24 @@ def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
             return True
         if session is None:
             return False
-        # A reimport can change the revision and digest even for byte-identical text.
-        for field in ("document_revision_id", "section_revision_id"):
-            a, b = getattr(old, field), getattr(new, field)
-            if a == b:
-                continue
-            previous, latest = (session.get(Revision, str(rid)) for rid in (a, b))
-            if not previous or not latest or previous.entity_id != latest.entity_id:
-                return False
-            if field == "section_revision_id":
-                if previous.name != latest.name:
-                    return False
-                if previous.content != latest.content:
-                    # An unchanged chapter may acquire a final line ending on import.
-                    # Use the review path's identity, scope and digest checks, not
-                    # the unrelated-block heuristic (which requires changed lines).
-                    if previous.content.rstrip("\r\n") == latest.content.rstrip("\r\n"):
-                        from .graph_review_sources import same_source_revision
+        from .graph_material import graph_evidence
+        from .graph_review_sources import same_scope, same_source_revision
 
-                        return same_source_revision(session, old, new)
-                    # Check independent background changes separately. The
-                    # actual supporting passage must survive in its original context.
-                    if not primary:
-                        if background_survives(previous.content, latest.content, old.claim, question):
-                            continue
-                        return False
-                    from .graph_evolution_repairs import local_context, unique_passage
+        doc, target = (session.get(Revision, str(ref.document_revision_id)) for ref in (old, new))
+        left, right = (session.get(Revision, str(ref.section_revision_id)) for ref in (old, new))
+        if (not same_scope(doc, target, left, right) or left.content_sha256 != old.content_sha256
+                or right.content_sha256 != new.content_sha256):
+            return False
+        if graph_evidence(doc) or graph_evidence(target) or left.content.rstrip("\r\n") == right.content.rstrip("\r\n"):
+            return equivalent(old, new) if equivalent else same_source_revision(session, old, new)
+        # Ordinary, non-model proofs also support narrowly scoped passage repairs.
+        if not primary:
+            return background_survives(left.content, right.content, old.claim, question)
+        from .graph_evolution_repairs import local_context, unique_passage
 
-                    old_doc, new_doc = (session.get(Revision, str(e.document_revision_id)) for e in (old, new))
-                    if not old_doc or not new_doc:
-                        return False
-                    left = unique_passage(old_doc, previous, old.claim)
-                    right = unique_passage(new_doc, latest, new.claim)
-                    if not left or not right or local_context(previous, left) != local_context(latest, right):
-                        return False
-        return True
+        a = unique_passage(doc, left, old.claim)
+        b = unique_passage(target, right, new.claim)
+        return bool(a and b and local_context(left, a) == local_context(right, b))
 
     remaining = {}
     prior = {graph_gap_key(before.graph_key, g): g for g in before.gaps}
@@ -1321,7 +1304,7 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None, gap_identities=None, relocated_inputs=frozenset(), manual=False):
+    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None, gap_identities=None, manual=False):
         from .business_graphs import load_graph_file
         from .graph_gap_rules import validate_branches
         from .integration_sync import record
@@ -1347,8 +1330,10 @@ class GraphGenerator:
             from .versioning.graphs import graph_selection_record, update_graph_workspace
 
             active_choices = self.graphs._active_choices(session, actor, pid) if managed else None
-            from .assessment_inheritance import carry_receipts, review_index
+            from .assessment_inheritance import review_index
+            from .graph_review_sources import write_equivalence
 
+            equivalent = write_equivalence(self.graphs, session, actor, pid, target.choices)
             prior_reviews = review_index(managed[0], pid, managed[1]) if managed else {}
             review_entries = {}
             selections = []
@@ -1362,17 +1347,7 @@ class GraphGenerator:
                     if not origin or sum(self.graphs._same_menu_slot(page, origin) for page in pages) != 1:
                         raise DomainError("VKS_VERSION_CONFLICT", "当前工作区的菜单已变化，请重新准备图谱", 412)
                 key = proposal.graph.graph_key
-                content_hash = self.service.objects.put(session, encode_graph_archive(proposal)).hash
-                record_published(session, content_hash, proposal)
-                if not managed:
-                    stored = session.get(GraphSelection, (pid, release.id, key))
-                    if stored is None:
-                        stored = GraphSelection(project_id=pid, release_id=release.id, graph_key=key)
-                        session.add(stored)
-                    stored.revision_id = str(proposal.preview_id)
-                    stored.payload_hash = content_hash
-                self.service.audit(session, str(proposal.created_by), pid, "graph.save", str(proposal.preview_id))
-                selection = graph_selection_record(pid, proposal, content_hash)
+                selection = graph_selection_record(pid, proposal, None)
                 if managed:
                     selection["menu"] = proposal.graph.menu.model_dump(mode="json", exclude={"kind"})
                     tree, root = managed
@@ -1389,14 +1364,14 @@ class GraphGenerator:
 
                         original = graph_revision(self.service, session, pid, record_before)
                         if proposal.adjusted:
-                            self._guard_adjustment(session, original.graph, proposal, record_before)
+                            self._guard_adjustment(session, original.graph, proposal, record_before, equivalent)
                         if not manual:
                             protect(original.graph, proposal.graph)
                         removed = {r.key for r in original.graph.scenarios} - {r.key for r in proposal.graph.scenarios}
                         check_inbound(self.service, session, pid, tree, root, key, removed)
                         validate_branches(proposal.graph, original.graph)
                         retained = retained_gap_proofs(
-                            original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps,
+                            original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps, equivalent=equivalent,
                         )
                         # Keep the original AI input boundary. Never transfer a decision to
                         # different passages or expose it through a smaller set of citations.
@@ -1420,8 +1395,8 @@ class GraphGenerator:
                                 scope = inherited if decision["answerability"] == "answerable" else new_scope
                                 same = gap_key in old_scope and old_scope[gap_key] == scope.get(gap_key)
                                 same = same and not extra.intersection(new_refs) and all(
-                                    k in relocated_inputs or same_review_input(
-                                        session, gap_key, k, old_refs.get(k), new_refs.get(k), pins,
+                                    same_review_input(
+                                        session, gap_key, k, old_refs.get(k), new_refs.get(k), pins, equivalent=equivalent,
                                     )
                                     for k in decision["inputs"] if k not in extra
                                 )
@@ -1473,20 +1448,33 @@ class GraphGenerator:
                             selection["gap_proof_sets"] = joint
                     if previous:
                         from .graph_review_history import carry_history
+                        from .graph_review_recovery import prepare_reviews
 
+                        review_entries.update(prepare_reviews(
+                            self.graphs, session, actor, pid, target.choices, original.graph, proposal.graph,
+                            record_before, selection, prior_reviews, equivalent, resolved_gaps or {},
+                        ))
                         carry_history(record_before, selection)
-                        if key in prior_reviews:
-                            keep = carry_receipts(
-                                session, original.graph, proposal.graph, record_before, selection, prior_reviews,
-                            )
-                            review_entries[key] = {
-                                "revision_id": selection["revision_id"], "assessment_pins": keep or {}, "citation_pins": {},
-                            }
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:
                     selection["history_graph_refs"] = list(dict.fromkeys(history_refs))
                 selections.append(selection)
+
+            # An invalid later proposal must not leave an earlier archive in object storage.
+            for proposal, selection in zip(proposals, selections, strict=True):
+                key = proposal.graph.graph_key
+                content_hash = self.service.objects.put(session, encode_graph_archive(proposal)).hash
+                record_published(session, content_hash, proposal)
+                if not managed:
+                    stored = session.get(GraphSelection, (pid, release.id, key))
+                    if stored is None:
+                        stored = GraphSelection(project_id=pid, release_id=release.id, graph_key=key)
+                        session.add(stored)
+                    stored.revision_id = str(proposal.preview_id)
+                    stored.payload_hash = content_hash
+                self.service.audit(session, str(proposal.created_by), pid, "graph.save", str(proposal.preview_id))
+                selection["payload_hash"] = content_hash
                 record(session, pid, "graph", proposal.preview_id, stable_id=key, scope_id=release.id,
                        role="created" if managed else "legacy_graph_saved", digest=content_hash)
             from .graph_read_facts import prime_inputs
@@ -1522,7 +1510,7 @@ class GraphGenerator:
         return None
 
     @staticmethod
-    def _guard_adjustment(session, before, proposal, record):
+    def _guard_adjustment(session, before, proposal, record, equivalent=None):
         from .business_graphs import graph_gap_key
 
         after = proposal.graph
@@ -1542,7 +1530,7 @@ class GraphGenerator:
                     (graph_gap_key(before.graph_key, g) for g in before.gaps if g.target_key not in local)),
                 "调整会改变其他场景的核实范围，请缩小调整范围")
         proofs = proof_map(record)
-        retained = retained_gap_proofs(before, after, proofs, session=session)
+        retained = retained_gap_proofs(before, after, proofs, session=session, equivalent=equivalent)
         lost = set(proofs) - retained.keys()
         for key, decision in record.get("gap_judgments", {}).items():
             if decision["answerability"] == "answerable" and (key not in old or old[key] != new.get(key)):
@@ -1567,7 +1555,10 @@ class GraphGenerator:
             if proposal.adjusted and selected:
                 tree, root = selection
                 record = tree.record(tree.find(pid, root, "graphs", graph.graph_key))
-                self._guard_adjustment(s, selected.graph, proposal, record)
+                from .graph_review_sources import write_equivalence
+
+                self._guard_adjustment(s, selected.graph, proposal, record,
+                                       write_equivalence(self.graphs, s, actor, pid, target.choices))
             resolve, resolve_impact = self.graphs.reference_resolvers(
                 s, actor, pid, target.analysis, target.release, target.choices,
                 selection=selection if selected else None,
