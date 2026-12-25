@@ -90,6 +90,37 @@ def carry_receipts(s, before, after, previous, selection, index, *, equivalent=N
     return keep
 
 
+def _latest_pin(s, pid, graph, gap, pin, *, exclude_release=None):
+    from sqlalchemy import select
+
+    from .knowledge_assessments import ASSESSMENT_KIND
+    from .models import Artifact
+
+    graph_key = Artifact.metadata_json["graph_key"].as_string()
+    gap_key = Artifact.metadata_json["gap_key"].as_string()
+    query = select(Artifact.id, Artifact.created_at, Artifact.snapshot_id, graph_key, gap_key).where(
+        Artifact.project_id == pid, Artifact.kind == ASSESSMENT_KIND,
+    ).order_by(Artifact.created_at.desc())
+    if s.info.get("vks_read_only"):
+        # Batch barriers for a single immutable read snapshot. Never reuse this
+        # view in a writer or across requests.
+        cache = s.info.setdefault("vks_latest_receipt_barriers", {})
+        if pid not in cache:
+            newest = {}
+            for row in s.execute(query):
+                pair = row[3], row[4]
+                if pair not in newest:
+                    newest[pair] = row
+                elif newest[pair] and newest[pair].created_at == row.created_at:
+                    newest[pair] = None
+            cache[pid] = newest
+        latest = cache[pid].get((graph, gap))
+    else:
+        rows = s.execute(query.where(graph_key == graph, gap_key == gap).limit(2)).all()
+        latest = rows[0] if rows and (len(rows) == 1 or rows[0].created_at != rows[1].created_at) else None
+    return bool(latest and latest.id == pin.get("assessment_id") and latest.snapshot_id != exclude_release)
+
+
 def predecessor_pins(service, s, actor, pid, record, graph=None):
     """Recover only from the exact parent in the named source snapshot, for live reads."""
     from .versioning.graphs import graph_read_root, graph_revision
@@ -97,8 +128,10 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
     from .versioning.state_tree import StateTree
 
     ref = record.get("previous_graph_ref")
-    if not ref or not record.get("gap_ids") or not proof_map(record):
+    if not ref or not record.get("gap_ids"):
         return {}
+    from collections import Counter
+
     key, rid = record["graph_key"], record["release_id"]
     versions = VersionService(service)
     try:
@@ -112,7 +145,9 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
         if key not in index:
             return {}
         prior = tree.record(ref)
-        if prior.get("graph_key") != key or prior.get("project_id") != pid or prior.get("gap_ids"):
+        if prior.get("graph_key") != key or prior.get("project_id") != pid:
+            return {}
+        if not prior.get("gap_ids") and not proof_map(record):
             return {}
         before = graph_revision(service, s, pid, prior).graph
         after = graph or graph_revision(service, s, pid, record).graph
@@ -124,6 +159,19 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
         _, _, choices = graph_origin(graphs, s, actor, pid, rid)
         pins = carry_receipts(s, before, after, prior, record, index,
                               equivalent=write_equivalence(graphs, s, actor, pid, choices)) or {}
+        if prior.get("gap_ids"):
+            # Only bridge an exact, continuous identity. A hidden newer receipt
+            # is still a barrier to falling back to a readable older verdict.
+            previous = Counter(prior["gap_ids"].values())
+            active = Counter(record["gap_ids"].values())
+            pins = {k: pin for k, pin in pins.items()
+                    if prior["gap_ids"].get(k) == record["gap_ids"].get(k)
+                    and previous[prior["gap_ids"][k]] == active[record["gap_ids"][k]] == 1
+                    and k not in prior.get("gap_invalidations", {})
+                    and k not in record.get("gap_invalidations", {})
+                    and k not in prior.get("gap_judgments", {})
+                    and not pin.get("expanded_inputs")
+                    and _latest_pin(s, pid, key, k, pin)}
         # A previously disconnected receipt is historical evidence only.
         return {k: dict(pin, history_only=True, validity="stale") for k, pin in pins.items()}
     except DomainError as error:
@@ -139,6 +187,8 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
         rid = pin["assessment_id"]
         subject = {"graph_key": graph, "gap_key": gap}
         if not frozen:
+            if not _latest_pin(s, pid, graph, gap, pin):
+                return None
             mapped = [] if mappings is not None else None
             result = _project_receipt(service, s, actor, pid, rid, mapped=mapped, reasons=reasons)
             if mappings is not None:
@@ -179,6 +229,39 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
         return None
 
 
+def history_links(service, s, actor, pid, record, index, graph=None, *, exclude=()):
+    """Revalidate the same historical association shown by a live read, without promoting it."""
+    key = record["graph_key"]
+    current = review_pins(index, record)
+    if key in index and not current:
+        return {}
+    blocked = (set(current.get("assessment_pins", {})) | set(record.get("gap_judgments", {}))
+               | set(record.get("gap_invalidations", {})) | set(exclude))
+    if not record.get("previous_graph_ref") or not record.get("gap_ids", {}).keys() - blocked:
+        return {}
+    links = {}
+    for gap, pin in predecessor_pins(service, s, actor, pid, record, graph).items():
+        if gap in blocked or not _latest_pin(s, pid, key, gap, pin, exclude_release=record["release_id"]):
+            continue
+        mappings, reasons = {}, {}
+        receipt = pinned_receipt(service, s, actor, pid, key, gap, pin, frozen=False,
+                                 mappings=mappings, reasons=reasons)
+        if not receipt:
+            continue
+        rid = pin["assessment_id"]
+        links[gap] = dict(pin, history_only=True, validity="stale", mapped_revisions=mappings[rid],
+                          stale_reasons=list(dict.fromkeys([*pin.get("stale_reasons", ()),
+                                                           *reasons.get(rid, ()), "history_only"])))
+    return links
+
+
+def with_history(index, record, links):
+    current = review_pins(index, record)
+    return {record["graph_key"]: {"revision_id": record["revision_id"],
+                                  "assessment_pins": {**links, **current.get("assessment_pins", {})},
+                                  "citation_pins": current.get("citation_pins", {})}}
+
+
 def scoped_assessments(service, s, actor, pid, subjects, *, aid=None, release_id=None):
     """Use the same immutable links in maintenance and the graph overview."""
     from .business_graphs import BusinessGraphService
@@ -197,7 +280,8 @@ def scoped_assessments(service, s, actor, pid, subjects, *, aid=None, release_id
     # The maintenance view must respect the same decision precedence as the gap panel.
     subjects = [subject for subject in subjects
                 if subject[2] not in records.get(refs.get(subject[1]), {}).get("gap_judgments", {})]
-    found = {} if release_id else latest_assessments(service, s, actor, pid, subjects)
+    active = {key for key in subjects if refs.get(key[1])}
+    found = {} if release_id else latest_assessments(service, s, actor, pid, subjects, active=active)
     for subject in subjects:
         rid, graph, gap = subject
         record = records.get(refs.get(graph))
@@ -223,7 +307,7 @@ def review_pins(index, record):
     return entry if entry.get("revision_id") == record["revision_id"] else {}
 
 
-def update_index(tree, pid, root, updates, entries):
+def update_index(tree, pid, root, updates, entries, *, origins=None):
     """Keep local assessment provenance separate from portable graph replay packets."""
     from .versioning.graphs import GRAPH_WORKSPACE
 
@@ -234,9 +318,14 @@ def update_index(tree, pid, root, updates, entries):
             index[key] = entry
         else:
             index.pop(key, None)
-    if index == marker.get("review_pins", {}):
+    if not origins and index == marker.get("review_pins", {}):
         return
     updated = dict(marker, review_pins=index)
+    if origins:
+        sources = dict(marker.get("review_origins", {}))
+        for graph, changes in origins.items():
+            sources[graph] = {**sources.get(graph, {}), **changes}
+        updated["review_origins"] = sources
     if not index:
         updated.pop("review_pins")
     dependencies = [marker["gap_state_ref"]] if marker.get("gap_state_ref") else []

@@ -14,8 +14,9 @@ from .knowledge_assessments import (
     _stored_receipt,
 )
 from .knowledge_evidence import _selected_scope, resolve_scope, validate_evidence_ref
+from .knowledge_workbench_contracts import EvidenceRef
 from .models import Revision
-from .service import DomainError
+from .service import DomainError, canonical, sha
 
 
 def _inspect_candidate(service, s, actor, pid, ref, check):
@@ -48,27 +49,68 @@ def _inspect_candidate(service, s, actor, pid, ref, check):
     if not same_scope(doc, target, old, chapter) or graph_evidence(doc) or graph_evidence(target):
         check.status = "scope_changed"
         return
-    quote = ref.get("quote")
+    return doc, old, target, chapter, new
+
+
+def _locate(service, s, actor, pid, candidate, quote):
+    doc, old, target, chapter, new = candidate
     if not quote or not quote.strip():
-        check.status = "chapter_changed"
-        return
+        return "chapter_changed", None
     if quote not in chapter.content:
-        check.status = "quote_missing"
-        return
+        return "quote_missing", None
     left, right = unique_passage(doc, old, quote), unique_passage(target, chapter, quote)
     if not left or not right:
-        check.status = "quote_ambiguous"
-        return
+        return "quote_ambiguous", None
+    ref = dict(new, quote=quote, source_span={"start": right.start, "end": right.end, "unit": "unicode_codepoint"})
+    validate_evidence_ref(service, s, actor, pid, ref)
     if not same_citation_context(old, chapter, left, right):
-        check.status = "context_changed"
-        return
-    new.update(quote=quote, source_span=dict(start=right.start, end=right.end, unit="unicode_codepoint"))
-    validate_evidence_ref(service, s, actor, pid, new)
-    check.status = "revalidation_required"
-    check.candidate_start, check.candidate_end = right.start, right.end
+        return "context_changed", None
+    return "revalidation_required", right
 
 
-def _check(service, s, actor, pid, index, ref):
+def _selected_quotes(record):
+    """Rebuild save_assessment's quote binding, never infer it from shared chapter IDs."""
+    receipt = record["receipt"]
+    quotes, refs = receipt.get("quotes"), receipt.get("evidence_refs")
+    if record.get("version") != 1 or not isinstance(quotes, list) or not isinstance(refs, list) or len(quotes) != len(refs):
+        return None
+
+    def item_id(ref):
+        return sha(canonical(EvidenceRef.model_validate(ref).model_dump(mode="json", exclude_none=True)))
+
+    try:
+        inputs = [item_id(r) for r in record["used_evidence"]]
+        selected = [[] for _ in inputs]
+        if len({q["pack_id"] for q in quotes}) > 1 or (receipt["answerability"] == "answerable" and not quotes):
+            return None
+        for citation, ref in zip(quotes, refs, strict=True):
+            key, quote = item_id(ref), citation["quote"]
+            if (not citation["pack_id"] or citation["item_id"] != key or inputs.count(key) != 1
+                    or not quote.strip() or quote not in ref["quote"]):
+                return None
+            selected[inputs.index(key)].append(quote)
+        return selected
+    except (AttributeError, KeyError, ValueError, TypeError):
+        return None
+
+
+def _checks(service, s, actor, pid, record):
+    selected = _selected_quotes(record)
+    results = []
+    for i, ref in enumerate(record["used_evidence"]):
+        quotes = selected[i] if selected is not None else []
+        check = _check(service, s, actor, pid, i + 1, ref, quotes=quotes)
+        if selected is not None:
+            check.input_role = "selected" if quotes else "context"
+        check.excerpt_status = check.status
+        check.chapter_equivalent = check.status in ("current", "migrated")
+        if not check.chapter_equivalent:
+            check.blocking_reasons = [check.status]
+        results.append(check)
+    return results
+
+
+def _check(service, s, actor, pid, index, ref, *, quotes=()):
     check = ReceiptEvidenceCheck(
         index=index,
         status="unavailable",
@@ -82,11 +124,22 @@ def _check(service, s, actor, pid, index, ref):
         if error.status not in (403, 404, 409, 412, 422):
             raise
         try:
-            _inspect_candidate(service, s, actor, pid, ref, check)
+            candidate = _inspect_candidate(service, s, actor, pid, ref, check)
+            if candidate:
+                check.status, span = _locate(service, s, actor, pid, candidate, ref.get("quote"))
+                if span:
+                    check.candidate_start, check.candidate_end = span.start, span.end
+                check.selected_quote_checks = [
+                    _locate(service, s, actor, pid, candidate, quote)[0] for quote in quotes
+                ]
         except DomainError as inaccessible:
             if inaccessible.status not in (403, 404, 409, 412, 422):
                 raise
+        if len(check.selected_quote_checks) != len(quotes):
+            check.selected_quote_checks = ["scope_changed" if check.status == "scope_changed" else "unavailable"] * len(quotes)
         return check
+    # Exact span and full input validated above, including every contained quotation.
+    check.selected_quote_checks = ["migrated" if mapped else "current"] * len(quotes)
     return ReceiptEvidenceCheck(
         **check.model_dump(exclude={"status", "current_document_revision_id", "current_section_revision_id"}),
         status="migrated" if mapped else "current",
@@ -169,5 +222,48 @@ def compare_receipt(service, s, actor, pid, graph_key, gap, aid):
         **_contexts(service, s, actor, pid, graph_key, gap.key, aid, record["graph_release_id"]),
         original_support_count=len(supporting),
         current_support_count=len(gap.evidence),
-        evidence=[_check(service, s, actor, pid, i, ref) for i, ref in enumerate(record["used_evidence"], 1)],
+        evidence=_checks(service, s, actor, pid, record),
     )
+
+
+def recovery_reason(graphs, s, actor, pid, form, gap):
+    """Explain a disputed recovery only when all competing records can be read."""
+    from collections import Counter
+
+    from .business_graph_gap_ai import gap_model_config
+    from .graph_gap_review import GapReview, prepare
+    from .graph_review_authority import _receipts
+    from .graph_review_recovery import historical_decision, recoverable
+    from .knowledge_assessments import authorize_history_id
+
+    if gap.review_reason != "proof_changed" or not gap.review_history:
+        return None
+    service = graphs.links.service
+    if not service._can(s, actor, pid, "knowledge:edit"):
+        return None
+    try:
+        selection = graphs._selected_graphs(s, actor, pid, None, str(form.analysis_set_id))
+        if not selection:
+            return None
+        tree, root = selection
+        ref = tree.find(pid, root, "graphs", form.graph_key)
+        if not ref or not recoverable(tree.record(ref), gap.key):
+            return None
+        config = gap_model_config(service, actor, pid, session=s)
+        query = GapReview(analysis_set_id=form.analysis_set_id, graph_key=form.graph_key, gap_ids=[form.gap_id])
+        prepared = prepare(graphs, s, actor, pid, query, config)
+        if gap.key not in prepared[2]:
+            return None
+        reasons = Counter()
+        historical_decision(graphs, s, actor, pid, query, prepared, gap.key, diagnostics=reasons)
+        if "later_receipt" in reasons or "order_unproven" in reasons:
+            records = _receipts(s, pid, form.graph_key, gap.key)
+            if not records:
+                return None
+            for receipt_id, _ in records:
+                authorize_history_id(service, s, actor, pid, receipt_id)
+            return "later_receipt" if "later_receipt" in reasons else "order_unproven"
+    except DomainError as exc:
+        if exc.status not in (403, 404, 409, 412, 422) and exc.code not in {"VKS_CONTENT_PRUNED", "VKS_MODEL_NOT_CONFIGURED"}:
+            raise
+    return None

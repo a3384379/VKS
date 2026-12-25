@@ -444,6 +444,9 @@ class APIBridge:
                 message = "未收到完整回执，服务端可能仍在执行。请先回读缺口。"
                 if replayable:
                     message += "先用原 operation_id 和 status_only=true 查询。重试须沿用原 operation_id 和全部原参数。"
+                elif a.get("operation_id") and a.get("reassess", True):
+                    message += ("请用 reassess_business_graph_gaps、相同图谱和原 operation_id、status_only=true 查询。"
+                                "补证可能已保存，请勿自动重复提交。")
                 else:
                     message += "请勿自动重复提交。"
                 raise GatewayError({**exc.error, "message": message, "retryable": replayable}) from None

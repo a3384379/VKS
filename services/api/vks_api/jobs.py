@@ -218,6 +218,15 @@ def requeue(s, job):
         dispatch.next_attempt_at = now()
 
 
+def _submit_maintenance(service, pid, fn, *args):
+    # Called under pipeline_lock; stop_worker drains this same executor.
+    if service.maintenance_executor is None:
+        service.maintenance_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vks-maintenance")
+    task = service.maintenance_executor.submit(fn, *args)
+    service.maintenance_futures[pid] = task
+    return task
+
+
 def dispatch_local_maintenance(service):
     """Keep the dispatcher free while models run. At most one slot per project."""
     with service.pipeline_lock:
@@ -241,9 +250,7 @@ def dispatch_local_maintenance(service):
         for pid, jid in rows:
             if pid in active:
                 continue
-            if service.maintenance_executor is None:
-                service.maintenance_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vks-maintenance")
-            active[pid] = service.maintenance_executor.submit(execute_job, service, jid)
+            _submit_maintenance(service, pid, execute_job, service, jid)
             if len(active) == 2:
                 break
 
@@ -258,6 +265,8 @@ def run_pending(service, *, run_pipeline=True, background=False):
     from .versioning.schedule import enqueue_due
 
     enqueue_due(service)
+    if background and (retry := getattr(service, "review_retry", None)):
+        retry.dispatch(service, _submit_maintenance)
     if dispatch_mode() == "celery":
         dispatch_pending(service)
         return

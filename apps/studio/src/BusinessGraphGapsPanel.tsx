@@ -2,7 +2,7 @@ import { ReceiptComparison } from "./ReceiptComparison";
 import { GraphEditions } from "./GraphEditions";
 import { GapEvidenceList } from "./GapEvidenceList";
 import { GraphReviewDetails } from "./GraphReviewDetails";
-import { reviewDiagnostic, reviewWithRecovery, type Checkpoint } from "./graphReviewRecovery";
+import { readCheckpoint, reviewDiagnostic, reviewWithRecovery, saveCheckpoint, type Checkpoint } from "./graphReviewRecovery";
 import { GraphGapComparison } from "./GraphGapComparison";
 import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow, type InspectionCache } from "./GraphInspection";
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
@@ -306,10 +306,11 @@ function ModuleGaps({
               {gap.assessment_state && (!gap.auto_updated || gap.assessment_state.validity === "stale") &&
                 <p>{assessmentText(gap.assessment_state)}</p>}
               {gap.progress_note && <p>补充进度 · {gap.progress_note}</p>}
-              {overview.analysis_set_id && !overview.release_id && gap.gap_id && gap.assessment_state?.assessment_id &&
-                <ReceiptComparison key={JSON.stringify([project, overview.analysis_set_id, gap.gap_id, gap.assessment_state.assessment_id])}
+              {overview.analysis_set_id && !overview.release_id && gap.gap_id &&
+                (gap.assessment_state?.assessment_id || (gap.review_reason === "proof_changed" && !!gap.review_history?.length)) &&
+                <ReceiptComparison key={JSON.stringify([project, overview.analysis_set_id, gap.gap_id, gap.key, gap.assessment_state?.assessment_id])}
                   project={project} analysis={overview.analysis_set_id} graph={module.graph_key}
-                  id={gap.gap_id} receipt={gap.assessment_state.assessment_id} />}
+                  id={gap.gap_id} receipt={gap.assessment_state?.assessment_id ?? undefined} />}
               <GraphReviewDetails gap={gap} />
               {gap.review_detail && <p>核实结论 · {gap.review_detail}</p>}
               {gap.status !== "已核实" && !gap.review_detail && gap.review_reason && (
@@ -497,18 +498,29 @@ export default function BusinessGraphGapsPanel({
   const [checkpoint, setCheckpoint] = useState<Checkpoint>();
   const [retryGaps, setRetryGaps] = useState<Map<string, string[]>>(new Map());
   useEffect(() => {
-    setCheckpoint(undefined);
+    const saved = overview?.analysis_set_id && !overview.release_id
+      ? readCheckpoint(project, overview.analysis_set_id) : undefined;
+    setCheckpoint(saved);
     setRetryGaps(new Map());
-    setReviewNotice("");
+    setReviewNotice(saved ? "发现未完成的复核，继续前将先查询原操作。" : "");
     return () => { reviewScope.current++; };
   }, [project, overview?.analysis_set_id, overview?.release_id]);
   async function reviewSelected(retry = false, single?: { module: GraphGapModule; id: string }, resume?: Checkpoint) {
-    if (!overview?.analysis_set_id || reviewing) return;
+    if (!overview?.analysis_set_id || reviewing || (checkpoint && !resume)) return;
+    const analysis = overview.analysis_set_id;
     const generation = reviewScope.current;
     const active = () => generation === reviewScope.current;
-    const targets = resume ? choices.filter(m => m.graph_key === resume.body.graph_key) : single ? [single.module] : retry
-      ? choices.filter(m => retryGaps.has(m.graph_key))
+    const remember = (next?: Checkpoint) => {
+      if (!active()) return;
+      saveCheckpoint(project, analysis, next);
+      setCheckpoint(next);
+    };
+    const selectedForReview = single ? [single.module] : retry ? choices.filter(m => retryGaps.has(m.graph_key))
       : selectedGraphs.filter(m => openCount(m) > 0);
+    const targets = resume ? [resume.body, ...(resume.remaining ?? [])] : selectedForReview.map(module => ({
+      analysis_set_id: analysis, graph_key: module.graph_key, operation_id: crypto.randomUUID(),
+      gap_ids: single ? [single.id] : retry ? retryGaps.get(module.graph_key)! : [],
+    }));
     const unfinished = new Map<string, string[]>();
     if (!targets.length) {
       setReviewNotice("所选图谱没有待核实的缺口。");
@@ -519,17 +531,25 @@ export default function BusinessGraphGapsPanel({
     let operation = "";
     const skipped: string[] = [];
     try {
-      for (const module of targets) {
-        setReviewNotice(`正在核实 ${done + 1}/${targets.length} · ${module.module_label}`);
-        const body = resume?.body ?? { analysis_set_id: overview.analysis_set_id, graph_key: module.graph_key,
-          operation_id: crypto.randomUUID(), gap_ids: single ? [single.id] : retry ? retryGaps.get(module.graph_key)! : [] };
-        operation = body.operation_id;
-        const result = await reviewWithRecovery(project, body, resume?.token, active, (pause, seconds) => {
-          setCheckpoint(pause);
-          setReviewNotice(`模型暂不可用，${seconds} 秒后核对断点。操作编号 ${operation}`);
-        });
+      for (const body of targets) {
         if (!active()) return;
-        setCheckpoint(old => old?.body.operation_id === body.operation_id ? undefined : old);
+        operation = body.operation_id;
+        const module = choices.find(m => m.graph_key === body.graph_key && m.has_graph);
+        if (!module || body.analysis_set_id !== analysis ||
+            (!(resume && done === 0) && body.gap_ids.some(id => !module.gaps.some(g => g.gap_id === id))))
+          throw new Error("授权范围或待核实问题已变化，请刷新检查。");
+        const remaining = targets.slice(done + 1);
+        const restoring = !!resume && done === 0;
+        remember({ body, remaining });
+        setReviewNotice(`正在核实 ${done + 1}/${targets.length} · ${module.module_label}`);
+        const result = await reviewWithRecovery(project, body, restoring ? resume?.token : undefined, active, (pause, seconds) => {
+          if (!active()) return;
+          remember({ ...pause, remaining });
+          setReviewNotice(`模型暂不可用，${seconds} 秒后核对断点。操作编号 ${operation}`);
+        }, restoring);
+        if (!active()) return;
+        if (result.operation_status?.next_action === "reconcile_usage" || result.operation_status?.status === "unconfirmed")
+          throw new Error("发送结果未确认，禁止重复提交。");
         if (result.modules.some(row => row.gaps.some(g => g.review_receipt?.outcome === "unconfirmed")))
           throw new Error("发送结果未确认，禁止重复提交。");
         for (const row of result.modules) {
@@ -546,6 +566,7 @@ export default function BusinessGraphGapsPanel({
         }
         done++;
       }
+      remember();
       setReviewNotice(skipped.length
         ? `已检查 ${done} 张图谱。未完成 ${skipped.length} 个问题（${skipped.slice(0, 3).join("、")}${skipped.length > 3 ? "等" : ""}）。`
         : `已检查 ${done} 张图谱的引用资料，请查看剩余缺口及核实结论。`);
@@ -718,12 +739,10 @@ export default function BusinessGraphGapsPanel({
                   onClick={() => onAssess?.(allSelected ? [] : selected)}>
                   分析缺口
                 </button>
-                {overview.versioned && <button type="button" disabled={busy || !selectedGraphs.length || tooMany}
+                {overview.versioned && <button type="button" disabled={busy || !!checkpoint || !selectedGraphs.length || tooMany}
                   title="使用项目配置的模型逐项核对图谱已引用的原文，更新工作区缺口"
                   onClick={() => void reviewSelected()}>AI 重新核实</button>}
-                {canUpdate && checkpoint && <button type="button" disabled={busy}
-                  onClick={() => void reviewSelected(false, undefined, checkpoint)}>从断点继续</button>}
-                {canUpdate && retryGaps.size > 0 && <button type="button" disabled={reviewing}
+                {canUpdate && retryGaps.size > 0 && !checkpoint && <button type="button" disabled={reviewing}
                   onClick={() => void reviewSelected(true)}>重试未发送项</button>}
                 {onGeneratePreviews && <button type="button" className="primary"
                   disabled={busy || !selected.length || tooMany || (selected.length > 1 && !selectedGraphs.length)}
@@ -738,6 +757,16 @@ export default function BusinessGraphGapsPanel({
               {tooMany && <p role="alert">请选择全部模块，或将本次选择减至 {maxSelectedModules} 个模块以内。</p>}
             </div>}
             {status && <p role="status">{status}</p>}
+            {canUpdate && checkpoint && !reviewing && <div className="graph-gap-overview-note">
+              <p>复核操作 {checkpoint.body.operation_id} · 另有 {checkpoint.remaining?.length ?? 0} 张图谱尚未开始</p>
+              <button type="button" disabled={busy}
+                onClick={() => void reviewSelected(false, undefined, checkpoint)}>从断点继续</button>
+              <button type="button" disabled={busy} onClick={() => {
+                if (overview.analysis_set_id) saveCheckpoint(project, overview.analysis_set_id);
+                setCheckpoint(undefined);
+                setReviewNotice("已清除本页队列，服务端原操作及计费保护仍保留。");
+              }}>放弃本页队列</button>
+            </div>}
             {reviewNotice && <p className="graph-gap-overview-note" role="status">{reviewNotice}</p>}
             {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
             {workspaceBusy && <p role="status">当前工作区有任务正在运行，返回图谱管理可查看进度。</p>}
@@ -799,7 +828,7 @@ export default function BusinessGraphGapsPanel({
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
                   audit={inspection.rows?.get(module.graph_key)} failed={inspection.failed}
                   onInspect={() => setInspectKeys([module.graph_key])}
-                  onReview={canUpdate && overview.versioned ? id => void reviewSelected(false, { module, id }) : undefined}
+                  onReview={canUpdate && overview.versioned && !checkpoint ? id => void reviewSelected(false, { module, id }) : undefined}
                   onOpenGaps={() => setGapPreview(module.graph_key)}
                   onToggle={canSelect ? () => toggleSelection([module.graph_key]) : undefined} />}
               />

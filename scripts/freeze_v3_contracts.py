@@ -198,10 +198,10 @@ def mcp_document():
         tool("get_business_graph_gap", "查看单项业务缺口", "用工作区和 gap_id 回读核实依据、进度与当前缺项。receipt_comparison 对照历史提问并逐条检查原证据。候选位置仅供复核。",
              GapQuery, result=GraphGapOverviewItem),
         tool("submit_business_graph_gap_evidence", "追加缺口原文依据",
-             "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。检查 review_notice，核实失败可单独重试。",
+             "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。发送前生成并保存 operation_id（UUID）。断线后使用 reassess_business_graph_gaps、相同图谱、原 operation_id 和 status_only=true 查询核实。回包给出 review_operation_id 时以它为准。仅保存时回读缺口，勿重复提交。",
              EvidenceSubmission, write=True, key_limit=None, idempotent=False, result=GraphGapOverviewItem),
         tool("reassess_business_graph_gaps", "重新核实业务缺口",
-             "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。传 status_only=true 和原 operation_id 仅查询 operation_status，不调用模型。若返回 waiting_connection，等待 retry_after_seconds 后查原状态，携带原参数、原编号和最新 resume_token 仅续跑未发送项。结果不明禁止重发。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
+             "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。传 status_only=true 和原 operation_id 仅查询 operation_status，不调用模型。若返回 waiting_connection，等待 retry_after_seconds 后查原状态，携带原参数、原编号和最新 resume_token 仅续跑未发送项。结果不明禁止重发。检查 next_action 与 effective_now，历史回执不能代替当前结论。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
              GapReview, write=True, key_limit=None, idempotent=False, result=GraphGapOverview),
         tool(
             "save_business_graph",

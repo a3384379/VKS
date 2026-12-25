@@ -262,7 +262,7 @@ def _structured_judgments(protocol, response, items):
     return decisions
 
 
-def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None, retry_check=None):
+def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None, retry_check=None, on_reserved=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -284,7 +284,9 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         tokens = (0, 0)
         sent = False
         try:
-            usage_id = ai.reserve(actor, pid, config, request_input_tokens(body), purpose="association")
+            usage_id = ai.reserve(
+                actor, pid, config, request_input_tokens(body), purpose="association", on_reserved=on_reserved,
+            )
             check_policy()
             if preflight is not None:
                 preflight()

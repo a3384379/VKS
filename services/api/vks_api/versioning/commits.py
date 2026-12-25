@@ -137,7 +137,7 @@ def publish(
         head.workspace_generation = commit.sequence
         head.projection_generation = commit.sequence
     record(session, commit.project_id, "commit", commit.id)
-    if graph_sources_changed and kind != "graph.scan.checkpoint":
+    if graph_sources_changed and kind not in {"graph.scan.checkpoint", "graph.review.restore"}:
         from ..graph_evolution_schedule import record_event
 
         record_event(session, commit.project_id, "workspace")

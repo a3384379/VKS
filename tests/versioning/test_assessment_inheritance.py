@@ -241,3 +241,25 @@ def test_changed_chapter_only_suggests_unique_unchanged_passage(x):
         assert result["evidence"][0]["status"] == status
         assert result["evidence"][0]["candidate_start"] is None
         assert x.read()["assessment_state"]["validity"] == "stale"
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("备注标题", "context_changed"), ("重复", "quote_ambiguous"), ("撤销", "quote_missing"),
+])
+def test_selected_quote_diagnostics_do_not_authorize_changed_excerpt(x, change, expected):
+    text, package, _, _, receipt = assess(x)
+    quote = receipt["quotes"][0]["quote"]
+    replacement = {"重复": quote + quote, "撤销": "请核对交易。", "备注标题": "禁止按旧规定处理。" + quote}
+    job = import_document(x.auto, text.replace(quote, replacement[change]), package_id=package)
+    x.s.cancel_job(x.o, job, pid=x.pid)
+    result = data_for_comparison(x)
+    selected, = [item for item in result["receipt_comparison"]["evidence"] if item["input_role"] == "selected"]
+    assert selected["selected_quote_checks"] == [expected]
+    assert selected["status"] == selected["excerpt_status"]
+    assert not selected["chapter_equivalent"]
+    assert selected["blocking_reasons"] == [selected["status"]]
+    assert result["assessment_state"]["validity"] == "stale"
+
+
+def data_for_comparison(x):
+    return _data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": x.read()["gap_id"]}))

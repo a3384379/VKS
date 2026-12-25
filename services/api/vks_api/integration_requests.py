@@ -154,7 +154,9 @@ class RequestCollector:
 
     def _persist(self, transaction, rows):
         # Retrying in a new transaction is safe: only newly inserted request IDs count.
-        for delay in (0.05, 0.15, 0.4, 0.8, 1.6, None):
+        # A large workspace snapshot can hold the writer lock for tens of
+        # seconds. Keep this one bounded batch, never requeue duplicates.
+        for delay in (0.05, 0.15, 0.4, 0.8, 1.6, *([2.0] * 20), None):
             try:
                 with transaction() as session:
                     persist_observations(session, rows)
@@ -163,7 +165,8 @@ class RequestCollector:
                 code = getattr(exc.orig, "sqlite_errorcode", 0) or 0
                 if code & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or delay is None:
                     raise
-                self.stop.wait(delay)
+                if self.stop.wait(delay):
+                    raise
 
     def flush(self, transaction):
         last_cleanup = monotonic()

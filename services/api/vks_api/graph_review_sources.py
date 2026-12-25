@@ -283,3 +283,29 @@ def write_equivalence(graphs, s, actor, pid, choices):
         return same_source_revision(s, old, new, blocks=blocks)
 
     return equivalent
+
+
+def rebind_conflict(decision, moves):
+    """Rebind both conflict witnesses only after their input equivalence was proved.
+
+    A matching evidence key alone does not identify the historical source.
+    Return a fresh decision or fail closed on ambiguous old bindings.
+    """
+    if not decision.get("conflict"):
+        return decision
+    result = {}
+    for role in ("cited", "opposing"):
+        source = decision["conflict"][role]
+        key = source.get("evidence_key")
+        if key not in moves:
+            result[role] = source
+            continue
+        old, new, text = moves[key]
+        if (key not in decision["inputs"] or source.get("document_revision_id") != old["document_revision_id"]
+                or source.get("section_revision_id") != old["section_revision_id"]
+                or not source["text"].strip() or source["text"] not in text):
+            return None
+        result[role] = {**source, "evidence_key": new["key"],
+                        "document_revision_id": new["document_revision_id"],
+                        "section_revision_id": new["section_revision_id"]}
+    return {**decision, "conflict": result}

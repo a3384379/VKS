@@ -90,6 +90,14 @@ def ensure_sqlite_query_indexes(connection):
             "SELECT name FROM pragma_index_list(?)", (table,)
         )}
 
+    # A graph may have a handful of receipts among many large source artifacts.
+    # Repeated project-only metadata scans can otherwise dominate both startup and reads.
+    receipt_index = "ix_artifact_project_kind_snapshot"
+    if "artifact" in tables and receipt_index not in index_names("artifact"):
+        index = next(i for i in Base.metadata.tables["artifact"].indexes if i.name == receipt_index)
+        index.create(connection, checkfirst=False)
+        connection.exec_driver_sql(f"ANALYZE {receipt_index}")
+
     for table in ("document_reference_index", "evidence"):
         if table in tables:
             existing = index_names(table)

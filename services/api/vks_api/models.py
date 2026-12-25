@@ -141,6 +141,7 @@ class Artifact(Identified, Base):
     __table_args__ = (
         UniqueConstraint("project_id", "snapshot_id", "relative_path"),
         Index("ix_artifact_scope_facts", "id", "project_id"),
+        Index("ix_artifact_project_kind_snapshot", "project_id", "kind", "snapshot_id"),
     )
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     snapshot_id: Mapped[str] = mapped_column(String(36))
