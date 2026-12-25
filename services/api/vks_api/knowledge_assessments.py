@@ -587,6 +587,9 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
     by_key = {
         (target.release.id, target.graph_key, gap.key): gap
         for target in targets for gap in target.gaps if gap.assessment_state is None
+        # Missing or inaccessible judgment inputs do not authorize fallback
+        # to a different evaluation sharing only the graph and question key.
+        and not (getattr(target, "workspace_graph", None) and gap.key in target.workspace_graph[1].get("gap_judgments", {}))
     }
     reasons = {}
     assessments = latest_assessments(service, s, actor, pid, by_key, mappings, reasons)

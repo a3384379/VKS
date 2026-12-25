@@ -219,13 +219,19 @@ def _prepare(graphs, s, actor, pid, form, config):
     current.update(moved)
     target_kinds = {g.key: g.target_kind for g in items.values()}
     linked, blocked = linked_materials(graphs, s, actor, pid, graph, targets, choices, config, record) if targets else ({}, set())
-    readable = review_evidence(graphs, s, actor, pid, choices, record, current)
+    changed = set()
+    readable = review_evidence(graphs, s, actor, pid, choices, record, current, changed=changed)
     selected_ids = set(choices.values())
     for key in targets:
         prior = record.get("gap_judgments", {}).get(key, {})
         linked_keys = {citation.key for citation, _ in linked.get(key, ())}
-        linked_keys.update(anchor_key(key, k) for k in current)
+        anchors = {anchor_key(key, k) for k in current}
+        linked_keys.update(anchors)
         for ref in prior.get("supplements", ()):
+            # A newer readable graph input must not bypass a hidden review anchor.
+            # A genuinely changed anchor can only be reassessed from the new input.
+            if ref["key"] in anchors and ref["key"] not in readable and ref["key"] not in changed:
+                blocked.add(key)
             if ref["document_revision_id"] in selected_ids and (
                 ref["key"] not in readable or ref["key"] not in linked_keys
             ):

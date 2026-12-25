@@ -454,12 +454,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         # Supplement evidence belongs to the selected snapshot, even if its
         # graph originated in another release. Verify its members as one batch.
-        supplements = {}
         if scoped_release:
             for plan in plans:
                 refs = supplement_refs(pinned[plan.key])
                 if refs:
-                    supplements[plan.key] = refs
                     references[release_id].update((evidence_identity(ref), ref) for ref in refs)
 
         def verify_evidence(rid, refs):
@@ -692,12 +690,14 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 display_evidence[plan.key] = projection.gap_evidence(by_chapter=False)
             if managed and projection and gaps:
                 record = pinned[plan.key]
-                if scoped_release:
-                    evidence = projection.evidence
-                    if extra := supplements.get(plan.key):
-                        evidence = evidence | projected_evidence(release_id, extra)
-                else:
-                    evidence = review_evidence(graphs, s, actor, pid, choices, record, projection.evidence)
+                from .graph_review_sources import needs_recheck, resolve_review_refs
+
+                changed = set()
+                selection = partial(snapshot_choices, release_id, release) if scoped_release else None
+                evidence = review_evidence(
+                    graphs, s, actor, pid, choices, record, projection.evidence, changed=changed,
+                    selection=selection,
+                )
                 if current_ids is not None:
                     from .graph_review_sources import proof_evidence
 
@@ -718,7 +718,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     if refs:
                         # An inaccessible replacement must never fall back to the old passage.
                         evidence = {k: v for k, v in evidence.items() if k not in record["citation_pins"]}
-                        evidence.update(verify_evidence(release_id, refs))
+                        # An automatic snapshot may still carry the previous selection's
+                        # pins. Validate both ends against this snapshot, not the live head.
+                        evidence.update(resolve_review_refs(
+                            graphs, s, actor, pid, choices, refs, changed=changed, selection=selection,
+                        ))
                 pending = GraphSupplements(graphs).pending_reviews(
                     s, actor, pid, projection.graph, record, choices,
                 ) if aid and include_supplement_status else set()
@@ -729,7 +733,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     gap.status = selected_gap_status(pinned[plan.key], gap, evidence, frozen=bool(release_id))
                     judgment = pinned[plan.key].get("gap_judgments", {}).get(gap.key)
                     readable = judgment and visible_proof(judgment["inputs"], evidence)
-                    if not summary and readable:
+                    recheck = needs_recheck(judgment, evidence, changed)
+                    if not summary and (readable or recheck):
                         gap.assessment_state = GraphAssessmentState(
                             origin="service_model", answerability=judgment["answerability"], validity="current",
                         )
@@ -744,10 +749,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         reviewed.append((gap, "待验证", "关联补充资料已更新，请重新核实。"))
                         if not summary:
                             gap.review_reason = "proof_changed"
-                            if readable:
+                            if readable or recheck:
                                 gap.assessment_state.validity = "stale"
+                                gap.assessment_state.stale_reasons = ["evidence_changed"]
                         continue
-                    if frozen_reason == "stale" or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)) or (
+                    if recheck or frozen_reason == "stale" or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)) or (
                         release_id and judgment and judgment["answerability"] in ("answerable", "insufficient")
                         and record.get("gap_statuses", {}).get(gap.key) == "待验证"
                     ):
@@ -756,8 +762,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         reviewed.append((gap, "待验证", "核实依据已变化，请核对引用后重新核实。"))
                         if not summary:
                             gap.review_reason = "proof_changed"
-                            if readable:
+                            if readable or recheck:
                                 gap.assessment_state.validity = "stale"
+                                gap.assessment_state.stale_reasons = ["evidence_changed"]
                         continue
                     if judgment:
                         reviewed.append((gap, gap.status, judgment["reason"] if readable else None))
@@ -878,7 +885,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 for graph, gaps in module_gaps.items():
                     pins = pinned[graph].get("assessment_pins", {})
                     for gap in gaps:
-                        if gap.assessment_state is not None or gap.key not in pins:
+                        if (gap.assessment_state is not None or gap.key not in pins
+                                or gap.key in pinned[graph].get("gap_judgments", {})):
                             continue
                         receipt = pinned_receipt(
                             graphs.previews.service, s, actor, pid, graph, gap.key, pins[gap.key], frozen=True,
