@@ -667,7 +667,13 @@ def _store_batch_preview(evolution, s, actor, pid, run_id, preview, origin, base
             tree, root = selection
             ref = tree.find(pid, root, "graphs", base.graph_key)
             if ref:
-                retained = retained_gap_proofs(base, projected, proof_map(tree.record(ref)), session=s, incoming=resolved)
+                from .graph_review_sources import write_equivalence
+
+                _, _, choices = evolution._release(s, actor, pid, preview.target_release_id)
+                retained = retained_gap_proofs(
+                    base, projected, proof_map(tree.record(ref)), session=s, incoming=resolved,
+                    equivalent=write_equivalence(evolution.graphs, s, actor, pid, choices),
+                )
     evidence = {e.key: e for e in projected.evidence}
     combined = combine(retained, resolved, evidence)
     confirmed = _confirmed_keys({k: combined[k] for k in resolved}, evidence)

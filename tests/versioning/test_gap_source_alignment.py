@@ -177,3 +177,53 @@ def test_block_equivalence_requires_complete_unique_authorized_subtree(change):
     elif change == "identity":
         rows["b2"].entity_id = "new"
     assert same_question_block(session, doc, doc, rows["a1"], rows["a2"], left, right) == (change == "none")
+
+
+@pytest.mark.parametrize("change", ["envelope", "hidden", "header", "child", "digest", "claim", "not_selected"])
+def test_write_equivalence_for_indirect_graph_material(monkeypatch, change):
+    from types import SimpleNamespace as Row
+    from uuid import uuid4
+
+    from vks_api import graph_review_sources as sources
+    from vks_api.graph_material import GRAPH_MATERIAL
+
+    rows, parts, choices = {}, {}, {}
+
+    def revision(identity, **fields):
+        row = Row(id=str(uuid4()), project_id="p", entity_id=identity, name=identity,
+                  locator={}, metadata_json={}, **fields)
+        rows[row.id] = row
+        choices[identity] = row.id
+        return row
+
+    def source():
+        doc = revision("rules")
+        doc.metadata_json["material_purpose"] = GRAPH_MATERIAL
+        main = revision("answer", content="操作规则", content_sha256="digest")
+        child = revision("detail", content="适用对象和排除条件")
+        parts[doc.id] = {"question": ({main.id, child.id}, ("header", "full block"))}
+        ref = Row(key="background", claim=main.content, content_sha256=main.content_sha256,
+                  document_revision_id=doc.id, section_revision_id=main.id)
+        return ref, child
+
+    old, _ = source()
+    new, sibling = source()
+    if change == "hidden":
+        parts[old.document_revision_id].clear()
+    if change == "header":
+        ids, _ = parts[new.document_revision_id]["question"]
+        parts[new.document_revision_id]["question"] = ids, ("new header", "full block")
+    if change == "child":
+        sibling.content += "（仅限已支付）"
+    if change == "digest":
+        new.content_sha256 = "wrong"
+    if change == "claim":
+        new.claim += "（不支持）"
+    if change == "not_selected":
+        choices["rules"] = old.document_revision_id
+
+    session = Row(get=lambda model, rid: rows.get(rid))
+    graphs = Row(links=Row(_visible_rows=lambda *args, **kwargs: []), _project_evidence=lambda s, rows, refs: refs)
+    monkeypatch.setattr(sources, "question_blocks", lambda *args: parts.get)
+    equivalent = sources.write_equivalence(graphs, session, object(), "p", choices)
+    assert sources.same_review_input(session, "gap", old.key, old, new, {}, equivalent=equivalent) == (change == "envelope")

@@ -808,8 +808,16 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         receipt.model_calls += 1
         receipt.outcome = "unconfirmed"
 
+    from .graph_review_recovery import historical_decision, recoverable
+
+    key, = requests
+    recovered = None
+    if recoverable(original[1], key):
+        with graphs.reading.db() as s:
+            recovered = historical_decision(graphs, s, actor, pid, form, original, key)
+
     try:
-        decisions = evaluate_gap_materials(
+        decisions = {key: recovered} if recovered else evaluate_gap_materials(
             service, actor, pid, list(requests.values()), structured=True,
             expected_config=config, preflight=preflight, retry_check=retry_check,
             on_correction=lambda issue: setattr(receipt, "first_issue", issue),
@@ -851,6 +859,8 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             raise DomainError("VKS_STATE_CONFLICT", "本次核实已失效，请回读当前结果", 409)
         latest = prepare(graphs, s, actor, pid, form, config)
         check(latest)
+        if recovered and historical_decision(graphs, s, actor, pid, form, latest, key) != recovered:
+            raise DomainError("VKS_VERSION_CONFLICT", "历史核实依据已变化，未恢复结论", 412)
         # Always merge into the fresh record under the project write lock.
         record = deepcopy(latest[1])
         if gap_model_config(service, actor, pid, session=s) != config:

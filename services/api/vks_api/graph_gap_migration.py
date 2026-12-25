@@ -24,7 +24,6 @@ class Migration:
     target: GenerationTarget
     graph: BusinessGraphInput
     gaps: set[str]
-    identical: frozenset[str]
 
 
 def _generated(evolution, s, tree, record, wanted):
@@ -139,7 +138,6 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
     for key in stale:
         by_document[str(aligned[key].original.document_revision_id)].append(key)
     owners = {}
-    identical = set()
     for ref in refs:
         rid = str(ref.document_revision_id)
         if target.choices.get(str(ref.document_id)) != rid:
@@ -161,19 +159,6 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
                 if str(item.original.section_revision_id) in prior[0]:
                     if item.current and str(item.current.section_revision_id) not in current[0]:
                         return None
-                    # Appending the next heading changes the preceding section's
-                    # terminal newline. Compare both authenticated revisions and
-                    # the entire question block, not the passage in isolation.
-                    if item.current and prior[1] == current[1]:
-                        before, after = (
-                            s.get(Revision, str(e.section_revision_id)) for e in (item.original, item.current)
-                        )
-                        if (
-                            before.content_sha256 == item.original.content_sha256
-                            and after.content_sha256 == item.current.content_sha256
-                            and before.content.rstrip("\r\n") == after.content.rstrip("\r\n")
-                        ):
-                            identical.add(k)
                     owners[k] = ref.gap_key
     if owners.keys() != stale:
         return None
@@ -189,7 +174,7 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
     cleaned, _, _ = apply_repairs(base, repairs, aligned, rules) if repairs else (base, [], rules)
     graph, _ = evolution._reanchor(s, actor, pid, cleaned, origin, target, aligned)
     evolution.authoring._validate_links(s, actor, pid, target, graph, selection=selection)
-    return Migration(target, graph, set(owners.values()), frozenset(identical))
+    return Migration(target, graph, set(owners.values()))
 
 
 def migration_plans(service, s, actor, pid, selection, live, references):

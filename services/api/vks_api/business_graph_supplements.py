@@ -1308,8 +1308,7 @@ class GraphSupplements:
             plans, _ = migration_plans(self, s, actor, pid, selection, live, moved)
         for plan in plans:
             proposal = GraphAuthoring._proposal(actor, plan.target, plan.graph)
-            GraphGenerator(self.graphs)._publish(pid, plan.target, [proposal], session=s, actor=actor,
-                                                  relocated_inputs=plan.identical)
+            GraphGenerator(self.graphs)._publish(pid, plan.target, [proposal], session=s, actor=actor)
         tree, root_hash = self.graphs._selected_graphs(s, actor, pid, None, analysis.id) if plans else selection
         # Cache only within this write and this actor's selection. One merged
         # document can carry many unchanged questions and child sections.
@@ -1321,6 +1320,9 @@ class GraphSupplements:
         def sections_for(doc_id, rid):
             return self._sections(s, actor, pid, live, s.get(Entity, doc_id), s.get(Revision, rid))
 
+        from .graph_review_sources import question_blocks, same_question_block
+
+        blocks = question_blocks(self.graphs, s, actor, pid, live)
         changed = {}
         for ref in moved:
             doc_id = str(ref.document_id)
@@ -1358,6 +1360,7 @@ class GraphSupplements:
                     (prior := s.get(Revision, item["section_revision_id"])) is not None
                     and prior.content_sha256 == item["content_sha256"]
                     and self._model_excerpt(prior) == self._model_excerpt(row)
+                    and same_question_block(s, old, s.get(Revision, rid), prior, row, blocks(old_id), blocks(rid))
                     for item, row in pairs
                 ):
                     continue

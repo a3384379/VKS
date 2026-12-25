@@ -98,6 +98,16 @@ def question_blocks(graphs, s, actor, pid, choices):
     return blocks
 
 
+def equivalent_chapter(s, doc, target, previous, current, blocks):
+    """Whole-chapter equality, including all authorized siblings for graph materials."""
+    if not same_chapter(doc, target, previous, current):
+        return False
+    if graph_evidence(doc) or graph_evidence(target):
+        return (blocks is not None and graph_evidence(doc) and graph_evidence(target)
+                and same_question_block(s, doc, target, previous, current, blocks(doc.id), blocks(target.id)))
+    return True
+
+
 def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False, changed=None, allowed_pairs=None):
     """Prior visibility is required. Recheck scope, membership and visibility at the destination."""
     blocks = question_blocks(graphs, s, actor, pid, choices)
@@ -146,14 +156,9 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
             changed.add(key)
         if not same_scope(doc, target, previous, current):
             continue
-        equivalent = same_chapter(doc, target, previous, current)
-        if identical_only and not equivalent:
+        equivalent = equivalent_chapter(s, doc, target, previous, current, blocks)
+        if not equivalent and (identical_only or graph_evidence(doc) or graph_evidence(target)):
             continue
-        if graph_evidence(doc) or graph_evidence(target):
-            if not (graph_evidence(doc) and graph_evidence(target) and equivalent):
-                continue
-            if not same_question_block(s, doc, target, previous, current, blocks(doc.id), blocks(target.id)):
-                continue
         if equivalent or same_citation_context(
             previous, current, unique_passage(doc, previous, old.claim), unique_passage(target, current, old.claim),
         ):
@@ -225,7 +230,7 @@ def proof_evidence(graphs, s, actor, pid, choices, record, visible):
     return visible | aligned_sources(graphs, s, actor, pid, choices, subset, identical_only=True) if subset else visible
 
 
-def same_review_input(s, gap, key, old, new, pins):
+def same_review_input(s, gap, key, old, new, pins, *, equivalent=None):
     """A physical graph rebase must not lose a decision made on that exact chapter."""
     if old is None or new is None or old.claim != new.claim:
         return False
@@ -234,13 +239,47 @@ def same_review_input(s, gap, key, old, new, pins):
     pin = pins.get(anchor_key(gap, key))
     if pin:
         return new.model_dump(mode="json", exclude={"key"}) == {k: v for k, v in pin.items() if k != "key"}
-    return same_source_revision(s, old, new)
+    return equivalent(old, new) if equivalent else same_source_revision(s, old, new)
 
 
-def same_source_revision(s, old, new):
+def same_source_revision(s, old, new, *, blocks=None):
     """Compare unpinned references after checking the literal claim."""
     doc, target = (s.get(Revision, str(ref.document_revision_id)) for ref in (old, new))
     previous, current = (s.get(Revision, str(ref.section_revision_id)) for ref in (old, new))
-    return (same_chapter(doc, target, previous, current)
-            and previous.content_sha256 == old.content_sha256 and current.content_sha256 == new.content_sha256
-            and not graph_evidence(doc) and not graph_evidence(target))
+    return (equivalent_chapter(s, doc, target, previous, current, blocks)
+            and previous.content_sha256 == old.content_sha256 and current.content_sha256 == new.content_sha256)
+
+
+def write_equivalence(graphs, s, actor, pid, choices):
+    """Cache only within this principal, transaction and destination selection."""
+    blocks = question_blocks(graphs, s, actor, pid, choices)
+
+    checked = {}
+
+    def authorized(ref):
+        did, sid = str(ref.document_revision_id), str(ref.section_revision_id)
+        identity = did, sid, ref.content_sha256
+        if identity in checked:
+            return checked[identity]
+        doc, section = s.get(Revision, did), s.get(Revision, sid)
+        if not doc or not section or doc.project_id != pid or section.project_id != pid:
+            return False
+        visible = graphs.links._visible_rows(
+            s, actor, pid, [(doc.entity_id, did), (section.entity_id, sid)],
+            types={"document", "section"}, metadata_only=True,
+        )
+        checked[identity] = bool(graphs._project_evidence(s, visible, [ref]))
+        return checked[identity]
+
+    def equivalent(old, new):
+        if old.claim != new.claim:
+            return False
+        for ref in (old, new):
+            if not authorized(ref):
+                return False
+        for rid in (new.document_revision_id, new.section_revision_id):
+            if choices.get(s.get(Revision, str(rid)).entity_id) != str(rid):
+                return False
+        return same_source_revision(s, old, new, blocks=blocks)
+
+    return equivalent
