@@ -44,3 +44,15 @@ def contains_excluded(value, excluded):
     if isinstance(value, list):
         return any(contains_excluded(v, excluded) for v in value)
     return False
+
+
+def annotation_exclusion(s, pid, doc, section, ref, optional, context, *, allow_source, independent):
+    """A denied chapter may only be omitted if it is an optional, exact annotation."""
+    from .business_graph_supplements import GraphSupplements
+
+    if not doc or not section or doc.project_id != pid or section.project_id != pid:
+        return "blocked"
+    note = optional.get(ref.key) == ref.claim
+    if not all(GraphSupplements._may_send(s, pid, row, allow_source) for row in (doc, section)):
+        return "restricted" if note and independent else "blocked"
+    return "noise" if note and noisy_annotation(ref.claim, context) else None

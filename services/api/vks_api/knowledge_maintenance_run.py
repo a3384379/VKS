@@ -427,7 +427,7 @@ class MaintenanceExecutor:
                 identity_key = checked_gap.gap_id or gap.key
                 cursor = billing_cursors(s, pid, graph_key, [identity_key])[identity_key]
                 current = latest_for_reuse(self.service, s, actor, pid, aid, graph_key, checked_gap) if built else None
-                reusable = suppressed = foreign = False
+                reusable = suppressed = foreign = scope_changed = False
                 if built:
                     eligible, material = built.items, built.material
                     context, fingerprint, menu, prior = built.context, built.binding, built.menu, built.prior
@@ -445,8 +445,8 @@ class MaintenanceExecutor:
                             suppressed = legacy and not foreign
                             from .maintenance_evidence import eligible_citations
 
-                            reusable = (not foreign and saved.get("review_context") == context
-                                        and eligible_citations(saved, built))
+                            scope_changed = saved.get("review_context") != context or not eligible_citations(saved, built)
+                            reusable = not foreign and not scope_changed
             if not built:
                 self._record_step(_step("reevaluate", "skipped", code="GRAPH_RECOVERY_AVAILABLE"))
                 return None
@@ -471,11 +471,20 @@ class MaintenanceExecutor:
                 # completed assessments or use it to generate document changes.
                 self._record_step(_step("reevaluate", "skipped", code="LEGACY_INPUT_ALREADY_EVALUATED"))
                 return current
-            if prior["status"] == "已核实" or gap.status == "已核实":
+            if (prior["status"] == "已核实" or gap.status == "已核实"
+                    or (prior.get("gap_judgments") or {}).get("answerability") == "answerable"
+                    or prior.get("auto_resolved_gaps") or prior.get("gap_proof_sets")):
+                # A rule upgrade can flag a retained result without new business material.
+                # It must not turn an old paid judgment into an automatic retry.
                 self._record_step(_step("reevaluate", "skipped", code="GRAPH_ALREADY_VERIFIED"))
                 return None
             if foreign:
                 self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_ACTOR_CHANGED"))
+                return None
+            if scope_changed:
+                # An incompatible scope or a restricted quotation is not a
+                # license to charge again, even without a modern dispatch row.
+                self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_NOT_AUTHORITATIVE"))
                 return None
             if reusable:
                 previous = prior.get("assessment")

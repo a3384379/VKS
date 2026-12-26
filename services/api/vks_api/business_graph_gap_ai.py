@@ -14,6 +14,7 @@ from .association_inference import usage
 from .business_graph_contracts import GraphRecord
 from .business_graphs import unique_object
 from .chatgpt_plan import current_selection
+from .graph_review_candidates import passage_hints, scope_instruction
 from .graph_review_citations import MAX_SUPPORTS, CitationError, ReplyRejected, Support, resolve
 from .graph_review_focus import overlooked, prioritized
 from .graph_source_text import informative
@@ -21,11 +22,14 @@ from .reading import ReadingService
 from .service import DomainError
 from .token_budget import request_input_tokens
 
-INSTRUCTIONS = (
-    "你为 Studio 判断业务图谱的资料缺口是否补齐。只判断现有资料能否直接回答原问题。"
+_GENERAL_SCOPE = (
     "可以使用资料中明确记载的业务规则、代码行为、配置条件和已记载的结论，无需另行实测或人工复核。"
     "旧缺失描述要求实测、人工确认或采集记录时，不把这些要求另设为资料门槛。"
     "资料明确给出触发阶段、适用条件、配置差异或处理办法，即可回答对应的一般规则问题。"
+)
+INSTRUCTIONS = (
+    "你为 Studio 判断业务图谱的资料缺口是否补齐。只判断现有资料能否直接回答原问题。"
+    + _GENERAL_SCOPE +
     "原问题明确询问特定环境的一次实际结果或精确数值时，通用实现、候选规则或后续排查建议不足以回答。"
     "先比对适用条件、动作、对象、结果和例外。统计数量和进度只能支持对应统计或进度问题，不能替代操作规则。"
     "仍缺关键事实、资料只复述问题、资料相互冲突或只承诺未来核对时，sufficient 必须为 false。"
@@ -121,8 +125,17 @@ def _model_body(config, materials, *, structured=False):
         {"role": "system", "content": STRUCTURED_INSTRUCTIONS if structured else INSTRUCTIONS},
         {"role": "user", "content": json.dumps({"gaps": materials}, ensure_ascii=False)},
     ]
+    # Only structured graph reviews share a billing slot and context hash.
+    # Keep standalone coverage and document request bytes unchanged on upgrade.
+    if structured and len(materials) == 1 and materials[0].get("target") and (scope := scope_instruction(materials[0])):
+        messages[0]["content"] = messages[0]["content"].replace(_GENERAL_SCOPE, scope)
     if any(item.get("context_only") for item in materials):
         messages[0]["content"] += "\ncontext_only 列出的章节仅供参考，禁止引用这些章节及其重点证据来支持判断。"
+    if structured and any(item.get("passage_hints") for item in materials):
+        messages[0]["content"] += (
+            "\npassage_hints 是本题候选定位，依次为章节编号、起止字符偏移，从 0 起不含末位。"
+            "仅供查找，逐条回看整章并核对适用范围、限制和反证，不能据此直接认定已覆盖。"
+        )
     schema_type = StructuredGapJudgments if structured else GapJudgments
     schema = {"name": "business_graph_gap_assessment", "strict": True, "schema": schema_type.model_json_schema()}
     if structured and len(materials) == 1 and not materials[0].get("focus"):
@@ -153,6 +166,15 @@ def _batches(config, materials, *, structured=False):
     for item in materials:
         if structured:
             item = prioritized(item)
+        # Use existing chapters only. Optional pointers never displace source
+        # text, create an E number or change the set of billable evidence.
+        hints = passage_hints(item) if structured else []
+        if hints:
+            guided = dict(item, passage_hints=hints)
+            body = _model_body(config, [guided], structured=structured)
+            if request_input_tokens(body) <= config["max_input_tokens"]:
+                batches.append(([guided], body))
+                continue
         body = _model_body(config, [item], structured=structured)
         if request_input_tokens(body) > config["max_input_tokens"]:
             raise DomainError("VKS_LIMIT_EXCEEDED", "缺口补充资料超出模型输入预算，请调整 AI 设置", 422)

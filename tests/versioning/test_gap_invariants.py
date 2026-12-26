@@ -115,3 +115,98 @@ def test_migrate_judgment_and_projected_citation_then_replace(x):
     data(x.review(gap_ids=[g["gap_id"]]))
     assert ANSWER not in str(x.calls[-1]) and x.read()["status"] != "已核实"
     assert overview(x, original)["gaps"][0]["status"] == "已核实"
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_generated_path_requires_its_original_passage_and_unedited_leaf(x, monkeypatch):
+    from vks_api import graph_gap_migration, graph_review_supplements
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_gap_review import GapReview, prepare
+
+    two(x)
+    x.snapshot("initial")
+    mod, gap = overview(x), x.read()
+    run_scan(x, "supplement", RULE + "\n\n" + ANSWER, mod)
+    form = GapReview(**x.scope, gap_ids=[gap["gap_id"]])
+
+    def reference_only():
+        with x.s.db() as session:
+            preflight = prepare(BusinessGraphService(x.s), session, x.o, x.pid, form, {"allow_source": True})
+            item = preflight.requests_by_key[gap["key"]]
+            chapters = [f"C{i}" for i, text in enumerate(item["excerpts"], 1) if ANSWER in text]
+            assert len(chapters) == 1
+            return chapters[0] in item.get("context_only", ())
+
+    assert not reference_only()
+    original = graph_gap_migration._generated
+
+    def shifted(*args):
+        changes = original(*args)
+        assert len(changes) == 1
+        key, change = next(iter(changes.items()))
+        src = change.source
+        wrong = src.model_copy(update={"start": src.start + 1, "end": src.end + 1})
+        return {key: change.model_copy(update={"source": wrong})}
+
+    for unavailable in (lambda *_: {}, shifted):
+        with monkeypatch.context() as stub:
+            stub.setattr(graph_gap_migration, "_generated", unavailable)
+            assert reference_only()
+            assert md(x, mod, gap, ANSWER, "blocked").status_code == 412
+    with monkeypatch.context() as stub:
+        stub.setattr(graph_review_supplements, "_unique_slot", lambda *_: None)
+        assert reference_only()
+        assert md(x, mod, gap, ANSWER, "ambiguous").status_code == 412
+    saved = x.snapshot("generated")
+    dest = edge(x)[0]["to_step"]
+
+    def change_leaf(graph):
+        next(r for r in graph["steps"] if r["key"] == dest)["action"] = "人工查询原始流水"
+
+    x.change(saved, change_leaf)
+    assert reference_only() and not x.calls
+
+
+def test_only_an_unedited_generated_leaf_can_be_withdrawn():
+    from vks_api.graph_evolution_projection import branch_keys
+    from vks_api.graph_gap_migration import owned_leaf
+
+    def step(key, action, label, refs):
+        return SimpleNamespace(key=key, module_key="module", action=action, label=label,
+                               evidence_keys=refs, knowledge=[])
+
+    name = "source"
+    change = SimpleNamespace(scenario_key="scenario", step_key="step", condition="超时", label="查询",
+                             terminates=True, kind="branch", source=SimpleNamespace(quote="超时后查询原单。"))
+    dest, link = branch_keys(change)
+    src = step("step", "提交", "提交", ["other", name])
+    target = step(dest, change.source.quote, change.label, [name])
+    transition = SimpleNamespace(key=link, from_step="step", to_step=dest, kind="conditional",
+                                 condition="超时", outcome="查询", evidence_keys=[name])
+    scene = SimpleNamespace(key="scenario", step_keys=["step", dest], main_path=["step"], terminal_steps=[dest],
+                            transition_keys=[link], evidence_keys=["other"])
+    graph = SimpleNamespace(steps=[src, target], transitions=[transition], scenarios=[scene], gaps=[], effects=[],
+                            impacts=[], data_objects=[], evidence_keys=["other"])
+    assert owned_leaf(graph, name, change) is src
+
+    graph.data_objects.append(SimpleNamespace(key=dest, evidence_keys=[name]))
+    assert not owned_leaf(graph, name, change)
+    graph.data_objects.clear()
+    scene.main_path.append(dest)
+    assert not owned_leaf(graph, name, change)
+    scene.main_path.pop()
+    scene.terminal_steps.clear()
+    assert not owned_leaf(graph, name, change)
+    scene.terminal_steps.append(dest)
+    src.knowledge.append(SimpleNamespace(evidence_key=name, kind="input", condition="超时", text="已人工确认"))
+    assert not owned_leaf(graph, name, change)
+    change.kind = "evidence"
+    graph.steps.pop()
+    graph.transitions.clear()
+    assert not owned_leaf(graph, name, change)
+    change.kind, change.knowledge_kind = "rule", "input"
+    assert not owned_leaf(graph, name, change)
+    src.knowledge[0].text = change.source.quote
+    assert owned_leaf(graph, name, change) is src
+    src.knowledge[0].condition = "成功"
+    assert not owned_leaf(graph, name, change)

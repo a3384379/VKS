@@ -1215,7 +1215,7 @@ class BusinessGraphService:
             if not (selection and (release_id or update_job_id)):
                 target = GraphSupplementTarget(
                     release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
-                    workspace_graph=(projection.graph, record, choices) if selection else None,
+                    projection=projection, workspace_graph=(projection.graph, record, choices) if selection else None,
                 )
                 GraphSupplements(self).apply_statuses(s, actor, pid, [target])
             if selection:
@@ -1231,6 +1231,11 @@ class BusinessGraphService:
                 pending = GraphSupplements(self).pending_reviews(
                     s, actor, pid, projection.graph, record, choices,
                 ) if current_ids is not None else set()
+                from .graph_review_validation import live_checks
+
+                failures = live_checks(
+                    self, s, actor, pid, projection.graph, record, choices, evidence, result.gaps,
+                ) if current_ids is not None else {}
                 for gap in result.gaps:
                     judgment = record.get("gap_judgments", {}).get(gap.key)
                     if (gap.key in pending or needs_recheck(judgment, evidence, changed)
@@ -1240,6 +1245,8 @@ class BusinessGraphService:
                     gap.status = selected_gap_status(
                         record, gap, evidence, frozen=bool(release_id or update_job_id),
                     )
+                    if gap.key in failures:
+                        gap.status = "未补资料" if failures[gap.key] == "source_unproven" else "待验证"
         return result
 
     def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None, positions=None, narrow=False):

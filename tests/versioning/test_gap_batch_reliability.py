@@ -160,3 +160,30 @@ def test_link_with_revision_footer_is_not_knowledge():
     link = f"[核对订单失败](file:///manual.html)（章节修订 {uuid4()}，文档修订 {uuid4()}）。"
     assert non_fact(link) == "navigation"
     assert non_fact("确认发货后允许核对订单。" + link) is None
+
+
+def test_non_sendable_annotation_requires_an_exact_optional_binding_and_independent_proof(monkeypatch):
+    from vks_api.business_graph_supplements import GraphSupplements
+    from vks_api.graph_review_policy import annotation_exclusion
+
+    note = {"kind": "output", "text": "核对成功后输出交易编号。", "evidence_key": "evolution-" + "a" * 64}
+    target = {"knowledge": [note]}
+    ref = SimpleNamespace(key=note["evidence_key"], claim=note["text"])
+    doc, section = SimpleNamespace(project_id="p"), SimpleNamespace(project_id="p")
+    monkeypatch.setattr(GraphSupplements, "_may_send", staticmethod(lambda s, pid, row, allowed: row is doc))
+
+    def check(*, required=False, independent=True):
+        optional = optional_annotations(target, {ref.key} if required else set())
+        return annotation_exclusion(None, "p", doc, section, ref, optional, target,
+                                    allow_source=True, independent=independent)
+
+    assert check() == "restricted"
+    assert check(required=True) == check(independent=False) == "blocked"
+    ref.claim = "另一个章节"
+    assert check() == "blocked"
+    ref.claim = note["text"]
+    note["kind"] = "rule"
+    assert check() == "blocked"
+    note["kind"] = "output"
+    section.project_id = "another"
+    assert check() == "blocked"

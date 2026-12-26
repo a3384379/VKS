@@ -163,7 +163,7 @@ def test_new_child_keeps_authorized_history_diagnostics_without_restoring(x, mon
     child, _ = x.add_doc("客户可在处理结束后查询渠道回执。")
     citation = GraphEvidenceInput.model_validate(dict(child, key="supp_child"))
     linked = {g["key"]: [(citation, child["claim"])]}
-    monkeypatch.setattr(graph_gap_review, "linked_materials", lambda *a: (linked, set(), set()))
+    monkeypatch.setattr(graph_gap_review, "linked_materials", lambda *a, **kw: (linked, set(), set()))
     calls = len(x.calls)
     with x.s.db() as s:
         before = s.get(ProjectHead, x.pid).head_commit_id

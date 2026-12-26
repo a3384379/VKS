@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--repair-identities", action="store_true", help="Scan only missing graph question IDs")
     parser.add_argument("--expect-plan", help="Apply only if the freshly computed preview digest matches.")
     parser.add_argument("--report", type=Path, help="Create an owner-only JSON report in a private directory.")
-    parser.add_argument("--compare", action="store_true", help="Include authorized receipt comparisons in --report")
+    parser.add_argument("--compare", action="store_true", help="Include authorized coverage, existing evidence locators and receipt comparisons in --report")
     args = parser.parse_args()
     if args.compare and (not args.report or args.apply or args.repair_identities):
         parser.error("--compare requires --report and a read-only scan")
@@ -48,7 +48,7 @@ def main():
         result = reconcile_reviews(service, apply=args.apply, project_id=str(args.project_id) if args.project_id else None,
                                    expect_plan=args.expect_plan, repair_identities=args.repair_identities, compare=args.compare)
         payload = json.dumps(result, sort_keys=True)
-        print(json.dumps({k: v for k, v in result.items() if k != "comparisons"}, sort_keys=True))
+        print(json.dumps({k: v for k, v in result.items() if k not in ("comparisons", "coverage")}, sort_keys=True))
         if args.report:
             with os.fdopen(os.open(args.report, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
                 output.write(payload + "\n")

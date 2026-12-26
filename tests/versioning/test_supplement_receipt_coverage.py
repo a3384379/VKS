@@ -38,7 +38,7 @@ def test_full_new_chapter_counts_but_cannot_confirm_old_inputs(x, monkeypatch):
         name = "supp_" + UUID(section.id).hex
         pin = GraphEvidenceInput.model_validate(dict(child, key=name, claim="关联补充资料"))
         linked = {key: [(pin, GraphSupplements._model_excerpt(section))]}
-        monkeypatch.setattr(graph_gap_review, "linked_materials", lambda *a: (linked, set(), set()))
+        monkeypatch.setattr(graph_gap_review, "linked_materials", lambda *a, **kw: (linked, set(), set()))
         graphs = BusinessGraphService(x.s)
         query = GapReview(**x.scope, gap_ids=[verified["gap_id"]])
         prepared = prepare(graphs, s, x.o, x.pid, query, config)

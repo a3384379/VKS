@@ -15,7 +15,7 @@ from .graph_evolution_contracts import GraphEvidenceRepairChange
 from .graph_evolution_projection import branch_keys, evidence_for
 from .graph_evolution_repairs import apply_repairs, describe_repair, inspect_citations
 from .models import Entity, Release, Revision
-from .service import DomainError
+from .service import DomainError, canonical, sha
 from .versioning.graphs import graph_revision
 
 
@@ -26,36 +26,99 @@ class Migration:
     gaps: set[str]
 
 
-def _generated(evolution, s, tree, record, wanted):
-    found = {}
-    while wanted - found.keys():
+def _generated(evolution, s, tree, record, wanted, actor, choices):
+    from .graph_review_sources import question_blocks
+
+    blocks = question_blocks(evolution.graphs, s, actor, record["project_id"], choices)
+    # A user may have withdrawn and later re-created the same looking leaf.
+    # Neither a deterministic key nor the oldest matching change proves continuity.
+    scope = record["project_id"], record["graph_key"]
+    seen, history, found = set(), [], {}
+    remaining = set(wanted)
+    while remaining:
+        if (record["project_id"], record["graph_key"]) != scope:
+            raise DomainError("VKS_OBJECT_CORRUPT", "图谱变更记录超出工作区范围", 409)
         if snapshot := evolution._snapshot(s, record):
             for group in snapshot.groups:
-                if group.change.kind in ("branch", "rule", "evidence"):
-                    key = evidence_for(group).key
-                    if key in wanted:
-                        found.setdefault(key, group.change)
-        if not (previous := record.get("previous_graph_ref")):
+                change = group.change
+                if change.kind not in ("branch", "rule", "evidence"):
+                    continue
+                key = evidence_for(group).key
+                if key not in remaining:
+                    continue
+                remaining.remove(key)
+                # A matching pre-existing edge only gained another citation.
+                if change.kind == "branch" and group.before_fingerprint != sha(canonical([])):
+                    continue
+                if not _continuous_source(evolution.service, s, (*history, record), key, change, blocks):
+                    continue
+                found[key] = change
+        if not remaining or not (previous := record.get("previous_graph_ref")):
             break
+        if previous in seen:
+            raise DomainError("VKS_OBJECT_CORRUPT", "图谱变更历史存在循环引用", 409)
+        seen.add(previous)
+        history.append(record)
         record = tree.record(previous)
     return found
 
 
-def _withdrawal(base, key, change, alignments):
-    """Prove ownership before removing an inferred leaf and its dependencies."""
+def _continuous_source(service, s, chain, key, change, blocks):
+    from .graph_review_sources import same_question_block
+
+    passage = change.source
+    original = s.get(Revision, str(passage.document_revision_id))
+    previous = s.get(Revision, str(passage.section_revision_id))
+    pid = chain[0]["project_id"]
+    if (not original or not previous or original.project_id != pid or previous.project_id != pid
+            or not previous.content or previous.content[passage.start:passage.end] != passage.quote):
+        return False
+    scope = None
+    for position, row in enumerate(chain):
+        graph = graph_revision(service, s, pid, row).graph
+        source = owned_leaf(graph, key, change, allow_edited_action=position == 0)
+        citation = next((e for e in graph.evidence if e.key == key), None)
+        if not source or not citation or citation.claim != passage.quote:
+            return False
+        doc = s.get(Revision, str(citation.document_revision_id))
+        part = s.get(Revision, str(citation.section_revision_id))
+        if (not doc or not part or doc.project_id != pid or part.project_id != pid
+                or doc.entity_id != original.entity_id or part.entity_id != previous.entity_id
+                or part.content_sha256 != citation.content_sha256 or not same_question_block(
+                    s, original, doc, previous, part, blocks(original.id), blocks(doc.id),
+                )):
+            return False
+        scene = next((r for r in graph.scenarios if r.key == change.scenario_key), None)
+        if not scene or source.key not in scene.step_keys:
+            return False
+        current = (scene.label, scene.applicability, scene.start_step, source.module_key, source.label, source.action)
+        if scope is not None and scope != current:
+            return False
+        scope = current
+    return True
+
+
+def owned_leaf(base, key, change, *, allow_edited_action=False):
+    """Identify the exact generated leaf. An edited action precludes withdrawal and review."""
     steps = {row.key: row for row in base.steps}
     source = steps.get(change.step_key)
     if not source or key not in source.evidence_keys:
         return None
-    allowed = {source.key}
+    allowed = {("steps", source.key)}
     if change.kind == "branch":
         node_key, edge_key = branch_keys(change)
         node = steps.get(node_key)
         edge = next((e for e in base.transitions if e.key == edge_key), None)
+        scene = next((r for r in base.scenarios if r.key == change.scenario_key), None)
         if (
             not node
             or not edge
-            or node.action != change.source.quote
+            or not scene
+            or node_key not in scene.step_keys
+            or node_key in scene.main_path
+            or edge_key not in scene.transition_keys
+            or (node_key in scene.terminal_steps) != change.terminates
+            or (not allow_edited_action and node.action != change.source.quote)
             or node.knowledge
             or node.module_key != source.module_key
             or node.label != change.label
@@ -73,17 +136,28 @@ def _withdrawal(base, key, change, alignments):
             or any(g.target_key in (node.key, edge.key) for g in base.gaps)
         ):
             return None
-        allowed.update((edge.key, node.key))
-    elif change.kind == "rule":
-        if not any(item.evidence_key == key and item.text == change.source.quote for item in source.knowledge):
+        allowed.update((("transitions", edge.key), ("steps", node.key)))
+    attached = [(r.kind, r.condition, r.text) for r in source.knowledge if r.evidence_key == key]
+    if change.kind == "rule":
+        if not change.knowledge_kind or attached != [(change.knowledge_kind, change.condition, change.source.quote)]:
             return None
+    elif attached:
+        return None
     if key in base.evidence_keys or any(key in gap.evidence_keys for gap in base.gaps):
         return None
     if any(
-        key in row.evidence_keys and row.key not in allowed
-        for rows in (base.steps, base.transitions, base.effects, base.scenarios, base.data_objects, base.impacts)
-        for row in rows
+        key in row.evidence_keys and (field, row.key) not in allowed
+        for field in ("steps", "transitions", "effects", "scenarios", "data_objects", "impacts")
+        for row in getattr(base, field)
     ):
+        return None
+    return source
+
+
+def _withdrawal(base, key, change, alignments):
+    """Prove ownership before removing an inferred leaf and its dependencies."""
+    source = owned_leaf(base, key, change)
+    if not source:
         return None
     independent = [k for k in source.evidence_keys if k != key and alignments[k].current]
     if not independent:
@@ -183,7 +257,7 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
     changed = {key for key in stale if not aligned[key].current}
     repairs = []
     if changed:
-        generated = _generated(evolution, s, tree, record, changed)
+        generated = _generated(evolution, s, tree, record, changed, actor, target.choices)
         for key in sorted(changed):
             if key not in generated or not (repair := _withdrawal(base, key, generated[key], aligned)):
                 return None

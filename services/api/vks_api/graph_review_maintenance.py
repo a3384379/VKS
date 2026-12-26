@@ -362,6 +362,7 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
     if compare and (apply or repair_identities):
         raise ValueError("Receipt comparison is a separate read-only scan")
     audit = [] if compare else None
+    coverage = []
     graphs = BusinessGraphService(service)
     counts = Counter(scanned=0, questions_checked=0, anomalies=0, candidates=0, eligible=0, restored=0,
                      errors=0, changed=0, history_eligible=0, history_linked=0, deferred=0, incomplete=0)
@@ -414,6 +415,10 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                     continue
                 tree, root = selection
                 roots.append([pid, aid, root])
+                if compare:
+                    from .graph_review_inventory import inventory
+
+                    coverage.extend(inventory(graphs, s, actor, pid, aid, selection, counts))
                 index = review_index(tree, pid, root)
                 subjects = set(s.execute(select(Artifact.metadata_json["graph_key"].as_string(),
                                                 Artifact.metadata_json["gap_key"].as_string()).where(
@@ -531,7 +536,7 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
     counts["graphs_scanned"] = counts["scanned"]
     counts["decision_eligible"] = counts["eligible"]
     counts["failed"] = counts["errors"]
-    return {**counts, "plan_digest": digest, **({"comparisons": audit} if compare else {})}
+    return {**counts, "plan_digest": digest, **({"comparisons": audit, "coverage": coverage} if compare else {})}
 
 
 def startup_recovery(service):
