@@ -1,4 +1,5 @@
 import pytest
+from vks_api.business_graph_supplements import GraphSupplements
 
 from tests.interactive.test_business_graph_authoring import authoring, writer
 from tests.versioning import test_graph_auto_evolution as fixtures
@@ -68,7 +69,7 @@ def test_review_without_graph_edits(auto, monkeypatch):
     assert data(web.post(path + "detail", headers=headers, json=query))["key"] == gap["key"]
     monkeypatch.setattr(review, "gap_model_config", lambda *a, **kw: {"allow_source": True})
     assert web.post(path + "reassess", headers=headers, json=scope).status_code == 403
-    monkeypatch.setattr(review.GraphSupplements, "_may_send", staticmethod(lambda *args: True))
+    monkeypatch.setattr(GraphSupplements, "_may_send", staticmethod(lambda *args: True))
 
     def decide(*args, **kw):
         kw["preflight"]()
@@ -115,7 +116,6 @@ async def test_sdk_submit_then_reassess(auto, monkeypatch):
     from mcp import ClientSession
     from mcp.client.streamable_http import streamable_http_client
     from sqlalchemy import select
-    from vks_api import graph_gap_review as review
     from vks_api.models import Revision
 
     from tests.ui.test_frontend_browser import live_api
@@ -154,7 +154,7 @@ async def test_sdk_submit_then_reassess(auto, monkeypatch):
     from tests.interactive.test_business_graph_gap_ai import configure
 
     configure(service, pid)
-    monkeypatch.setattr(review.GraphSupplements, "_may_send", staticmethod(lambda *args: True))
+    monkeypatch.setattr(GraphSupplements, "_may_send", staticmethod(lambda *args: True))
 
     def answer(config, body):
         (item,) = json.loads(body["input"][1]["content"])["gaps"]

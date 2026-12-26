@@ -85,16 +85,39 @@ def plan(prepared, config, *, legacy=False):
     return result
 
 
+def pending_questions(s, pid, initial, run):
+    """Quarantine a known question before a batch, never guess an unknown scope."""
+    from .graph_review_dispatch import delivery_signature, pending_slots
+
+    if len(run.scope["gap_ids"]) == 1 or run.evidence_binding:
+        return set()  # Keep the single-review conflict and evidence-binding fences.
+    graph = run.scope["graph_key"]
+    pending = pending_slots(s, pid, graph)
+    if None in pending:
+        raise DomainError("VKS_STATE_CONFLICT", "历史请求的范围不明确，请先核对用量。", 409)
+    blocked = set()
+    for key, item in initial[2].items():
+        identity = initial[1]["gap_ids"][key]
+        if identity not in run.plan:
+            continue
+        if any(pending.get(value) == "uncertain_send" for value in (
+            sha(canonical([graph, identity])), sha(canonical([graph, key])),
+            delivery_signature(graph, identity, key, item),
+        )):
+            blocked.add(identity)
+    return blocked
+
+
 def prior_deliveries(s, pid, initial, run):
-    """Keep implicit batches and evidence continuations out of paid inputs.
+    """Keep batches and evidence continuations out of paid inputs.
 
     A default batch becomes an explicit list internally during resume. Only
-    the user's original selection can authorize a deliberate re-evaluation.
+    an original single-question selection can authorize a deliberate re-evaluation.
     """
     from .evaluation_dispatch import legacy_deliveries
     from .graph_review_dispatch import billing_cursors, delivered, delivery_signature, pending_slots
 
-    if run.scope["gap_ids"] and not run.evidence_binding:
+    if len(run.scope["gap_ids"]) == 1 and not run.evidence_binding:
         return set()
     graph = run.scope["graph_key"]
     identities = initial[1]["gap_ids"]
@@ -119,6 +142,32 @@ def prior_deliveries(s, pid, initial, run):
     return duplicates
 
 
+def isolate_timeout(run, identity, error):
+    """Stop now. Never turn the uncertain request itself into a retry target."""
+    if (error.code != "VKS_DEPENDENCY_UNAVAILABLE" or error.status != 503
+            or error.details.get("failure_class") not in {"timeout", "connection_closed", "connection_error"}
+            or error.details.get("upstream_status")):
+        return
+    run.isolate(identity, "uncertain_send")
+    run.isolate_unsent = True
+    remaining = {k: digest for k, digest in run.plan.items() if k not in run.receipts}
+    if remaining:
+        run.paused = {
+            "version": 2, "token": str(uuid4()), "remaining": remaining,
+            "after": datetime.now(UTC).isoformat(), "failure_class": error.details["failure_class"],
+        }
+
+
+def isolated_suffix(data, remaining):
+    """An explicit suffix checkpoint must exclude every uncertain dispatch."""
+    unknown = {k for k, row in data.get("reviews", {}).items() if row["outcome"] == "unconfirmed"}
+    bindings = data.get("bindings", {})
+    return (data.get("isolate_unsent") is True and not unknown.intersection(remaining)
+            and all(data.get("gap_blockers", {}).get(k) == "uncertain_send" for k in unknown)
+            and all(digest and bindings.get(k, {}).get("input_digest") == digest
+                    and "billing_cursor" in bindings[k] for k, digest in remaining.items()))
+
+
 def pause(run, identity, error, *, include_current=True):
     if not run.operation_id or identity not in run.plan or not error.retryable:
         return
@@ -127,7 +176,8 @@ def pause(run, identity, error, *, include_current=True):
     }:
         return
     remaining = {k: v for k, v in run.plan.items() if (include_current and k == identity) or k not in run.receipts}
-    if not remaining or any(row.outcome == "unconfirmed" for row in run.receipts.values()):
+    if not remaining or any(row.outcome == "unconfirmed" and run.blockers.get(k) != "uncertain_send"
+                            for k, row in run.receipts.items()):
         return
     delay = error.details.get("retry_after_seconds", 5)
     run.paused = {
@@ -144,8 +194,11 @@ def lease(plan, version=2):
 
 
 def resumable(data):
-    if data.get("paused"):
-        return data["paused"]
+    if paused := data.get("paused"):
+        if ((data.get("isolate_unsent") or any(row["outcome"] == "unconfirmed" for row in data.get("reviews", {}).values()))
+                and not isolated_suffix(data, paused["remaining"])):
+            return None
+        return paused
     checkpoint = data.get("lease")
     if (not checkpoint or data.get("state") != "running" or data.get("completed")
             or datetime.fromisoformat(checkpoint["after"]) > datetime.now(UTC)):
@@ -154,7 +207,8 @@ def resumable(data):
     # before the first reservation or between commits can safely yield its
     # still-unsent suffix; never derive that suffix from the present graph.
     reviews = data.get("reviews", {})
-    if any(row["outcome"] == "unconfirmed" for row in reviews.values()):
+    if ((data.get("isolate_unsent") or any(row["outcome"] == "unconfirmed" for row in reviews.values()))
+            and not isolated_suffix(data, checkpoint["remaining"])):
         return None
     pending_ids = {k: v for k, v in checkpoint["remaining"].items()
                    if k not in reviews or (reviews[k]["outcome"] == "not_sent" and not reviews[k]["model_calls"])}
@@ -168,7 +222,7 @@ def recovery_status(data):
     seconds = (datetime.fromisoformat(pause["after"]) - datetime.now(UTC)).total_seconds()
     return {
         "recovery_state": "waiting_connection" if data.get("paused") else "interrupted",
-        "resume_token": pause["token"],
+        **({} if isolated_suffix(data, pause["remaining"]) else {"resume_token": pause["token"]}),
         "retry_after_seconds": max(0, math.ceil(seconds)), "failure_class": pause.get("failure_class", "interrupted"),
         "connection_attempts": pause.get("connection_attempts", 0), "safe_to_retry": False,
     }
@@ -186,9 +240,9 @@ def claim(row, token):
         raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "连接冷却中，请稍后续跑。", 503, status)
     remaining = paused["remaining"]
     reviews = data["reviews"]
-    if not remaining or any(
-        entry["outcome"] == "unconfirmed" or
-        (key in remaining and (entry["model_calls"] or entry["outcome"] != "not_sent"))
+    unknown = any(entry["outcome"] == "unconfirmed" for entry in reviews.values())
+    if not remaining or (unknown and not isolated_suffix(data, remaining)) or any(
+        key in remaining and (entry["model_calls"] or entry["outcome"] != "not_sent")
         for key, entry in reviews.items()
     ):
         raise DomainError("VKS_STATE_CONFLICT", "无法确认发送状态，禁止自动重发。", 409)
@@ -198,7 +252,8 @@ def claim(row, token):
         "state": "running", "updated_at": datetime.now(UTC).isoformat(), "reviews": reviews,
         "unfinished": sorted(set(data.get("unfinished", [])) - remaining.keys()),
         "lease": lease(remaining, paused.get("version", 1)), "generation": data.get("generation", 0) + 1,
-        **{field: data[field] for field in ("gap_blockers", "citation_diagnostics", "scope", "bindings", "restored")
+        **{field: data[field] for field in ("gap_blockers", "citation_diagnostics", "scope", "bindings", "restored",
+                                           "reconciled_attempts", "isolate_unsent")
            if field in data},
     }
     return remaining
@@ -302,7 +357,8 @@ def check_status(graphs, s, actor, pid, form, data, view):
             status["effective_now"] = False
             if status["next_action"] == "none":
                 status["next_action"] = "inspect_history"
-    if not (status.get("resume_token") or status["next_action"] == "resume_unsent"):
+    isolated = "isolated_resume_token" in status
+    if not (isolated or status.get("resume_token") or status["next_action"] == "resume_unsent"):
         return
     if pending_intent(data):
         from .versioning.models import ProjectHead
@@ -315,9 +371,17 @@ def check_status(graphs, s, actor, pid, form, data, view):
             if not head or head.head_commit_id != expected or any(visible[k] != original.get(k) for k in ids):
                 ids.clear()
     else:
-        ids = set(status.get("resume_gap_ids", ()))
+        ids = set(status.get("isolated_gap_ids" if isolated else "resume_gap_ids", ()))
     uncertain = set()
     eligible = ids - stale_billing(s, pid, form.graph_key, data, ids, uncertain=uncertain)
+    if isolated:
+        # One token covers the whole original suffix. Never advertise a smaller selection.
+        if not eligible or eligible != ids or status.get("policy_match") is False:
+            status.pop("isolated_resume_token", None)
+            status.pop("isolated_gap_ids", None)
+        else:
+            status["isolated_gap_ids"] = sorted(eligible)
+        return
     if not eligible or status.get("policy_match") is False:
         status.pop("resume_token", None)
         status.update(next_action="reconcile_usage" if uncertain else "reload_scope",

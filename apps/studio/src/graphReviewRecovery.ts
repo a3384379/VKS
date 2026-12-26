@@ -64,6 +64,8 @@ export async function prepareReviewQueue(
       throw new Error("无法确认所选图谱的计划，未发送。");
     if (state.status === "no_work") {
       const paid = Object.values(state.gap_blockers ?? {}).filter(reason => reason === "already_evaluated").length;
+      const pending = Object.values(state.gap_blockers ?? {}).filter(reason => reason === "uncertain_send").length;
+      if (pending) onBlocked?.(body, `${pending} 个问题发送结果未确认，已隔离。请核对原操作用量。`);
       if (paid) onBlocked?.(body, `${paid} 个问题的相同输入已有评估记录，请先核对历史。如需重评可单独选题。`);
       continue;
     }
@@ -159,4 +161,37 @@ export function reviewDiagnostic(details?: ReviewDiagnostic): string {
   const issues = details?.missing_checks ?? (details?.coverage_issue ? [details.coverage_issue] : []);
   const refs = details?.selected_references?.map(ref => [ref.chapter, ref.evidence].filter(Boolean).join("/"));
   return [...issues.map(key => labels[key]), refs?.length ? "本次引文 " + refs.join("、") : ""].filter(Boolean).join(" · ");
+}
+
+type UsageAction = { restore: string } | { continueIsolated: string; gapIds: string[] };
+
+// Always re-read the caller's original scope. A token from a previous render
+// cannot authorize a new send. Only a separate click may advance a suffix.
+export async function checkReviewUsage(
+  project: string, body: ReviewRequest, active: () => boolean, action?: UsageAction,
+) {
+  const url = `/api/v3/projects/${encodeURIComponent(project)}/business-graphs/gaps/reassess`;
+  const request = async (extra: object) => {
+    if (!active()) throw new Error("工作区已切换。");
+    const state = (await api<GraphGapOverview>(url, mutation("POST", { ...body, ...extra }))).operation_status;
+    if (!active() || !state?.scope_match || state.operation_id !== body.operation_id)
+      throw new Error("原操作范围无法确认，请刷新后核对。");
+    return state;
+  };
+  const state = await request({ status_only: true });
+  if (!action) return state;
+  if ("restore" in action) {
+    if (!state.recoverable_attempt_ids?.includes(action.restore)) throw new Error("本地回执已变化，未恢复。");
+    return request({ reconcile_attempt_id: action.restore });
+  }
+  if (!state.isolated_resume_token || !state.isolated_gap_ids?.length || state.retry_after_seconds !== 0 ||
+      action.continueIsolated !== state.isolated_resume_token ||
+      JSON.stringify(action.gapIds) !== JSON.stringify(state.isolated_gap_ids) ||
+      state.policy_match === false || state.usage_attempts?.some(item =>
+        item.attempt_state === "unconfirmed" && state.isolated_gap_ids?.includes(item.gap_id)))
+    throw new Error("隔离断点已变化或仍在冷却，未重发。");
+  if (!active()) throw new Error("工作区已切换。");
+  // A successful final batch may omit operation_status. Re-read the original operation.
+  await api<GraphGapOverview>(url, mutation("POST", { ...body, resume_token: state.isolated_resume_token }));
+  return request({ status_only: true });
 }

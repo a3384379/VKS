@@ -56,6 +56,7 @@ class EvidenceSubmission(GapQuery):
 
 
 class GapReview(GraphRecord):
+    reconcile_attempt_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     resume_token: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     status_only: bool = Field(default=False, exclude_if=lambda value: not value)
     operation_id: UUID | None = None
@@ -475,6 +476,8 @@ class ReviewRun:
         self.plan = {}
         self.expected = None
         self.paused = None
+        self.isolate_unsent = False
+        self.reconciled_attempts = []
         self.unfinished = set()
         self.blockers = {}
 
@@ -515,6 +518,10 @@ class ReviewRun:
         from .graph_review_resume import lease
 
         result = {"scope": self.scope, "generation": self.generation, "bindings": self.bindings}
+        if self.isolate_unsent:
+            result["isolate_unsent"] = True
+        if self.reconciled_attempts:
+            result["reconciled_attempts"] = self.reconciled_attempts
         if self.restored:
             result["restored"] = sorted(self.restored)
         if self.plan and not terminal:
@@ -541,6 +548,8 @@ class ReviewRun:
                     continue
                 if self.blockers.get(gap.gap_id) == "already_evaluated":
                     gap.review_notice = "相同输入已有评估记录，未重复调用。请核对历史，确需重评时可单独选题。"
+                elif self.blockers.get(gap.gap_id) == "uncertain_send":
+                    gap.review_notice = "本题发送结果未确认，已隔离，请核对原操作和用量，禁止重发。"
                 elif gap.gap_id in self.unfinished and not gap.review_notice:
                     gap.review_notice = "此前未完成，需单独核对。"
                 if gap.gap_id in self.receipts:
@@ -554,7 +563,8 @@ def review_log(data):
     reviews = {}
     for key, entry in data.get("reviews", {}).items():
         if entry["model_calls"] and entry["outcome"] in ("not_sent", "unconfirmed"):
-            conflict = data.get("code") == "VKS_VERSION_CONFLICT"
+            conflict = (data.get("code") == "VKS_VERSION_CONFLICT"
+                        and data.get("gap_blockers", {}).get(key) != "uncertain_send")
             entry = {**entry, "outcome": "failed" if conflict else "unconfirmed"}
         reviews[key] = entry
     return reviews
@@ -588,8 +598,14 @@ def operation_state(row):
             state = "unconfirmed"
     recovery = recovery_status(data)
     duplicate = "already_evaluated" in data.get("gap_blockers", {}).values()
-    if data.get("no_work"):
-        state, action = "no_work", "inspect_history" if duplicate else "none"
+    prior_unknown = "uncertain_send" in data.get("gap_blockers", {}).values()
+    # A resumed suffix can finish or fail independently. Neither transition
+    # confirms an older delivery, even on a later version conflict.
+    if state not in ("running", "pending") and any(r["outcome"] == "unconfirmed" for r in reviews.values()):
+        state, action = "unconfirmed", "reconcile_usage"
+    elif data.get("no_work"):
+        state = "no_work"
+        action = "reconcile_usage" if prior_unknown else "inspect_history" if duplicate else "none"
     elif pending_intent(data):
         state, action = "pending", "resume_unsent"
     elif recovery:
@@ -629,7 +645,9 @@ def attach_operation_status(view, row, *, bindings=None):
         status["item_outcomes"] = outcomes
     # A matching scope makes the transport receipt visible. Only a written
     # decision or an exact restoration can be the current business result.
-    effective = current and bool(outcomes or any(r["outcome"] == "written" for r in reviews.values()))
+    effective = current and status["status"] != "unconfirmed" and bool(
+        outcomes or any(r["outcome"] == "written" for r in reviews.values())
+    )
     status.update(scope_match=bool(data.get("scope")), effective_now=effective)
     if data.get("evidence_binding") and status["next_action"] == "resume_unsent":
         ids = data["scope"]["gap_ids"]
@@ -646,12 +664,22 @@ def attach_operation_status(view, row, *, bindings=None):
             status["next_action"] = "inspect_history"
     if current:
         status.update(data.get("diagnostics", {}))
-    remaining = (resumable(data) or {}).get("remaining", {})
-    if remaining:
-        status["resume_gap_ids"] = [k for k in remaining if k in visible]
-        if not status["resume_gap_ids"]:
+    checkpoint = resumable(data)
+    if checkpoint:
+        ids = [k for k in checkpoint["remaining"] if k in visible]
+        if data.get("isolate_unsent"):
+            # Older clients automatically consume resume_token. Only a caller
+            # explicitly choosing the isolated suffix may advance this operation.
+            from .graph_review_resume import isolated_suffix
+
             status.pop("resume_token", None)
-            status.update(next_action="reload_scope", safe_to_retry=False)
+            if ids and len(ids) == len(checkpoint["remaining"]) and isolated_suffix(data, checkpoint["remaining"]):
+                status.update(isolated_resume_token=checkpoint["token"], isolated_gap_ids=ids)
+        else:
+            status["resume_gap_ids"] = ids
+            if not ids:
+                status.pop("resume_token", None)
+                status.update(next_action="reload_scope", safe_to_retry=False)
     for field in ("citation_diagnostics", "gap_blockers"):
         values = {k: v for k, v in data.get(field, {}).items() if k in visible}
         if field == "citation_diagnostics" and values:
@@ -688,6 +716,9 @@ def _replay(graphs, s, actor, pid, form, view, row, run):
             if status["next_action"] == "none":
                 status["next_action"] = "inspect_history"
     check_status(graphs, s, actor, pid, form, data, view)
+    from .graph_review_usage import attach_usage
+
+    attach_usage(graphs.links.service, s, actor, row, status, run.bindings, prepared)
     return run.attach(view)
 
 
@@ -713,6 +744,12 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
     from .graph_review_binding import authorized_bindings, scope
     from .graph_review_resume import claim_intent, pending_intent, preparing
 
+    if form.reconcile_attempt_id:
+        if form.resume_token or not form.operation_id or form.status_only or queue_only:
+            raise DomainError("VKS_INVALID_INPUT", "对账须单独指定原操作和尝试编号", 422)
+        from .graph_review_usage import reconcile
+
+        return reconcile(authoring, actor, pid, form)
     if form.resume_token and (not form.operation_id or form.status_only):
         raise DomainError("VKS_INVALID_INPUT", "续跑需要原操作编号，不能与状态查询同时使用。", 422)
     if form.status_only:
@@ -742,17 +779,20 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
             run.legacy = receipt.response_json["lease"]["version"] != 2
             run.bindings = deepcopy(previous.get("bindings", {}))
             run.restored = set(previous.get("restored", []))
+            run.isolate_unsent = previous.get("isolate_unsent", False)
+            run.reconciled_attempts = list(previous.get("reconciled_attempts", []))
             run.unfinished = set(previous.get("unfinished", [])) - run.expected.keys()
             run.receipts = {k: GraphReviewReceipt.model_validate(row) for k, row in previous["reviews"].items()}
             run.diagnostics = previous.get("citation_diagnostics", {})
             run.blockers = dict(previous.get("gap_blockers", {}))
             from .graph_review_resume import stale_billing
 
-            stale = stale_billing(s, pid, form.graph_key, previous, run.expected)
+            uncertain = set()
+            stale = stale_billing(s, pid, form.graph_key, previous, run.expected, uncertain=uncertain)
             if stale == run.expected.keys():
                 raise DomainError("VKS_STATE_CONFLICT", "原断点的发送记录已变化，请核对用量", 409)
             for item in stale:
-                run.isolate(item, "billing_advanced")
+                run.isolate(item, "uncertain_send" if item in uncertain else "billing_advanced")
             run.expected = {k: v for k, v in run.expected.items() if k not in stale}
             form = form.model_copy(update={"gap_ids": list(run.expected)})
         elif receipt and pending_intent(receipt.response_json):
@@ -837,6 +877,9 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
                     outcome["state"] = "unconfirmed"
                 receipt.response_json = outcome
                 exc.details["operation_status"] = operation_state(receipt)
+                if exc.details["operation_status"]["next_action"] == "reconcile_usage":
+                    exc.retryable = False
+                    exc.message = "发送结果未确认，请用原操作编号核对回执和用量，禁止重发。"
         if exc is error:
             raise
         raise exc from error
@@ -848,10 +891,10 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
             "unfinished": sorted(run.unfinished | {g.gap_id for m in result.modules for g in m.gaps if g.review_notice}),
         }
         if (not run.receipts and not run.restored and not run.plan
-                and set(run.blockers.values()) <= {"already_evaluated"}):
+                and set(run.blockers.values()) <= {"already_evaluated", "uncertain_send"}):
             receipt.response_json = dict(receipt.response_json, no_work=True)
             attach_operation_status(result, receipt)
-        elif run.paused or run.diagnostics or run.blockers or run.restored or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
+        elif run.paused or run.diagnostics or run.blockers or run.restored or receipt.response_json["unfinished"]:
             attach_operation_status(result, receipt)
     return result
 
@@ -865,7 +908,14 @@ def _reassess(authoring, actor, pid, form, run):
 
     from .graph_review_binding import context_digest, projection, restoration_digest, restored
     from .graph_review_recovery import historical_decision, recoverable
-    from .graph_review_resume import check_preparation, prepare_visible, prior_deliveries, stage_plan
+    from .graph_review_resume import (
+        check_preparation,
+        isolate_timeout,
+        pending_questions,
+        prepare_visible,
+        prior_deliveries,
+        stage_plan,
+    )
     from .knowledge_assessments import model_fingerprint
 
     with graphs.reading.db() as s:
@@ -910,6 +960,7 @@ def _reassess(authoring, actor, pid, form, run):
         if run.intent.get("prepared_policy", policy) != policy:
             raise DomainError("VKS_VERSION_CONFLICT", "原核实模型配置已变化", 412)
         cursors = run.preparation_cursors
+        uncertain = pending_questions(s, pid, initial, run)
         duplicates = prior_deliveries(s, pid, initial, run)
         batch_restore = len(run.plan) > 1 and run.expected is None
         for identity, gap in items.items():
@@ -927,6 +978,11 @@ def _reassess(authoring, actor, pid, form, run):
                         raise DomainError("VKS_STATE_CONFLICT", "缺少原发送依据，请核对历史用量", 409)
                     entry.update(policy=policy, input_digest=run.plan[identity])
                     run.bindings[identity]["context_digest"] = context_digest(initial, gap.key)
+                if identity in uncertain:
+                    run.isolate(identity, "uncertain_send")
+                    initial[2].pop(gap.key)
+                    initial[-1][gap.key] = "本题已有未确认请求，请先核对原操作用量。"
+                    continue
                 decision = None
                 if ((batch_restore or identity in duplicates) and identity in run.plan
                         and recoverable(initial[1], gap.key)):
@@ -981,9 +1037,13 @@ def _reassess(authoring, actor, pid, form, run):
             local = isinstance(error, ReplyRejected) or error.code in {
                 "VKS_EVIDENCE_STALE", "VKS_INVALID_EVIDENCE",
             }
-            stopped = (not local or error.status in (401, 403) or error.status >= 500
-                       or error.code == "VKS_LIMIT_EXCEEDED"
-                       or any(r.outcome == "unconfirmed" for r in run.receipts.values()))
+            receipt = run.receipts.get(identity)
+            unknown = receipt is not None and receipt.outcome == "unconfirmed"
+            if unknown:
+                notices[key] = "本题发送结果未确认，请核对原操作用量，禁止重发。"
+                isolate_timeout(run, identity, error)
+            stopped = (unknown or not local or error.status in (401, 403) or error.status >= 500
+                       or error.code == "VKS_LIMIT_EXCEEDED")
             if not stopped:
                 run.isolate(identity, error.code)
                 if error.details.get("correction_not_sent"):
@@ -1090,7 +1150,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
     service = graphs.links.service
 
     receipt = run.receipts[identity]
-    _, _, requests, citations, supplements, skipped = original
+    _, _, requests, citations, _, skipped = original
 
     def check(latest):
         if any(not same_question(original, latest, key) for key in requests):
@@ -1154,7 +1214,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         decisions = {key: recovered} if recovered else evaluate_gap_materials(
             service, actor, pid, list(requests.values()), structured=True,
             expected_config=config, preflight=preflight, retry_check=retry_check,
-            on_reserved=lambda s, usage_id: bind_usage(s, slot_id, usage_id),
+            on_reserved=lambda s, usage_id: bind_usage(s, slot_id, usage_id), review_slot_id=slot_id,
             on_correction=lambda issue: setattr(receipt, "first_issue", issue),
         )
     except ReplyRejected as exc:
@@ -1196,119 +1256,127 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         check(latest)
         if recovered and historical_decision(graphs, s, actor, pid, form, latest, key) != recovered:
             raise DomainError("VKS_VERSION_CONFLICT", "历史核实依据已变化，未恢复结论", 412)
-        # Always merge into the fresh record under the project write lock.
-        record = deepcopy(latest[1])
-        if gap_model_config(service, actor, pid, session=s) != config:
-            raise DomainError("VKS_VERSION_CONFLICT", "模型设置已变化", 412)
-        for key, decision in decisions.items():
-            from .graph_review_history import archive
-
-            if ((decision.pop("_unresolved_denial", False) or (decision["answerability"] == "unknown"
-                    and receipt.first_issue == "missing_fact_check"))
-                    and (key in proof_map(record)
-                         or record.get("gap_judgments", {}).get(key, {}).get("answerability") == "answerable")):
-                raise ReplyRejected("missing_fact_check", "反向核对仍不能确认缺项，原核实依据已保留。")
-            if previous := record.get("gap_judgments", {}).get(key):
-                archive(record, key, previous, "reassessed")
-            for field in ("auto_resolved_gaps", "gap_proof_sets", "gap_reviews", "gap_statuses", "gap_invalidations"):
-                record.get(field, {}).pop(key, None)
-            index = citations[key]
-            quotes = decision["quotes"]
-            item = requests[key]
-            resolved = decision.pop("_resolved", None)
-            if resolved is None:
-                resolved = bound_quotes(item, index, decision) if recovered else resolve(item, quotes)
-            members = index.members(resolved)
-            pair = []
-            model_conflict = decision["answerability"] == "conflicting"
-            if decision["answerability"] == "answerable":
-                diagnostics = {}
-                issue = validate_answer(item, quotes, original[0][key][1].label, resolved,
-                                        conflicts=pair, diagnostics=diagnostics)
-                if issue == "conflict":
-                    decision["answerability"] = "conflicting"
-                    decision["reason"] = "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。"
-                elif issue:
-                    error = ReplyRejected("insufficient_support", "引文未覆盖问题要求的业务对象、条件或操作。")
-                    from .graph_answer_coverage import (
-                        _normalize,
-                        classify,
-                        requirement_supported,
-                        requirements,
-                        sentences,
-                    )
-
-                    facts = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
-                    # Persist only request-local identifiers from the validated
-                    # index. No source text, opaque model values or private IDs.
-                    diagnostics["selected_references"] = [
-                        {"chapter": f"C{i + 1}", **({"evidence": ref} if ref in index.selected else {})}
-                        for ref, i, _ in resolved
-                    ]
-                    error.details.update(diagnostics)
-                    reason = diagnostics["coverage_issue"]
-                    missing = [need.scope + need.subject for need in requirements(item["question"])
-                               if reason == "requirement" and not requirement_supported(need, facts)]
-                    error.details["missing_requirements"] = (
-                        diagnostics.get("missing_scope_requirements") or missing or [_COVERAGE_MESSAGES[reason]]
-                    )
-                    # When all focused originals are present, a failed coverage check
-                    # describes the material set. Do not infer this from an unrelated
-                    # model selection, a mismatched measurement or a prior proof.
-                    from .graph_answer_coverage import _anchors
-
-                    focused = {ref["quote"] for ref in item["focus"]}
-                    if (not focused or set(quotes) != focused or key in proof_map(original[1])
-                            or any(r.kind in {"measure", "timing"} for r in requirements(item["question"]))
-                            or not any(fact.operation and _anchors(item["question"]) & _anchors(line)
-                                       for line, fact in facts)):
-                        raise error
-                    receipt.citation_issue = "insufficient_support"
-                    decision.update(answerability="insufficient", quotes=[],
-                                    reason="引文校验未通过：" + "、".join(error.details["missing_requirements"])[:360])
-                    members = []
-            elif model_conflict:
-                pair = find_conflict(quotes, quotes)
-                if not pair and len(quotes) == 2:
-                    # A semantic disagreement may have no machine-readable
-                    # predicate. Preserve the model's exact pair without
-                    # inventing a scope, action or actor for either side.
-                    pair = [Witness(i, text, Rule("", "", True)) for i, text in enumerate(quotes)]
-            if pair:
-                decision["conflict"] = index.conflict(pair, members, quoted_pair=model_conflict).model_dump(mode="json")
-            if receipt.first_issue:
-                decision["first_issue"] = receipt.first_issue
-            # Graph proof maps may only reference evidence in the graph itself.
-            if decision["answerability"] == "answerable" and key not in supplements:
-                proof = compact(members)
-                field = "auto_resolved_gaps" if isinstance(proof, str) else "gap_proof_sets"
-                record.setdefault(field, {})[key] = proof
-            record.setdefault("gap_judgments", {})[key] = {
-                **decision,
-                **({"supplements": supplements[key]} if key in supplements else {}),
-                "inputs": list(index.inputs),
-                "members": members,
-            }
-        write_result = None
-        if record != latest[1]:
-            kind = "graph.review.restore" if recovered else "graph.gap_status"
-            write_result = update_graph_workspace(
-                service, s, pid, actor.id, [record], kind=kind, judged_keys=() if recovered else (key,),
-                review_policy=run.bindings[identity]["policy"],
-            )
-            if not write_result:
-                raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未写入核实结果", 412)
-            if recovered:
-                service.audit(s, actor, pid, kind, record["revision_id"],
-                              metadata={"gap_ids": [identity], "model_calls": 0})
-        view = overview(graphs, s, actor, pid, form)
-        run.bind_result(identity, view, commit_id=(write_result or {}).get("commit_id"))
+        view = apply_decisions(graphs, s, actor, pid, form, config, original, latest, identity, run, decisions,
+                               recovered=recovered)
         checkpoint(s, written=True)
         for module in view.modules:
             for gap in module.gaps:
                 if gap.key in skipped:
                     gap.review_notice = skipped[gap.key]
         return view
+
+
+def apply_decisions(graphs, s, actor, pid, form, config, original, latest, identity, run, decisions, *, recovered=None):
+    """The same validation and write path for a live or journaled response under the project lock."""
+    service = graphs.links.service
+    receipt = run.receipts[identity]
+    _, _, requests, citations, supplements, _ = original
+    key, = requests
+    # Always merge into the fresh record under the project write lock.
+    record = deepcopy(latest[1])
+    if gap_model_config(service, actor, pid, session=s) != config:
+        raise DomainError("VKS_VERSION_CONFLICT", "模型设置已变化", 412)
+    for key, decision in decisions.items():
+        from .graph_review_history import archive
+        if ((decision.pop("_unresolved_denial", False) or (decision["answerability"] == "unknown"
+                and receipt.first_issue == "missing_fact_check"))
+                and (key in proof_map(record)
+                     or record.get("gap_judgments", {}).get(key, {}).get("answerability") == "answerable")):
+            raise ReplyRejected("missing_fact_check", "反向核对仍不能确认缺项，原核实依据已保留。")
+        if previous := record.get("gap_judgments", {}).get(key):
+            archive(record, key, previous, "reassessed")
+        for field in ("auto_resolved_gaps", "gap_proof_sets", "gap_reviews", "gap_statuses", "gap_invalidations"):
+            record.get(field, {}).pop(key, None)
+        index = citations[key]
+        quotes = decision["quotes"]
+        item = requests[key]
+        resolved = decision.pop("_resolved", None)
+        if resolved is None:
+            resolved = bound_quotes(item, index, decision) if recovered else resolve(item, quotes)
+        members = index.members(resolved)
+        pair = []
+        model_conflict = decision["answerability"] == "conflicting"
+        if decision["answerability"] == "answerable":
+            diagnostics = {}
+            issue = validate_answer(item, quotes, original[0][key][1].label, resolved,
+                                    conflicts=pair, diagnostics=diagnostics)
+            if issue == "conflict":
+                decision["answerability"] = "conflicting"
+                decision["reason"] = "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。"
+            elif issue:
+                error = ReplyRejected("insufficient_support", "引文未覆盖问题要求的业务对象、条件或操作。")
+                from .graph_answer_coverage import (
+                    _normalize,
+                    classify,
+                    requirement_supported,
+                    requirements,
+                    sentences,
+                )
+                facts = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
+                # Persist only request-local identifiers from the validated
+                # index. No source text, opaque model values or private IDs.
+                diagnostics["selected_references"] = [
+                    {"chapter": f"C{i + 1}", **({"evidence": ref} if ref in index.selected else {})}
+                    for ref, i, _ in resolved
+                ]
+                error.details.update(diagnostics)
+                reason = diagnostics["coverage_issue"]
+                missing = [need.scope + need.subject for need in requirements(item["question"])
+                           if reason == "requirement" and not requirement_supported(need, facts)]
+                error.details["missing_requirements"] = (
+                    diagnostics.get("missing_scope_requirements") or missing or [_COVERAGE_MESSAGES[reason]]
+                )
+                # When all focused originals are present, a failed coverage check
+                # describes the material set. Do not infer this from an unrelated
+                # model selection, a mismatched measurement or a prior proof.
+                from .graph_answer_coverage import _anchors
+                focused = {ref["quote"] for ref in item["focus"]}
+                if (not focused or set(quotes) != focused or key in proof_map(original[1])
+                        or any(r.kind in {"measure", "timing"} for r in requirements(item["question"]))
+                        or not any(fact.operation and _anchors(item["question"]) & _anchors(line)
+                                   for line, fact in facts)):
+                    raise error
+                receipt.citation_issue = "insufficient_support"
+                decision.update(answerability="insufficient", quotes=[],
+                                reason="引文校验未通过：" + "、".join(error.details["missing_requirements"])[:360])
+                members = []
+        elif model_conflict:
+            pair = find_conflict(quotes, quotes)
+            if not pair and len(quotes) == 2:
+                # A semantic disagreement may have no machine-readable
+                # predicate. Preserve the model's exact pair without
+                # inventing a scope, action or actor for either side.
+                pair = [Witness(i, text, Rule("", "", True)) for i, text in enumerate(quotes)]
+        if pair:
+            decision["conflict"] = index.conflict(pair, members, quoted_pair=model_conflict).model_dump(mode="json")
+        if receipt.first_issue:
+            decision["first_issue"] = receipt.first_issue
+        # Graph proof maps may only reference evidence in the graph itself.
+        if decision["answerability"] == "answerable" and key not in supplements:
+            proof = compact(members)
+            field = "auto_resolved_gaps" if isinstance(proof, str) else "gap_proof_sets"
+            record.setdefault(field, {})[key] = proof
+        record.setdefault("gap_judgments", {})[key] = {
+            **decision,
+            **({"supplements": supplements[key]} if key in supplements else {}),
+            "inputs": list(index.inputs),
+            "members": members,
+        }
+    write_result = None
+    if record != latest[1]:
+        kind = "graph.review.restore" if recovered else "graph.gap_status"
+        write_result = update_graph_workspace(
+            service, s, pid, actor.id, [record], kind=kind, judged_keys=() if recovered else (key,),
+            review_policy=run.bindings[identity]["policy"],
+        )
+        if not write_result:
+            raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未写入核实结果", 412)
+        if recovered:
+            service.audit(s, actor, pid, kind, record["revision_id"],
+                          metadata={"gap_ids": [identity], "model_calls": 0})
+    view = overview(graphs, s, actor, pid, form)
+    run.bind_result(identity, view, commit_id=(write_result or {}).get("commit_id"))
+    return view
 
 
 def install_review(app, authoring, envelope, actor):
@@ -1353,7 +1421,7 @@ def install_review(app, authoring, envelope, actor):
 
     @app.post(prefix + "plan", response_model=PrototypeEnvelope[GraphGapOverview])
     def plan_review(pid: UUID, form: GapReview, request: Request, a: Principal):
-        if not form.operation_id or form.resume_token or form.status_only:
+        if not form.operation_id or form.resume_token or form.status_only or form.reconcile_attempt_id:
             raise DomainError("VKS_INVALID_INPUT", "创建计划需要独立操作编号", 422)
         with studio_plan(authoring.graphs.links.service, request, a, str(pid)):
             return envelope(request, reassess(authoring, a, str(pid), form, queue_only=True))

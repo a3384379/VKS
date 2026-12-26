@@ -5,6 +5,7 @@ import { api, ApiError } from "../../web/src/api";
 type Period = "day" | "month";
 type Usage = {
   total_tokens: number;
+  estimated_review_tokens?: number;
   answer_tokens: number;
   association_tokens: number;
   embedding_tokens: number;
@@ -144,6 +145,9 @@ export function ProjectTokenUsage({
       </dl>
       <p className="token-report-message" role="status">
         {message}
+        {!!usage?.estimated_review_tokens && (
+          <span>含复核预算估算 {formatTokens(usage.estimated_review_tokens)} Token，实际用量待确认</span>
+        )}
         {usage && usage.unclassified_tokens > 0 && (
           <span>历史未分类 {formatTokens(usage.unclassified_tokens)}</span>
         )}

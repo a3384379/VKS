@@ -2,7 +2,7 @@ import { ReceiptComparison } from "./ReceiptComparison";
 import { GraphEditions } from "./GraphEditions";
 import { GapEvidenceList } from "./GapEvidenceList";
 import { GraphReviewDetails } from "./GraphReviewDetails";
-import { prepareReviewQueue, readCheckpoint, reviewDiagnostic, reviewWithRecovery, saveCheckpoint, type Checkpoint } from "./graphReviewRecovery";
+import { checkReviewUsage, prepareReviewQueue, readCheckpoint, reviewDiagnostic, reviewWithRecovery, saveCheckpoint, type Checkpoint } from "./graphReviewRecovery";
 import { GraphGapComparison } from "./GraphGapComparison";
 import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow, type InspectionCache } from "./GraphInspection";
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
@@ -500,16 +500,41 @@ export default function BusinessGraphGapsPanel({
   const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
   const selectedGraphs = choices.filter((module) => module.has_graph && selection.has(module.graph_key));
   const reviewScope = useRef(0);
+  const [accounting, setAccounting] = useState<GraphGapOverview["operation_status"]>();
   const [checkpoint, setCheckpoint] = useState<Checkpoint>();
   const [retryGaps, setRetryGaps] = useState<Map<string, string[]>>(new Map());
   useEffect(() => {
     const saved = overview?.analysis_set_id && !overview.release_id
       ? readCheckpoint(project, overview.analysis_set_id) : undefined;
+    setAccounting(undefined);
+    setReviewing(false);
     setCheckpoint(saved);
     setRetryGaps(new Map());
     setReviewNotice(saved ? "发现未完成的复核，继续前将先查询原操作。" : "");
     return () => { reviewScope.current++; };
   }, [project, overview?.analysis_set_id, overview?.release_id]);
+  async function inspectUsage(action?: Parameters<typeof checkReviewUsage>[3]) {
+    if (!checkpoint || busy || checkpoint.body.analysis_set_id !== overview?.analysis_set_id) return;
+    const generation = reviewScope.current;
+    const active = () => generation === reviewScope.current;
+    setReviewing(true);
+    setAccounting(undefined);
+    try {
+      const state = await checkReviewUsage(project, checkpoint.body, active, action);
+      if (!active()) return;
+      setAccounting(state);
+      setReviewNotice(state.next_action === "reconcile_usage" ? "仍有发送结果未确认，已隔离。估算只用于预算。"
+        : state.status === "written" && state.effective_now ? "结果已写入。可核对断点并继续队列。"
+        : "已核对原操作。请查看每次调用的状态。");
+    } catch (error) {
+      if (active()) setReviewNotice(error instanceof Error ? error.message : "核对失败，请重新查询原操作。");
+    } finally {
+      if (active()) {
+        setReviewing(false);
+        if (action) reload();
+      }
+    }
+  }
   async function reviewSelected(retry = false, single?: { module: GraphGapModule; id: string }, resume?: Checkpoint) {
     if (!overview?.analysis_set_id || reviewing || (checkpoint && !resume)) return;
     const analysis = overview.analysis_set_id;
@@ -531,6 +556,7 @@ export default function BusinessGraphGapsPanel({
       setReviewNotice("所选图谱没有待核实的缺口。");
       return;
     }
+    setAccounting(undefined);
     setReviewing(true);
     let done = 0;
     let operation = "";
@@ -589,9 +615,11 @@ export default function BusinessGraphGapsPanel({
     } catch (error) {
       if (active()) setReviewNotice(`已处理 ${done} 张图谱。核实中断，${error instanceof Error ? error.message : "请查询原操作"} 操作编号 ${operation}`);
     } finally {
-      if (active()) setRetryGaps(unfinished);
-      setReviewing(false);
-      reload();
+      if (active()) {
+        setRetryGaps(unfinished);
+        setReviewing(false);
+        reload();
+      }
     }
   }
   const allSelected = choices.length > 1 && selected.length === choices.length;
@@ -780,6 +808,34 @@ export default function BusinessGraphGapsPanel({
             {status && <p role="status">{status}</p>}
             {canUpdate && checkpoint && !reviewing && <div className="graph-gap-overview-note">
               <p>复核操作 {checkpoint.body.operation_id} · 另有 {checkpoint.remaining?.length ?? 0} 张图谱尚未开始</p>
+              <button type="button" disabled={busy} onClick={() => void inspectUsage()}>核对用量和回执</button>
+              {accounting && accounting.operation_id === checkpoint.body.operation_id && <>
+                {accounting.usage_attempts?.map(item => <p key={item.attempt_id}>
+                  {item.phase === "original" ? "首次核实" : "补充核对"} · {item.attempt_id} ·
+                  {item.usage_basis === "actual"
+                    ? (item.input_tokens === undefined ? " 有用量回执" : ` 输入 ${item.input_tokens}、输出 ${item.output_tokens} Token`)
+                    : item.usage_basis === "estimated" ? ` 预算估算 ${item.budget_tokens === undefined ? "" : item.budget_tokens + " Token"}，实际用量未知`
+                    : item.usage_basis === "not_sent" ? " 未发送" : " 用量待确认"}
+                  {item.attempt_state === "unconfirmed" && " · 结果未确认"}
+                  {accounting.recoverable_attempt_ids?.includes(item.attempt_id) &&
+                    <button type="button" disabled={busy} onClick={() => void inspectUsage({ restore: item.attempt_id })}>
+                      校验并恢复本地回执（不调用模型）
+                    </button>}
+                </p>)}
+                {accounting.isolated_resume_token && !!accounting.isolated_gap_ids?.length &&
+                  <button type="button" disabled={busy || accounting.retry_after_seconds !== 0}
+                    onClick={() => void inspectUsage({ continueIsolated: accounting.isolated_resume_token!, gapIds: accounting.isolated_gap_ids! })}>
+                    仅继续 {accounting.isolated_gap_ids.length} 个未发送问题（将调用模型）
+                  </button>}
+                {accounting.next_action === "reconcile_usage" && !accounting.isolated_resume_token &&
+                  !!checkpoint.remaining?.length && <button type="button" disabled={busy} onClick={() => {
+                    const [body, ...remaining] = checkpoint.remaining!;
+                    saveCheckpoint(project, body.analysis_set_id, { body, remaining });
+                    setCheckpoint({ body, remaining });
+                    setAccounting(undefined);
+                    setReviewNotice(`已跳过操作 ${checkpoint.body.operation_id}，服务端保留原记录。请核对下一张图谱的断点。`);
+                  }}>保留隔离，切换到下一张图谱</button>}
+              </>}
               <button type="button" disabled={busy}
                 onClick={() => void reviewSelected(false, undefined, checkpoint)}>{checkpoint.remaining?.length ? "核对断点，跳过已拒绝项并继续" : "从断点继续"}</button>
               <button type="button" disabled={busy} onClick={() => {

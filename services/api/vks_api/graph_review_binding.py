@@ -119,7 +119,7 @@ def authorized_bindings(graphs, s, actor, pid, form, view, data, prepare, *, pre
     bindings = data.get("bindings", {})
     visible = visible_items(view, data)
     candidates = {k for k, entry in data.get("reviews", {}).items()
-                  if entry["outcome"] in ("written", "rejected")}
+                  if entry["outcome"] in ("written", "rejected", "unconfirmed", "failed") or entry.get("model_calls")}
     candidates.update(data.get("citation_diagnostics", {}))
     candidates.update(data.get("paused", {}).get("remaining", {}))
     candidates.update(data.get("restored", ()))

@@ -294,6 +294,15 @@ export type GraphGapOverview = {
     status?: string; next_action?: string; effective_now?: boolean; scope_match?: boolean;
     safe_to_retry?: boolean; result_persisted?: boolean; model_request_sent?: boolean | null;
     resume_gap_ids?: string[];
+    policy_match?: boolean;
+    isolated_gap_ids?: string[];
+    isolated_resume_token?: string;
+    recoverable_attempt_ids?: string[];
+    usage_attempts?: Array<{
+      attempt_id: string; gap_id: string; phase: "original" | "correction";
+      attempt_state: string; usage_basis: "actual" | "estimated" | "not_sent" | "unknown";
+      input_tokens?: number; output_tokens?: number; budget_tokens?: number;
+    }>;
     gap_blockers?: Record<string, string>;
     citation_diagnostics?: Record<string, ReviewDiagnostic>;
     operation_id: string; recovery_state?: string; resume_token?: string; retry_after_seconds?: number;
