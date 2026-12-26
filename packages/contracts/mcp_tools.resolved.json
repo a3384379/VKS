@@ -15812,6 +15812,78 @@
                             "default": null,
                             "title": "Auto Updated"
                           },
+                          "recovery_diagnosis": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "primary_blocker": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Primary Blocker"
+                                  },
+                                  "independent_blockers": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "title": "Independent Blockers",
+                                    "type": "array"
+                                  },
+                                  "original_inputs": {
+                                    "title": "Original Inputs",
+                                    "type": "integer"
+                                  },
+                                  "current_inputs": {
+                                    "title": "Current Inputs",
+                                    "type": "integer"
+                                  },
+                                  "original_quotes": {
+                                    "title": "Original Quotes",
+                                    "type": "integer"
+                                  },
+                                  "located_quotes": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Located Quotes"
+                                  },
+                                  "missing_scope_requirements": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "title": "Missing Scope Requirements",
+                                    "type": "array"
+                                  }
+                                },
+                                "required": [
+                                  "primary_blocker",
+                                  "independent_blockers",
+                                  "original_inputs",
+                                  "current_inputs",
+                                  "original_quotes",
+                                  "located_quotes",
+                                  "missing_scope_requirements"
+                                ],
+                                "title": "RecoveryDiagnosis",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "verdict_comparisons": {
                             "items": {
                               "additionalProperties": false,
@@ -15889,6 +15961,46 @@
                                   "title": "Missing Quotes",
                                   "type": "array"
                                 },
+                                "chapter_coverage": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "full": {
+                                      "default": 0,
+                                      "title": "Full",
+                                      "type": "integer"
+                                    },
+                                    "partial": {
+                                      "default": 0,
+                                      "title": "Partial",
+                                      "type": "integer"
+                                    },
+                                    "absent": {
+                                      "default": 0,
+                                      "title": "Absent",
+                                      "type": "integer"
+                                    },
+                                    "unproven": {
+                                      "default": 0,
+                                      "title": "Unproven",
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "title": "ChapterCoverage",
+                                  "type": "object"
+                                },
+                                "quote_checks": {
+                                  "items": {
+                                    "enum": [
+                                      "located",
+                                      "absent_chapter",
+                                      "missing_span",
+                                      "unproven"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "title": "Quote Checks",
+                                  "type": "array"
+                                },
                                 "input_group": {
                                   "default": 0,
                                   "title": "Input Group",
@@ -15907,7 +16019,9 @@
                                 "required_inputs",
                                 "covered_inputs",
                                 "quote_count",
-                                "missing_quotes"
+                                "missing_quotes",
+                                "chapter_coverage",
+                                "quote_checks"
                               ],
                               "title": "VerdictComparison",
                               "type": "object"
@@ -19260,6 +19374,78 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "recovery_diagnosis": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "primary_blocker": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Primary Blocker"
+                      },
+                      "independent_blockers": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "title": "Independent Blockers",
+                        "type": "array"
+                      },
+                      "original_inputs": {
+                        "title": "Original Inputs",
+                        "type": "integer"
+                      },
+                      "current_inputs": {
+                        "title": "Current Inputs",
+                        "type": "integer"
+                      },
+                      "original_quotes": {
+                        "title": "Original Quotes",
+                        "type": "integer"
+                      },
+                      "located_quotes": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Located Quotes"
+                      },
+                      "missing_scope_requirements": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "title": "Missing Scope Requirements",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "primary_blocker",
+                      "independent_blockers",
+                      "original_inputs",
+                      "current_inputs",
+                      "original_quotes",
+                      "located_quotes",
+                      "missing_scope_requirements"
+                    ],
+                    "title": "RecoveryDiagnosis",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "verdict_comparisons": {
                 "items": {
                   "additionalProperties": false,
@@ -19337,6 +19523,46 @@
                       "title": "Missing Quotes",
                       "type": "array"
                     },
+                    "chapter_coverage": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "full": {
+                          "default": 0,
+                          "title": "Full",
+                          "type": "integer"
+                        },
+                        "partial": {
+                          "default": 0,
+                          "title": "Partial",
+                          "type": "integer"
+                        },
+                        "absent": {
+                          "default": 0,
+                          "title": "Absent",
+                          "type": "integer"
+                        },
+                        "unproven": {
+                          "default": 0,
+                          "title": "Unproven",
+                          "type": "integer"
+                        }
+                      },
+                      "title": "ChapterCoverage",
+                      "type": "object"
+                    },
+                    "quote_checks": {
+                      "items": {
+                        "enum": [
+                          "located",
+                          "absent_chapter",
+                          "missing_span",
+                          "unproven"
+                        ],
+                        "type": "string"
+                      },
+                      "title": "Quote Checks",
+                      "type": "array"
+                    },
                     "input_group": {
                       "default": 0,
                       "title": "Input Group",
@@ -19355,7 +19581,9 @@
                     "required_inputs",
                     "covered_inputs",
                     "quote_count",
-                    "missing_quotes"
+                    "missing_quotes",
+                    "chapter_coverage",
+                    "quote_checks"
                   ],
                   "title": "VerdictComparison",
                   "type": "object"
@@ -20629,6 +20857,78 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "recovery_diagnosis": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "primary_blocker": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Primary Blocker"
+                      },
+                      "independent_blockers": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "title": "Independent Blockers",
+                        "type": "array"
+                      },
+                      "original_inputs": {
+                        "title": "Original Inputs",
+                        "type": "integer"
+                      },
+                      "current_inputs": {
+                        "title": "Current Inputs",
+                        "type": "integer"
+                      },
+                      "original_quotes": {
+                        "title": "Original Quotes",
+                        "type": "integer"
+                      },
+                      "located_quotes": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Located Quotes"
+                      },
+                      "missing_scope_requirements": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "title": "Missing Scope Requirements",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "primary_blocker",
+                      "independent_blockers",
+                      "original_inputs",
+                      "current_inputs",
+                      "original_quotes",
+                      "located_quotes",
+                      "missing_scope_requirements"
+                    ],
+                    "title": "RecoveryDiagnosis",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "verdict_comparisons": {
                 "items": {
                   "additionalProperties": false,
@@ -20706,6 +21006,46 @@
                       "title": "Missing Quotes",
                       "type": "array"
                     },
+                    "chapter_coverage": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "full": {
+                          "default": 0,
+                          "title": "Full",
+                          "type": "integer"
+                        },
+                        "partial": {
+                          "default": 0,
+                          "title": "Partial",
+                          "type": "integer"
+                        },
+                        "absent": {
+                          "default": 0,
+                          "title": "Absent",
+                          "type": "integer"
+                        },
+                        "unproven": {
+                          "default": 0,
+                          "title": "Unproven",
+                          "type": "integer"
+                        }
+                      },
+                      "title": "ChapterCoverage",
+                      "type": "object"
+                    },
+                    "quote_checks": {
+                      "items": {
+                        "enum": [
+                          "located",
+                          "absent_chapter",
+                          "missing_span",
+                          "unproven"
+                        ],
+                        "type": "string"
+                      },
+                      "title": "Quote Checks",
+                      "type": "array"
+                    },
                     "input_group": {
                       "default": 0,
                       "title": "Input Group",
@@ -20724,7 +21064,9 @@
                     "required_inputs",
                     "covered_inputs",
                     "quote_count",
-                    "missing_quotes"
+                    "missing_quotes",
+                    "chapter_coverage",
+                    "quote_checks"
                   ],
                   "title": "VerdictComparison",
                   "type": "object"
@@ -22243,6 +22585,78 @@
                             "default": null,
                             "title": "Auto Updated"
                           },
+                          "recovery_diagnosis": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "primary_blocker": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Primary Blocker"
+                                  },
+                                  "independent_blockers": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "title": "Independent Blockers",
+                                    "type": "array"
+                                  },
+                                  "original_inputs": {
+                                    "title": "Original Inputs",
+                                    "type": "integer"
+                                  },
+                                  "current_inputs": {
+                                    "title": "Current Inputs",
+                                    "type": "integer"
+                                  },
+                                  "original_quotes": {
+                                    "title": "Original Quotes",
+                                    "type": "integer"
+                                  },
+                                  "located_quotes": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Located Quotes"
+                                  },
+                                  "missing_scope_requirements": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "title": "Missing Scope Requirements",
+                                    "type": "array"
+                                  }
+                                },
+                                "required": [
+                                  "primary_blocker",
+                                  "independent_blockers",
+                                  "original_inputs",
+                                  "current_inputs",
+                                  "original_quotes",
+                                  "located_quotes",
+                                  "missing_scope_requirements"
+                                ],
+                                "title": "RecoveryDiagnosis",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "verdict_comparisons": {
                             "items": {
                               "additionalProperties": false,
@@ -22320,6 +22734,46 @@
                                   "title": "Missing Quotes",
                                   "type": "array"
                                 },
+                                "chapter_coverage": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "full": {
+                                      "default": 0,
+                                      "title": "Full",
+                                      "type": "integer"
+                                    },
+                                    "partial": {
+                                      "default": 0,
+                                      "title": "Partial",
+                                      "type": "integer"
+                                    },
+                                    "absent": {
+                                      "default": 0,
+                                      "title": "Absent",
+                                      "type": "integer"
+                                    },
+                                    "unproven": {
+                                      "default": 0,
+                                      "title": "Unproven",
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "title": "ChapterCoverage",
+                                  "type": "object"
+                                },
+                                "quote_checks": {
+                                  "items": {
+                                    "enum": [
+                                      "located",
+                                      "absent_chapter",
+                                      "missing_span",
+                                      "unproven"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "title": "Quote Checks",
+                                  "type": "array"
+                                },
                                 "input_group": {
                                   "default": 0,
                                   "title": "Input Group",
@@ -22338,7 +22792,9 @@
                                 "required_inputs",
                                 "covered_inputs",
                                 "quote_count",
-                                "missing_quotes"
+                                "missing_quotes",
+                                "chapter_coverage",
+                                "quote_checks"
                               ],
                               "title": "VerdictComparison",
                               "type": "object"

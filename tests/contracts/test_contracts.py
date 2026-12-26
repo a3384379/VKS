@@ -50,7 +50,10 @@ def test_reference_ids_match_across_portable_and_offline_schemas():
 
 
 def test_mcp_contracts_are_self_contained_and_do_not_approve():
-    catalog = build()
+    # Test what the Site gateway and connector actually load. Regeneration
+    # during pytest used to conceal a stale checked-in catalog.
+    catalog = json.loads((ROOT / "packages/contracts/mcp_tools.resolved.json").read_text())
+    assert catalog == build(write=False), "Run python scripts/build_contracts.py and commit the resolved catalog"
     original = json.loads((ROOT / "packages/contracts/mcp_tools.json").read_text())
     assert len(original["tools"]) == 18
     assert {t["name"] for t in original["tools"]} <= {t["name"] for t in catalog["tools"]}
