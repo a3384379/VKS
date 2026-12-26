@@ -17,7 +17,10 @@ def main():
     parser.add_argument("--repair-identities", action="store_true", help="Scan only missing graph question IDs")
     parser.add_argument("--expect-plan", help="Apply only if the freshly computed preview digest matches.")
     parser.add_argument("--report", type=Path, help="Create an owner-only JSON report in a private directory.")
+    parser.add_argument("--compare", action="store_true", help="Include authorized receipt comparisons in --report")
     args = parser.parse_args()
+    if args.compare and (not args.report or args.apply or args.repair_identities):
+        parser.error("--compare requires --report and a read-only scan")
     if args.expect_plan is not None and (not args.apply or not re.fullmatch("[a-f0-9]{64}", args.expect_plan)):
         parser.error("--expect-plan requires --apply and the SHA-256 digest from a preview")
     if args.report:
@@ -43,9 +46,9 @@ def main():
     service = Service(data, database_url=f"sqlite:///{uri}?mode={mode}&uri=true", initialize=False)
     try:
         result = reconcile_reviews(service, apply=args.apply, project_id=str(args.project_id) if args.project_id else None,
-                                   expect_plan=args.expect_plan, repair_identities=args.repair_identities)
+                                   expect_plan=args.expect_plan, repair_identities=args.repair_identities, compare=args.compare)
         payload = json.dumps(result, sort_keys=True)
-        print(payload)
+        print(json.dumps({k: v for k, v in result.items() if k != "comparisons"}, sort_keys=True))
         if args.report:
             with os.fdopen(os.open(args.report, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as output:
                 output.write(payload + "\n")

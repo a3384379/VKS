@@ -89,7 +89,7 @@ def verify_projected(session, graph, candidates):
         if any(evidence[k] not in original(k) for k in members):
             continue
         if not rejection(
-            gap.question, [evidence[k] for k in members], target=context, passages=[original(k) for k in inputs]
+            gap.question, [evidence[k] for k in members], missing=gap.missing_evidence, target=context, passages=[original(k) for k in inputs]
         ):
             verified[key] = compact(members)
     return verified

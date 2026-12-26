@@ -224,16 +224,25 @@ def prepare_visible(prepare, graphs, s, actor, pid, form, config, view, items):
         return result
 
 
-def stale_billing(s, pid, graph, data, identities):
+def stale_billing(s, pid, graph, data, identities, *, uncertain=None):
     """Missing cursor is distinct from a verified empty cursor."""
-    from .graph_review_dispatch import billing_cursors
+    from .graph_review_dispatch import billing_cursors, pending_slots
 
     expected = data.get("preparation_cursors", {})
     evidence = data.get("evidence_binding", {})
     bindings = data.get("bindings", {})
     current = billing_cursors(s, pid, graph, identities)
-    return {k for k in identities
-            if bindings.get(k, evidence).get("billing_cursor", expected.get(k, ...)) != current[k]}
+    pending = pending_slots(s, pid, graph)
+    unresolved = set()
+    for identity in identities:
+        key = bindings.get(identity, evidence).get("gap_key", data.get("prepared_keys", {}).get(identity))
+        if pending.get(None) or any(pending.get(sha(canonical([graph, value]))) == "uncertain_send"
+                                    for value in (identity, key) if value):
+            unresolved.add(identity)
+    if uncertain is not None:
+        uncertain.update(unresolved)
+    return unresolved | {k for k in identities
+                         if bindings.get(k, evidence).get("billing_cursor", expected.get(k, ...)) != current[k]}
 
 
 def check_status(graphs, s, actor, pid, form, data, view):
@@ -273,9 +282,11 @@ def check_status(graphs, s, actor, pid, form, data, view):
                 ids.clear()
     else:
         ids = set(status.get("resume_gap_ids", ()))
-    eligible = ids - stale_billing(s, pid, form.graph_key, data, ids)
+    uncertain = set()
+    eligible = ids - stale_billing(s, pid, form.graph_key, data, ids, uncertain=uncertain)
     if not eligible or status.get("policy_match") is False:
         status.pop("resume_token", None)
-        status.update(next_action="reload_scope", safe_to_retry=False, resume_gap_ids=[])
+        status.update(next_action="reconcile_usage" if uncertain else "reload_scope",
+                      safe_to_retry=False, resume_gap_ids=[])
     elif status.get("resume_token"):
         status["resume_gap_ids"] = sorted(eligible)

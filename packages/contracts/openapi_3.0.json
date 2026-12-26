@@ -13855,6 +13855,20 @@
             ],
             "title": "Auto Updated"
           },
+          "verdict_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/VerdictComparison"
+            },
+            "type": "array",
+            "title": "Verdict Comparisons"
+          },
+          "recovery_checks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Recovery Checks"
+          },
           "recovery_reason": {
             "anyOf": [
               {
@@ -24751,6 +24765,105 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerdictComparison": {
+        "properties": {
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "graph_release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Graph Release Id"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "before",
+              "later_receipt",
+              "order_unproven"
+            ],
+            "title": "Order"
+          },
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "validity": {
+            "type": "string",
+            "enum": [
+              "current",
+              "stale",
+              "unknown",
+              "unavailable"
+            ],
+            "title": "Validity"
+          },
+          "comparable": {
+            "type": "boolean",
+            "title": "Comparable"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "receipt_inputs": {
+            "type": "integer",
+            "title": "Receipt Inputs"
+          },
+          "required_inputs": {
+            "type": "integer",
+            "title": "Required Inputs"
+          },
+          "covered_inputs": {
+            "type": "integer",
+            "title": "Covered Inputs"
+          },
+          "quote_count": {
+            "type": "integer",
+            "title": "Quote Count"
+          },
+          "missing_quotes": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Missing Quotes"
+          },
+          "input_group": {
+            "type": "integer",
+            "title": "Input Group",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "assessment_id",
+          "graph_release_id",
+          "order",
+          "answerability",
+          "validity",
+          "comparable",
+          "reasons",
+          "receipt_inputs",
+          "required_inputs",
+          "covered_inputs",
+          "quote_count",
+          "missing_quotes"
+        ],
+        "title": "VerdictComparison"
       },
       "ViewDefinition": {
         "properties": {

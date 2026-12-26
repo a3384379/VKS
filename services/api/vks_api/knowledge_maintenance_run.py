@@ -16,8 +16,6 @@ from .graph_review_citations import ReplyRejected
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
-    matches_model_inputs,
-    model_fingerprint,
     require_current_assessment,
     save_assessment,
 )
@@ -306,7 +304,10 @@ class MaintenanceExecutor:
         release_id, key, gap = selected
         subject = (release_id, key, gap.key)
         try:
-            graph_question(self.service, s, actor, pid, *subject)
+            candidate, _ = graph_question(self.service, s, actor, pid, *subject)
+            if (candidate.gap_id != gap.gap_id or candidate.question != gap.question
+                    or candidate.missing_evidence != gap.missing_evidence):
+                raise DomainError("VKS_TARGET_UNAVAILABLE", "问题身份已变化", 404)
             return subject
         except DomainError as error:
             if error.code != "VKS_TARGET_UNAVAILABLE":
@@ -331,7 +332,8 @@ class MaintenanceExecutor:
             if hashes[0] != hashes[1]:
                 raise
             candidate, _ = graph_question(self.service, s, actor, pid, latest, key, gap.key)
-            if candidate.question != gap.question or candidate.missing_evidence != gap.missing_evidence:
+            if (candidate.gap_id != gap.gap_id or candidate.question != gap.question
+                    or candidate.missing_evidence != gap.missing_evidence):
                 raise
             return latest, key, gap.key
 
@@ -354,18 +356,19 @@ class MaintenanceExecutor:
                 self._record_step(_step("reevaluate", "waiting_input", code=error.code))
                 return None
         subject = (release_id, graph_key, gap.key)
-        current = None
+        autonomous = origin["rule_id"] == identity(pid, aid, actor.id)
         try:
             with self.reader.db() as s:
                 from .assessment_inheritance import scoped_assessments
+                from .maintenance_evidence import validate_document_receipt
 
                 current = scoped_assessments(self.service, s, actor, pid, [subject], aid=aid).get(subject)
-            if (
-                current
-                and not self.refresh_sources
-                and current["validity"] == "current"
-                and current["origin"] in config.conditions.assessment_origin
-            ):
+                reusable = (current and not self.refresh_sources and current["validity"] == "current"
+                            and current["origin"] in config.conditions.assessment_origin
+                            and (current["origin"] == "external_agent" or "reevaluate" not in config.actions)
+                            and validate_document_receipt(self.service, s, actor, pid, aid, subject, gap,
+                                                          current, view, autonomous))
+            if reusable:
                 self._record_step(
                     _step("assessment", assessment_id=current["assessment_id"]), assessment_id=current["assessment_id"]
                 )
@@ -376,7 +379,6 @@ class MaintenanceExecutor:
         if "collect_evidence" not in config.actions:
             self._record_step(_step("collect_evidence", "skipped", code="NO_CURRENT_ASSESSMENT"))
             return None
-        autonomous = origin["rule_id"] == identity(pid, aid, actor.id)
         prompt = f"{gap.question} {gap.missing_evidence}" if autonomous else gap.question
         request = EvidenceCollect(
             analysis_set_id=aid,
@@ -385,88 +387,123 @@ class MaintenanceExecutor:
             max_total_chars=8000,
             page_size=8,
             max_page_chars=3600,
+            dependency_scope="within_view" if view else "within_release",
             **view,
         ).model_dump(mode="json", exclude_none=True)
         page = collect_evidence(self.service, actor, pid, request, control=SearchControl(background=True))
         pack_id = page["pack_id"]
         self._record_step(_step("collect_evidence", pack_id=pack_id))
-        if not page["items"] or "reevaluate" not in config.actions:
+        if "reevaluate" not in config.actions:
             return None
         try:
             settings = gap_model_config(self.service, actor, pid, background=True)
-            with self.reader.db() as s:
-                pack = require_current_evidence_pack(self.service, s, actor, pid, pack_id)
-                checked_gap, supporting = graph_question(self.service, s, actor, pid, *subject)
-                if (
-                    pack["scope"]["scope_fingerprint"] != scope["scope_fingerprint"]
-                    or checked_gap.question != gap.question
-                ):
-                    raise DomainError("VKS_EVIDENCE_STALE", "维护范围已变化", 412)
-                eligible = self._approved(s, actor, pid, settings, supporting, pack["items"])
-                # Display precedence must not hide an already-paid model evaluation.
-                # Resolve only the latest authorized receipt for this exact subject.
-                from .knowledge_assessments import latest_assessments
+            from .graph_gap_rules import rejection
+            from .knowledge_assessments import _stored_receipt, same_model_material
+            from .knowledge_evidence import persist_pack
+            from .maintenance_evidence import assemble, latest_for_reuse
 
-                candidate = latest_assessments(self.service, s, actor, pid, [subject], active={subject}).get(subject)
-                if candidate is not None:
-                    current = candidate
-                reusable = (eligible and current and current["origin"] in config.conditions.assessment_origin
-                            and matches_model_inputs(self.service, s, actor, pid, current, checked_gap,
-                                                     supporting, eligible, settings))
-            if not eligible:
-                self._record_step(_step("reevaluate", "waiting_input", code="NO_EXPORTABLE_EVIDENCE", pack_id=pack_id))
+            search_id = pack_id
+
+            def inputs(session, principal):
+                pack = require_current_evidence_pack(self.service, session, principal, pid, search_id)
+                checked, supporting = graph_question(self.service, session, principal, pid, *subject)
+                if (pack["scope"]["scope_fingerprint"] != scope["scope_fingerprint"]
+                        or checked.gap_id != gap.gap_id or checked.question != gap.question
+                        or checked.missing_evidence != gap.missing_evidence):
+                    raise DomainError("VKS_EVIDENCE_STALE", "维护范围已变化", 412)
+                extras = self._approved(session, principal, pid, settings, supporting, pack["items"], required=True)
+                built = assemble(self.service, session, principal, pid, aid, release_id, graph_key, checked, pack, extras,
+                                 settings, view=view, autonomous=autonomous)
+                return pack, checked, supporting, built
+
+            with self.reader.db() as s:
+                pack, checked_gap, supporting, built = inputs(s, actor)
+                from .graph_review_dispatch import billing_cursors
+
+                identity_key = checked_gap.gap_id or gap.key
+                cursor = billing_cursors(s, pid, graph_key, [identity_key])[identity_key]
+                current = latest_for_reuse(self.service, s, actor, pid, aid, graph_key, checked_gap) if built else None
+                reusable = suppressed = foreign = False
+                if built:
+                    eligible, material = built.items, built.material
+                    context, fingerprint, menu, prior = built.context, built.binding, built.menu, built.prior
+                    # Existing negative receipts over exactly the same search
+                    # inputs suppress a repeat only. They confer no authority
+                    # to resolve, restore, or write an answer.
+                    if current and current["origin"] in config.conditions.assessment_origin:
+                        saved = _stored_receipt(self.service, s, actor, pid, current["assessment_id"])
+                        legacy = current["answerability"] == "insufficient" and not saved.get("review_context")
+                        items = self._approved(
+                            s, actor, pid, settings, supporting, pack["items"]) if legacy else eligible
+                        if same_model_material(self.service, s, actor, pid, current, checked_gap,
+                                               supporting, items, settings):
+                            foreign = current["actor_id"] != actor.id
+                            suppressed = legacy and not foreign
+                            reusable = not foreign and saved.get("review_context") == context
+            if not built:
+                self._record_step(_step("reevaluate", "skipped", code="GRAPH_RECOVERY_AVAILABLE"))
+                return None
+
+            def validate(verdict, quotes):
+                if verdict == "answerable" and rejection(
+                    material["question"], quotes, missing=material["missing"],
+                    target={**material["target"], "menu": menu}, passages=material["excerpts"],
+                ):
+                    raise ReplyRejected("insufficient_support", "引文未完整覆盖问题或与业务条件冲突")
+
+            if suppressed:
+                # Report the previous negative as history, never add its ID to
+                # completed assessments or use it to generate document changes.
+                self._record_step(_step("reevaluate", "skipped", code="LEGACY_INPUT_ALREADY_EVALUATED"))
+                return current
+            if prior["status"] == "已核实" or gap.status == "已核实":
+                self._record_step(_step("reevaluate", "skipped", code="GRAPH_ALREADY_VERIFIED"))
+                return None
+            if foreign:
+                self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_ACTOR_CHANGED"))
                 return None
             if reusable:
+                previous = prior.get("assessment")
+                if (prior.get("gap_judgments") or prior.get("gap_invalidations") or (previous and (
+                        previous.get("validity") != "current" or previous.get("assessment_id") != current["assessment_id"]))):
+                    self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_NOT_AUTHORITATIVE"))
+                    return None
+                validate(current["answerability"], [q["quote"] for q in current["quotes"]])
                 rid = current["assessment_id"]
                 self._record_step(_step("assessment", assessment_id=rid), assessment_id=rid)
                 return current
-            fingerprint = sha(canonical([subject, pack["fingerprint"], model_fingerprint(settings)]))
+            with self.service.db() as s:
+                pack = dict(pack, items=eligible, max_page_chars=24000, page_size=1)
+                persist_pack(self.service, s, actor, pid, pack)
+                pack_id = pack["pack_id"]
             call_key = sha(canonical(subject))
             permit = self._claim_model(call_key, fingerprint)
             if permit is None:
                 self._record_step(_step("reevaluate", "waiting_input", code="MODEL_CALL_LIMIT_OR_INTERRUPTED"))
                 return None
             if isinstance(permit, str):
-                with self.reader.db() as s:
-                    return require_current_assessment(self.service, s, actor, pid, permit, current=False)
+                # A checkpoint ID alone is not proof of the latest authorized input.
+                self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_INPUT_CHANGED"))
+                return None
+
+            def recheck(session, principal):
+                if inputs(session, principal)[3] != built:
+                    raise DomainError("VKS_EVIDENCE_STALE", "模型分析输入已变化", 412)
 
             def preflight():
                 with self.reader.db() as s:
                     self._fence(s)
-                    pack = require_current_evidence_pack(self.service, s, actor, pid, pack_id)
-                    current_gap, evidence = graph_question(self.service, s, actor, pid, *subject)
-                    if (
-                        current_gap.question != gap.question
-                        or self._approved(
-                            s,
-                            actor,
-                            pid,
-                            settings,
-                            evidence,
-                            pack["items"],
-                        )
-                        != eligible
-                    ):
-                        raise DomainError("VKS_EVIDENCE_STALE", "模型分析输入已变化", 412)
+                    recheck(s, actor)
 
-            question_key = "q1" if autonomous else gap.key
             decision = evaluate_gap_materials(
-                self.service,
-                actor,
-                pid,
-                [
-                    {
-                        "key": question_key,
-                        "question": gap.question,
-                        "missing": gap.missing_evidence,
-                        "excerpts": [item["quote"] for item in eligible],
-                    }
-                ],
+                self.service, actor, pid, [material],
                 preflight=preflight,
                 expected_config=settings,
-                dispatch_context=("maintenance", [aid, graph_key, gap.key], fingerprint),
+                dispatch_context=("maintenance", [aid, graph_key, gap.key], fingerprint,
+                                  sha(canonical([graph_key, identity_key])), checked_gap.gap_id, cursor),
                 structured=True,
-            )[question_key]
+            )[material["key"]]
+            validate(decision["answerability"], [q for _, _, q in decision["_resolved"]])
             # Resolution already disambiguated identical passages. A single
             # source can support several distinct, non-overlapping facts.
             quotes = []
@@ -490,10 +527,8 @@ class MaintenanceExecutor:
                     raise DomainError("VKS_EVIDENCE_STALE", "模型配置已变化", 412)
 
                 def confirm(session, final_gap, evidence, items):
-                    if (
-                        final_gap.question != gap.question
-                        or self._approved(session, principal, pid, settings, evidence, list(items.values())) != eligible
-                    ):
+                    recheck(session, principal)
+                    if list(items.values()) != eligible:
                         raise DomainError("VKS_EVIDENCE_STALE", "保存前模型输入已变化", 412)
 
                 receipt = save_assessment(
@@ -507,6 +542,7 @@ class MaintenanceExecutor:
                     origin=OriginEvent.model_validate(origin),
                     used_item_ids={item["item_id"] for item in eligible},
                     permission_check=confirm,
+                    review_context=context,
                 )
                 rid = receipt["assessment_id"]
                 checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], call_key: rid}
@@ -519,12 +555,12 @@ class MaintenanceExecutor:
 
             return self._change(install)
         except DomainError as error:
-            if error.code in WAIT_CODES:
+            if error.code in WAIT_CODES or error.code == "VKS_BUDGET_EXCEEDED":
                 self._record_step(_step("reevaluate", "waiting_input", code=error.code, pack_id=pack_id))
                 return None
             raise
 
-    def _approved(self, s, actor, pid, config, supporting, items):
+    def _approved(self, s, actor, pid, config, supporting, items, *, required=False):
         def can_send(rid):
             row = s.get(Revision, rid)
             return self.service._visible_revision(s, actor, pid, row) and GraphSupplements._may_send(
@@ -537,6 +573,8 @@ class MaintenanceExecutor:
         if not all(
             can_send(item["document_revision_id"]) and can_send(item["section_revision_id"]) for item in supporting
         ):
+            if required:
+                raise DomainError("VKS_TARGET_UNAVAILABLE", "原图谱依据无法完整发送", 404)
             return []
         return [
             item

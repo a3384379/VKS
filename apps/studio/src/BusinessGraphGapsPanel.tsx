@@ -226,6 +226,7 @@ function useModuleDetails(details?: Details, key?: string) {
 function ModuleGaps({
   project,
   details,
+  revision,
   module,
   gaps,
   overview,
@@ -238,6 +239,7 @@ function ModuleGaps({
 }: {
   project: string;
   details?: Details;
+  revision: string;
   module: GraphGapModule;
   gaps: GraphGapItem[];
   overview: GraphGapOverview;
@@ -307,10 +309,13 @@ function ModuleGaps({
                 <p>{assessmentText(gap.assessment_state)}</p>}
               {gap.progress_note && <p>补充进度 · {gap.progress_note}</p>}
               {overview.analysis_set_id && !overview.release_id && gap.gap_id &&
-                (gap.assessment_state?.assessment_id || (gap.review_reason === "proof_changed" && !!gap.review_history?.length)) &&
-                <ReceiptComparison key={JSON.stringify([project, overview.analysis_set_id, gap.gap_id, gap.key, gap.assessment_state?.assessment_id])}
+                (gap.status === "已核实" || gap.assessment_state?.assessment_id ||
+                  (gap.review_reason === "proof_changed" && !!gap.review_history?.length)) &&
+                <ReceiptComparison key={JSON.stringify([project, overview.analysis_set_id, module.graph_key, gap.gap_id,
+                    gap.key, gap.status, gap.assessment_state?.assessment_id, revision])}
                   project={project} analysis={overview.analysis_set_id} graph={module.graph_key}
-                  id={gap.gap_id} receipt={gap.assessment_state?.assessment_id ?? undefined} />}
+                  id={gap.gap_id} gapKey={gap.key} verified={gap.status === "已核实"}
+                  receipt={gap.assessment_state?.assessment_id ?? undefined} />}
               <GraphReviewDetails gap={gap} />
               {gap.review_detail && <p>核实结论 · {gap.review_detail}</p>}
               {gap.status !== "已核实" && !gap.review_detail && gap.review_reason && (
@@ -681,6 +686,11 @@ export default function BusinessGraphGapsPanel({
               <div className="graph-gap-overview-totals" aria-live="polite">
                 <p><strong>{overview.gap_count}</strong> 处资料缺口</p>
                 <p>{overview.module_count} 个模块 · {overview.available_count} 张图谱</p>
+                {overview.versioned && overview.analysis_set_id && !overview.release_id && !!overview.closed_gap_count &&
+                  (mode === "all" ? <p>已核实 {overview.closed_gap_count} 处</p> :
+                    <button type="button" onClick={() => setMode("all")}>
+                      已核实 {overview.closed_gap_count} 处 · 查看全部状态
+                    </button>)}
                 {inspection.rows ? <InspectionSummary rows={inspection.rows} /> :
                   <span role="status">{inspection.failed ? "业务检查未完成，请重试" : "正在核对业务完整性…"}</span>}
               </div>
@@ -835,7 +845,7 @@ export default function BusinessGraphGapsPanel({
                 renderGroupControl={canSelect ? (group, rows) => <ScopeCheckbox label={`选择分组：${group.label}`}
                   keys={rows.map(({ module }) => module.graph_key)}
                   selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
-                renderRow={({ module, gaps }) => <ModuleGaps project={project} details={details} key={module.graph_key} module={module} gaps={gaps}
+                renderRow={({ module, gaps }) => <ModuleGaps project={project} details={details} revision={version} key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
                   audit={inspection.rows?.get(module.graph_key)} failed={inspection.failed}
                   onInspect={() => setInspectKeys([module.graph_key])}

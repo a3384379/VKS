@@ -14,25 +14,68 @@ def _cursor_scope(s, pid):
     return {"project_id": pid, "operation": "graph.gaps.billing"}
 
 
-def billing_cursors(s, pid, graph_key, identities):
-    """Pin the last confirmed charge even when a rejection left no graph change."""
-    keys = {sha(canonical([graph_key, identity])): identity for identity in identities}
-    result = dict.fromkeys(keys.values())
-    if keys:
-        for row in s.scalars(select(Idempotency).filter_by(**_cursor_scope(s, pid)).where(Idempotency.key.in_(keys))):
-            if result[keys[row.key]] is not None:
+def slot_cursors(s, pid, keys):
+    result = dict.fromkeys(keys)
+    if result:
+        for row in s.scalars(select(Idempotency).filter_by(**_cursor_scope(s, pid)).where(Idempotency.key.in_(result))):
+            if result[row.key] is not None:
                 raise _conflict()
-            result[keys[row.key]] = row.response_json["attempt_id"]
+            result[row.key] = row.response_json["attempt_id"]
     return result
 
 
-def _advance(s, slot, attempt_id):
-    scope = _cursor_scope(s, slot.project_id)
-    marker = s.scalar(select(Idempotency).filter_by(**scope, key=slot.key))
+def billing_cursors(s, pid, graph_key, identities):
+    """Pin the last confirmed charge even when a rejection left no graph change."""
+    keys = {sha(canonical([graph_key, identity])): identity for identity in identities}
+    return {keys[key]: cursor for key, cursor in slot_cursors(s, pid, keys).items()}
+
+
+def advance_billing(s, pid, key, attempt_id):
+    """Both review attempts and stored maintenance results invalidate older plans."""
+    scope = _cursor_scope(s, pid)
+    marker = s.scalar(select(Idempotency).filter_by(**scope, key=key))
     if marker is None:
-        marker = Idempotency(**scope, actor_id=s.get(Project, slot.project_id).owner_id, key=slot.key, payload_hash=slot.key)
+        marker = Idempotency(**scope, actor_id=s.get(Project, pid).owner_id, key=key, payload_hash=key)
         s.add(marker)
     marker.response_json = {"attempt_id": attempt_id}
+
+
+def pending_slots(s, pid, graph_key):
+    """Use the same delivery barriers for interactive, background and recovery work."""
+    data = Idempotency.response_json
+    slots = {}
+    for operation, key, payload in s.execute(select(
+        Idempotency.operation, Idempotency.key, Idempotency.payload_hash,
+    ).where(Idempotency.project_id == pid,
+            Idempotency.operation.in_(("graph.gaps.inflight", "graph.gaps.uncertain")))):
+        if operation == "graph.gaps.uncertain":
+            # The key is an input signature, the payload is the permanent slot.
+            slots[payload] = "uncertain_send"
+            slots[key] = "uncertain_send"
+        else:
+            slots.setdefault(key, "inflight")
+    # Older versions released the lease after an ambiguous timeout. Only a
+    # known version conflict or zero model calls can clear that legacy signal.
+    legacy = select(data["reviews"]).where(
+        Idempotency.project_id == pid, Idempotency.operation == "graph.gaps.review",
+        data["generation"].as_integer().is_(None),
+        data["code"].as_string().is_distinct_from("VKS_VERSION_CONFLICT"),
+        (data["scope"]["graph_key"].as_string() == graph_key)
+        | data["scope"]["graph_key"].as_string().is_(None),
+    )
+    for reviews in s.scalars(legacy):
+        for identity, review in (reviews or {}).items():
+            if review["model_calls"] and review["outcome"] in ("unconfirmed", "not_sent"):
+                slots[sha(canonical([graph_key, identity]))] = "uncertain_send"
+    pending = select(data["graph_slot"].as_string()).where(
+        Idempotency.project_id == pid, Idempotency.operation == "evaluation.maintenance",
+        data["state"].as_string().in_(("unconfirmed", "response_unavailable")),
+    )
+    for slot in s.scalars(pending):
+        # Pre-upgrade maintenance stored only irreversible request digests.
+        # Without a subject we cannot prove that a different input is safe.
+        slots[slot or None] = "uncertain_send"
+    return slots
 
 
 def _conflict():
@@ -82,24 +125,8 @@ def claim_slot(s, actor, pid, form, question, identity, item, *, service, config
         raise _conflict()
     if (billing_cursors(s, pid, form.graph_key, [identity])[identity] != binding["billing_cursor"]):
         raise DomainError("VKS_STATE_CONFLICT", "本题已有更新的模型调用，请先回读原操作和用量。", 409)
-    held = s.scalar(select(Idempotency).filter_by(
-        project_id=pid, operation="graph.gaps.uncertain", key=signature,
-    ))
-    if held:
-        raise _conflict()
-    # Older versions deleted the short lease even after a timeout. A legacy
-    # checkpoint with a possible send has no reliable input fingerprint, so
-    # it cannot safely be superseded by a new UUID or a different actor.
-    legacy_item = Idempotency.response_json["reviews"][identity]
-    unresolved = s.scalar(select(Idempotency.id).filter_by(
-        project_id=pid, operation="graph.gaps.review",
-    ).where(
-        Idempotency.response_json["generation"].as_integer().is_(None),
-        legacy_item["model_calls"].as_integer() > 0,
-        legacy_item["outcome"].as_string().in_(("unconfirmed", "not_sent")),
-        Idempotency.response_json["code"].as_string().is_distinct_from("VKS_VERSION_CONFLICT"),
-    ).limit(1))
-    if unresolved:
+    pending = pending_slots(s, pid, form.graph_key)
+    if any(pending.get(k) == "uncertain_send" for k in (None, key, legacy, signature)):
         raise _conflict()
     previous = list(s.scalars(select(Idempotency).filter_by(
         project_id=pid, operation="graph.gaps.inflight",
@@ -158,7 +185,7 @@ def _record(s, slot, outcome):
             raise _conflict()
         record.response_json = {**record.response_json, "state": outcome, "updated_at": datetime.now(UTC).isoformat()}
         if outcome != "not_sent":
-            _advance(s, slot, attempt)
+            advance_billing(s, slot.project_id, slot.key, attempt)
 
 
 def reserve_attempt(s, slot_id, operation_id, identity, *, attempt):
@@ -198,8 +225,8 @@ def release_slot(s, slot_id):
     if not slot or slot.operation != "graph.gaps.inflight":
         return
     if slot.response_json.get("state") == "unconfirmed":
-        # Keep a distinct guard per actual input, even after other evidence
-        # has been reviewed and the original input later reappears.
+        # Preserve the attempted input signature without losing the permanent
+        # slot in payload_hash. Editing evidence cannot release this guard.
         slot.operation = "graph.gaps.uncertain"
         slot.key = slot.response_json["signature"]
     else:

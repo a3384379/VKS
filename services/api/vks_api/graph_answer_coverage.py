@@ -422,6 +422,31 @@ def requirement_supported(need, propositions):
     return any(need.matches(text, fact) for text, fact in propositions)
 
 
+def _english_statement(subject, quotes):
+    """Check the full subject before whitespace normalization joins English tokens."""
+    from .graph_source_text import fragments, non_fact
+
+    statement = re.compile(
+        r"(?:the\s+)?" + r"\s+".join(subject.split()) +
+        r"\s+(?:(?:now|explicitly)\s+)*(?:is|are|was|were|requires?|uses?|replaces?|must|should)\s+"
+        r"(?P<value>\w[^!?]*)", re.IGNORECASE,
+    )
+    for quote in quotes:
+        for part in fragments(quote):
+            if part.topic or non_fact(part.original):
+                continue
+            for sentence in re.split(r"\.\s+", part.original):
+                match = statement.fullmatch(sentence.strip(" *.-"))
+                if not match or not classify(sentence).business:
+                    continue
+                value = match["value"]
+                if not re.search(r"\b(?:unknown|pending|unspecified|missing|unclear|unavailable|unconfirmed|"
+                                 r"undetermined|unanswered|todo|tbd|not|"
+                                 r"be (?:determined|confirmed|specified|decided|defined|announced))\b", value, re.IGNORECASE):
+                    return True
+    return False
+
+
 def coverage_issue(question, quotes, *, topic=None, diagnostics=None):
     if not specification_covered(question, quotes):
         return "specification"
@@ -434,7 +459,12 @@ def coverage_issue(question, quotes, *, topic=None, diagnostics=None):
     if recovery is False:
         return "recovery"
     if recovery is None and not needs:
-        needs = [Requirement("business", question)]
+        subject = question.strip().rstrip("?？").strip()
+        if re.fullmatch(r"[a-zA-Z]+(?: +[a-zA-Z]+)+", subject):
+            if not _english_statement(subject, quotes):
+                return "requirement"
+        else:
+            needs = [Requirement("business", question)]
     if not all(requirement_supported(need, propositions) for need in needs):
         return "requirement"
     # Supporting material can supply a separate condition or exception. A
@@ -535,3 +565,120 @@ def fact_diagnostic(fact, quote):
 
 def fact_issue(fact, quote):
     return fact_diagnostic(fact, quote).get("fact_issue")
+
+
+_SCOPE_NOUN = re.compile(r"项目|租户|环境|实例|站点|部署")
+_DEPLOYMENT = re.compile(rf"(?:本|该|当前|目标|指定|实际)({_SCOPE_NOUN.pattern})(?:实际)?的?")
+_UNPROVEN = re.compile(
+    r"未(?:提供|明确|说明|确定|给出|披露|确认|知|配置|设置|定)|尚缺|缺少|待(?:补|确认|定|核实|验证)|"
+    r"无法(?:确定|确认)|不能证明|尚未|仅供参考|不详|暂无|不适用|是否|什么|如何|何时|示例|举例|"
+    r"暂缺|待完善|参见|详见|另见|见附件|占位|tbd|todo|并非|并不适用|未生效|无关|不属于"
+)
+_FOREIGN = re.compile(r"(?:其他|其它|别的|不同|另一个?|外部)(?:客户|组织|公司|商户|单位|企业|机构)")
+_TIME_VALUE = re.compile(
+    r"(?:在|于)?(?:[\u3400-\u9fff]{2,16}(?:之?[前后]|时))?"
+    r"(?:每(?:天|日|周[一二三四五六日]?|月|小时)|当日|次日|当天)?(?:上午|下午|晚上|凌晨)?"
+    r"(?:(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|立即|即时|实时|同步执行|"
+    rf"{_NUMBER}(?:毫秒|秒|分钟|小时|天|工作日|周|个月|年|点|时|日)(?:{_NUMBER}分)?(?:内|前|后)?)?"
+)
+_TIME_PREFIX = re.compile(r"^(?:[:=]|为|是|设为|设置为|配置为|定为|固定为|安排在)+")
+_RULE_ACTION = re.compile(r"(?:必须|允许|不得|禁止|不允许|需要|要求|应当|须|需|先|按|通过|仅限|仅可|只可).{2,}")
+_RULE_NOTE = re.compile(
+    r"不(?:确定|明确|清楚|详|明)|讨论|草案|草稿|拟定|尚在|尚需|有待|负责(?:维护|管理|更新|制定)|"
+    r"(?:要求|应当|必须|还需|需要|需|待|尚待|须|先|正在)(?:进一步|另行|再次)?"
+    r"(?:补充|确认|明确|确定|制定|编写|完善|讨论|核实|说明|维护|核对|审批|更新)(?:中|完毕)?$"
+)
+_ASSIGNMENT = re.compile(r"^(?:[:=]|为|是|采用|使用|设为|设置为|配置为|执行|指向|包括|包含|要求)+")
+_RULE_NAME = re.compile(r"(.{2,})(?:规则|策略|条件)$")
+_TIME_NAME = re.compile(r"(.{2,})(?:时间|时点|时机|时刻)$")
+
+
+def _scoped_clauses(quotes):
+    """Scope continues only through clauses of a single source statement."""
+    from .graph_source_text import fragments, non_fact
+
+    for quote in quotes:
+        for fragment in fragments(quote):
+            if fragment.topic or non_fact(fragment.original):
+                continue
+            scope = None
+            for part in re.split(r"[,、]", fragment.normalized):
+                if _SCOPE_NOUN.search(part):
+                    label = _DEPLOYMENT.search(part)
+                    scope = None
+                    if (not label or _SCOPE_NOUN.search(part, label.end())
+                            or not re.fullmatch(r"(?:在|针对|对于|适用于|仅限|根据|按|而|且|并|仅)?", part[:label.start()])):
+                        continue
+                    scope = label[1]
+                    part = part[label.end():].lstrip(":")
+                if not scope:
+                    continue
+                if _UNPROVEN.search(part) or _REPORT.search(part) or _FOREIGN.search(part):
+                    scope = None
+                    continue
+                if classify(part).business:
+                    yield scope, part.replace("的", "")
+
+
+def _scope_value(need, part):
+    """An attribute name or its documentation status is not its value."""
+    if timing := _TIME_NAME.fullmatch(need):
+        # Bind timing to this event. A neighbouring event's value cannot
+        # establish it. Also support verb-object order ("发货后立即更新库存").
+        event = timing[1]
+        if re.search(r"不|未|无|若|如(?:果|遇)|假设|补充|则|待", part):
+            return False
+        if need in part:
+            tail = part.partition(need)[2]
+            if not _TIME_PREFIX.match(tail) and not tail.startswith(("在", "于")):
+                return False
+            value = _TIME_PREFIX.sub("", tail)
+        elif event in part:
+            value = _TIME_PREFIX.sub("", part.partition(event)[2])
+        else:
+            action = event[-2:] + event[:-2]
+            if len(event) < 4 or not _ACTION.match(action) or action not in part:
+                return False
+            before, _, after = part.partition(action)
+            value = before if not after else _TIME_PREFIX.sub("", after)
+        return len(value) >= 2 and bool(_TIME_VALUE.fullmatch(value))
+    rule = _RULE_NAME.fullmatch(need)
+    if rule:
+        if _RULE_NOTE.search(part):
+            return False
+        if need not in part:
+            # A rule can be expressed as a constraint without the word "rule".
+            return rule[1] in part and bool(_RULE_ACTION.search(part))
+    if need not in part:
+        return False
+    tail = part.partition(need)[2]
+    value = _ASSIGNMENT.sub("", tail)
+    if (not value or value == need
+            or re.match(r"^(?:说明|示例|文档|标题|附件|如下|待|见|参考|详情|目录|[^\w/])", value)):
+        return False
+    if rule and need.endswith("规则"):
+        # Naming the editor or the document status is not an operative rule.
+        return bool(_RULE_ACTION.search(tail) or _ACTION.match(value))
+    return value != tail or bool(_RULE_ACTION.match(tail))
+
+
+def scoped_requirements(missing, quotes):
+    """Each explicit deployment requirement needs a scoped, affirmative clause."""
+    missing = re.sub(r"\s+", "", missing.casefold())
+    label = _DEPLOYMENT.search(missing)
+    if not label:
+        return True
+    clauses = list(_scoped_clauses(quotes))
+    scope = label[1]
+    checked = False
+    for item in re.split(r"[、，,。；;]|以及|和|与|及", missing[label.end():]):
+        if next_label := _DEPLOYMENT.search(item):
+            scope = next_label[1]
+            item = item[next_label.end():]
+        need = re.sub(r"对应|具体|实际|明确|相关|的", "", item.strip("：:？?"))
+        if not need:
+            continue
+        if not any(scope == source and _scope_value(need, part) for source, part in clauses):
+            return False
+        checked = True
+    return checked

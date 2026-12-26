@@ -59,7 +59,26 @@ def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key)
     cache = s.info.setdefault("vks_maintenance_graphs", {}) if s.info.get("vks_read_only") else {}
     key = (actor, pid, graph_release_id, graph_key)
     if key not in cache:
-        cache[key] = GraphSupplements(BusinessGraphService(service))._graph(s, actor, pid, graph_release_id, graph_key)
+        graphs = BusinessGraphService(service)
+        result = GraphSupplements(graphs)._graph(s, actor, pid, graph_release_id, graph_key)
+        if result and (selection := graphs._selected_graphs(s, actor, pid, str(graph_release_id), None)):
+            # project_gaps only knows the text-derived fallback. Edited and newly
+            # created questions can have a different permanent ID in this snapshot.
+            from .graph_review_identity import review_selection
+
+            tree, root = selection
+            ref = tree.find(pid, root, "graphs", graph_key)
+            if not ref:
+                raise _missing()
+            record = tree.record(ref)
+            if record.get("project_id") != pid or record.get("graph_key") != graph_key:
+                raise _missing()
+            identities = review_selection(service, s, pid, record)["gap_ids"]
+            for name, projected in result[2].items():
+                if name not in identities:
+                    raise _missing()
+                projected.gap_id = identities[name]
+        cache[key] = result
     data = cache[key]
     if not data:
         raise _missing()
@@ -140,7 +159,14 @@ def _input_fingerprint(question, evidence, evaluator, config):
 
 def matches_model_inputs(service, s, actor, pid, receipt, gap, supporting, items, config):
     """Only reuse a current assessment for the same ordered, checked model inputs."""
-    if receipt["origin"] != "service_model" or receipt["validity"] != "current":
+    return receipt.get("actor_id") == actor.id and same_model_material(
+        service, s, actor, pid, receipt, gap, supporting, items, config)
+
+
+def same_model_material(service, s, actor, pid, receipt, gap, supporting, items, config):
+    """Equal materials alone may veto a second send, never authorize reuse."""
+    if (receipt["origin"] != "service_model" or receipt["validity"] != "current"
+            or receipt["subject"]["gap_key"] != gap.key):
         return False
     question = _question_fingerprint(gap, supporting)
     model = model_fingerprint(config)
@@ -199,6 +225,7 @@ def save_assessment(
     origin: OriginEvent | None = None,
     used_item_ids=None,
     permission_check=None,
+    review_context=None,
 ):
     """Register current evidence and derive provenance from the authenticated entry point."""
     service.require(s, actor, pid, "knowledge:edit")
@@ -254,6 +281,7 @@ def save_assessment(
         "question": question,
         "input_scope": pack["scope"],
         "used_evidence": evidence,
+        **({"review_context": review_context} if review_context else {}),
         "supporting": supporting,
     }
     raw = canonical(data).encode()
@@ -531,6 +559,58 @@ def read_assessment(service, actor, pid, assessment_id):
         return _project_receipt(service, s, actor, pid, assessment_id)
 
 
+def _check_write_authority(service, s, actor, pid, receipt):
+    """Recheck at document planning and apply, including after another batch item."""
+    from .assessment_inheritance import _latest_pin, review_index, review_pins
+
+    rid = receipt["assessment_id"]
+    graph, key = (receipt["subject"][field] for field in ("graph_key", "gap_key"))
+    if not _latest_pin(s, pid, graph, key, {"assessment_id": rid}):
+        raise _stale()
+    saved = _stored_receipt(service, s, actor, pid, rid)
+    aid = saved["input_scope"].get("analysis_set_id")
+    if not aid:
+        return
+    if receipt["origin"] == "service_model" and receipt["actor_id"] != actor.id:
+        raise _stale()
+    graphs = BusinessGraphService(service)
+    selected = graphs._selected_graphs(s, actor, pid, None, aid)
+    if not selected:
+        return
+    tree, root = selected
+    ref = tree.find(pid, root, "graphs", graph)
+    if not ref:
+        raise _stale()
+    record = tree.record(ref)
+    gap, _ = _receipt_question(service, s, actor, pid, saved)
+    pin = review_pins(review_index(tree, pid, root), record).get("assessment_pins", {}).get(key)
+    if (not gap.gap_id or record.get("gap_ids", {}).get(key) != gap.gap_id
+            or key in record.get("gap_judgments", {}) or key in record.get("gap_invalidations", {})
+            or (pin and pin["assessment_id"] == rid and (pin.get("history_only") or pin.get("expanded_inputs")))):
+        raise _stale()
+    if receipt["origin"] == "service_model":
+        from .graph_gap_review import GapReview, gap_model_config, prepare
+        from .graph_review_comparison import context_hash
+
+        config = gap_model_config(service, actor, pid, background=True, session=s)
+        form = GapReview(analysis_set_id=aid, graph_key=graph, gap_ids=[gap.gap_id])
+        prepared = prepare(graphs, s, actor, pid, form, config)
+        item = prepared[2].get(key)
+        if not item or saved.get("review_context") != context_hash(item, gap.gap_id, prepared[0][key][:3]):
+            raise _stale()
+        effective = []
+        _current_refs(service, s, actor, pid, saved["used_evidence"], effective=effective)
+        index = prepared[3][key]
+        for name, pos in index.inputs.items():
+            if pos >= len(effective):
+                raise _stale()
+            source = effective[pos]
+            if (source["scope_relation"] != "root" or source["source_scope"].get("analysis_set_id") != aid
+                    or (source["document_revision_id"], source.get("section_revision_id")) != index.revisions[name]
+                    or source.get("quote") != index.excerpts[pos]):
+                raise _stale()
+
+
 def require_current_assessment(service, s, actor, pid, assessment_id, *, target=None, current=True):
     receipt = _project_receipt(service, s, actor, pid, assessment_id)
     if current and (
@@ -539,6 +619,8 @@ def require_current_assessment(service, s, actor, pid, assessment_id, *, target=
         or receipt["answerability"] != "answerable"
     ):
         raise _stale()
+    if current:
+        _check_write_authority(service, s, actor, pid, receipt)
     if target is not None:
         keys = ("document_revision_id", "section_revision_id", "content_sha256", "composite_content_fingerprint")
         if not any(all(ref.get(field) == target.get(field) for field in keys) for ref in receipt["evidence_refs"]):
