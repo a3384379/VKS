@@ -85,6 +85,40 @@ def plan(prepared, config, *, legacy=False):
     return result
 
 
+def prior_deliveries(s, pid, initial, run):
+    """Keep implicit batches and evidence continuations out of paid inputs.
+
+    A default batch becomes an explicit list internally during resume. Only
+    the user's original selection can authorize a deliberate re-evaluation.
+    """
+    from .evaluation_dispatch import legacy_deliveries
+    from .graph_review_dispatch import billing_cursors, delivered, delivery_signature, pending_slots
+
+    if run.scope["gap_ids"] and not run.evidence_binding:
+        return set()
+    graph = run.scope["graph_key"]
+    identities = initial[1]["gap_ids"]
+    requests = {k: item for k, item in initial[2].items() if identities[k] in run.plan}
+    signatures = {delivery_signature(graph, identities[k], k, item): identities[k] for k, item in requests.items()}
+    matches = {signatures[value] for value in delivered(s, pid, set(signatures))}
+    matches.update(legacy_deliveries(s, pid, run.scope["analysis_set_id"], graph, requests, identities))
+    if not matches:
+        return set()
+    # Never turn an intervening charge or an uncertain send into a routine
+    # skip. The original plan must report the conflict at its normal fence.
+    current = billing_cursors(s, pid, graph, matches)
+    pending = pending_slots(s, pid, graph)
+    duplicates = set()
+    for identity, cursor in current.items():
+        key = run.bindings.get(identity, {}).get("gap_key", run.intent.get("prepared_keys", {}).get(identity))
+        expected = run.bindings.get(identity, run.evidence_binding or {}).get(
+            "billing_cursor", run.preparation_cursors.get(identity, ...))
+        if cursor == expected and not any(k in pending for k in (
+                None, sha(canonical([graph, identity])), sha(canonical([graph, key])))):
+            duplicates.add(identity)
+    return duplicates
+
+
 def pause(run, identity, error, *, include_current=True):
     if not run.operation_id or identity not in run.plan or not error.retryable:
         return

@@ -146,3 +146,23 @@ test("a local evidence failure isolates one graph, loss of access stops planning
   await assert.rejects(plan(), /access/);
   assert.deepEqual(calls, [body, other, body]);
 });
+
+test("a queue distinguishes previously evaluated questions from empty graphs", async () => {
+  const calls = [], skipped = [];
+  const implicit = { ...body, gap_ids: [] };
+  const other = { ...implicit, operation_id: "empty", graph_key: "g2" };
+  const responses = [
+    { operation_status: { scope_match: true, status: "no_work", operation_id: body.operation_id,
+      gap_blockers: { one: "already_evaluated", two: "already_evaluated" } } },
+    { operation_status: { scope_match: true, status: "no_work", operation_id: "empty" } },
+  ];
+  const { prepareReviewQueue } = client(responses, calls, {});
+  const queue = await prepareReviewQueue("p", [implicit, other], () => true, (request, message) => {
+    skipped.push({ request, message });
+  });
+  assert.deepEqual(queue, []);
+  assert.deepEqual(calls, [implicit, other]);
+  assert.equal(skipped.length, 1);
+  assert.equal(skipped[0].request, implicit);
+  assert.match(skipped[0].message, /2 个问题.*已有评估记录.*单独选题/);
+});

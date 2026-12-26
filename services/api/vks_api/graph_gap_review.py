@@ -24,14 +24,15 @@ from .business_graph_contracts import (
 )
 from .business_graph_gap_ai import evaluate_gap_materials, gap_model_config
 from .business_graph_overview import gap_overview
-from .business_graph_supplements import GraphSupplements, _key
+from .business_graph_supplements import GraphSupplements
 from .business_graphs import graph_gap_key, missing, review_evidence
 from .chatgpt_plan import studio_plan
 from .graph_gap_rules import Rule, Witness, branch_conflicts, find_conflict, rejection
 from .graph_proofs import compact, proof_keys, proof_map
-from .graph_review_citations import CitationIndex, ReplyRejected, resolve
+from .graph_review_citations import CitationIndex, ReplyRejected, proof_passages, resolve
 from .graph_review_resume import claim, pause, plan, recovery_status
 from .graph_review_sources import aligned_sources, anchor_key
+from .graph_review_supplements import context_chapters, linked_materials
 from .models import Entity, Idempotency, Revision
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError
@@ -82,7 +83,7 @@ def submit(authoring, actor, pid, form):
 
     from .graph_review_dispatch import billing_cursors
     from .graph_review_resume import pending
-    from .graph_review_sources import same_chapter
+    from .graph_review_sources import write_equivalence
     from .integration_sync import bind_write_target
     from .service import canonical, sha
 
@@ -111,11 +112,7 @@ def submit(authoring, actor, pid, form):
         def source(row):
             return s.get(Revision, str(row.document_revision_id)), s.get(Revision, str(row.section_revision_id))
 
-        def equivalent(ref, claim, doc, section):
-            if ref.claim != claim:
-                return False
-            previous_doc, previous_section = source(ref)
-            return same_chapter(previous_doc, doc, previous_section, section)
+        equivalent = write_equivalence(graphs, s, actor, pid, choices)
 
         existing = [refs[k] for k in gap.evidence_keys]
         additions, locators = {}, []
@@ -133,7 +130,7 @@ def submit(authoring, actor, pid, form):
                 continue
 
             # Renamed keys and strictly equivalent chapters do not add proof.
-            if any(equivalent(ref, row.claim, doc, section) for ref in existing):
+            if any(equivalent(ref, row) for ref in existing):
                 continue
             new_evidence = True
             existing.append(row)
@@ -184,42 +181,6 @@ def submit(authoring, actor, pid, form):
     with graphs.reading.db() as s:
         result = find_gap(overview(graphs, s, actor, pid, form), form)
     return result, intent.get("operation_id"), dispatch
-
-
-def linked_materials(graphs, s, actor, pid, graph, targets, choices, config, record):
-    """Resolve only the linked question and its readable children at the current revision."""
-    supplements = GraphSupplements(graphs)
-    refs = supplements.review_links(s, actor, pid, graph, targets, choices, record)
-    blocked = set()
-    sources = supplements._visible_sources(s, actor, pid, refs)
-    result = {}
-    for ref in refs:
-        source = sources.get(_key(ref))
-        if not source:
-            blocked.add(ref.gap_key)
-            continue
-        _, doc, anchor = source
-        if choices.get(doc.entity_id) != doc.id:
-            continue
-        ordered, visible = supplements._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
-        if anchor.id not in visible:
-            blocked.add(ref.gap_key)
-            continue
-        for section in supplements._gap_sections(ordered, anchor):
-            if section.id not in visible:
-                blocked.add(ref.gap_key)
-                continue
-            if not (excerpt := supplements._model_excerpt(section)):
-                continue
-            if not all(supplements._may_send(s, pid, row, config["allow_source"]) for row in (doc, section)):
-                blocked.add(ref.gap_key)
-                continue
-            citation = GraphEvidenceInput(
-                key="supp_" + UUID(section.id).hex, document_revision_id=doc.id, section_revision_id=section.id,
-                content_sha256=section.content_sha256, claim="关联补充资料",
-            )
-            result.setdefault(ref.gap_key, []).append((citation, excerpt))
-    return result, blocked
 
 
 class PreparedReview(NamedTuple):
@@ -293,7 +254,13 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
     moved = aligned_sources(graphs, s, actor, pid, choices, candidates) if candidates else {}
     current.update(moved)
     target_kinds = {g.key: g.target_kind for g in items.values()}
-    linked, blocked = linked_materials(graphs, s, actor, pid, graph, targets, choices, config, record) if targets else ({}, set())
+    linked, blocked, unresolved = linked_materials(
+        graphs, s, actor, pid, graph, targets, choices, config, record, current,
+    ) if targets else ({}, set(), set())
+    for key in unresolved:
+        stale.add(key)
+        problems[key] = "无法完整核对补充资料的问题、页面及子章节，请检查原关联和当前适用范围。"
+    blocked.update(unresolved)
     changed = set()
     readable = review_evidence(graphs, s, actor, pid, choices, record, current, changed=changed)
     selected_ids = set(choices.values())
@@ -386,6 +353,12 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         )):
             blocked.add(key)
             continue
+        associated = {(str(c.document_revision_id), str(c.section_revision_id)) for c, _ in linked.get(key, ())}
+        pairs = dict.fromkeys(index.revisions.values())
+        if len(pairs) != len(index.excerpts):
+            blocked.add(key)
+            continue
+        restricted_ids = context_chapters(s, pairs, associated)
         context["target_kind"] = target_kinds[key]
         citations[key] = index
         requests[key] = {
@@ -396,6 +369,8 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
             "excerpts": index.excerpts,
             "focus": index.focus,
         }
+        if restricted_ids:
+            requests[key]["context_only"] = restricted_ids
     if len(targets) == 1 and problems:
         key, message = next(iter(problems.items()))
         if key in stale:
@@ -536,7 +511,9 @@ class ReviewRun:
             for gap in module.gaps:
                 if not matches_item(self.bindings, gap):
                     continue
-                if gap.gap_id in self.unfinished and not gap.review_notice:
+                if self.blockers.get(gap.gap_id) == "already_evaluated":
+                    gap.review_notice = "相同输入已有评估记录，未重复调用。请核对历史，确需重评时可单独选题。"
+                elif gap.gap_id in self.unfinished and not gap.review_notice:
                     gap.review_notice = "此前未完成，需单独核对。"
                 if gap.gap_id in self.receipts:
                     gap.review_receipt = self.receipts[gap.gap_id]
@@ -582,8 +559,9 @@ def operation_state(row):
         if datetime.now(UTC) - since >= timedelta(hours=1):
             state = "unconfirmed"
     recovery = recovery_status(data)
+    duplicate = "already_evaluated" in data.get("gap_blockers", {}).values()
     if data.get("no_work"):
-        state, action = "no_work", "none"
+        state, action = "no_work", "inspect_history" if duplicate else "none"
     elif pending_intent(data):
         state, action = "pending", "resume_unsent"
     elif recovery:
@@ -593,7 +571,7 @@ def operation_state(row):
     elif state == "unconfirmed":
         action = "reconcile_usage"
     elif state not in ("written", "satisfied_by_restore"):
-        action = "inspect_history" if sent else "reload_scope"
+        action = "inspect_history" if sent or duplicate else "reload_scope"
     else:
         action = "none"
     return {
@@ -659,6 +637,7 @@ def _replay(graphs, s, actor, pid, form, view, row, run):
     prepared = {}
     run.bindings = authorized_bindings(graphs, s, actor, pid, form, view, data, prepare, prepared=prepared)
     run.unfinished = set(data.get("unfinished", []))
+    run.blockers = dict(data.get("gap_blockers", {}))
     run.receipts = {k: GraphReviewReceipt.model_validate(v) for k, v in review_log(data).items()}
     attach_operation_status(view, row, bindings=run.bindings)
     from .graph_review_resume import check_status
@@ -831,7 +810,8 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
             "completed": True, "reviews": run.public_log(), **run.diagnostic_fields(terminal=True), **run.pause_fields(),
             "unfinished": sorted(run.unfinished | {g.gap_id for m in result.modules for g in m.gaps if g.review_notice}),
         }
-        if not run.receipts and not run.restored and not run.plan and not run.blockers:
+        if (not run.receipts and not run.restored and not run.plan
+                and set(run.blockers.values()) <= {"already_evaluated"}):
             receipt.response_json = dict(receipt.response_json, no_work=True)
             attach_operation_status(result, receipt)
         elif run.paused or run.diagnostics or run.blockers or run.restored or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
@@ -848,7 +828,7 @@ def _reassess(authoring, actor, pid, form, run):
 
     from .graph_review_binding import context_digest, projection, restoration_digest, restored
     from .graph_review_recovery import historical_decision, recoverable
-    from .graph_review_resume import check_preparation, prepare_visible, stage_plan
+    from .graph_review_resume import check_preparation, prepare_visible, prior_deliveries, stage_plan
     from .knowledge_assessments import model_fingerprint
 
     with graphs.reading.db() as s:
@@ -893,6 +873,8 @@ def _reassess(authoring, actor, pid, form, run):
         if run.intent.get("prepared_policy", policy) != policy:
             raise DomainError("VKS_VERSION_CONFLICT", "原核实模型配置已变化", 412)
         cursors = run.preparation_cursors
+        duplicates = prior_deliveries(s, pid, initial, run)
+        batch_restore = len(run.plan) > 1 and run.expected is None
         for identity, gap in items.items():
             if gap.key in initial[2] or gap.key in initial[-1]:
                 run.bindings.setdefault(identity, {"gap_key": gap.key, "scope_digest": projection(gap),
@@ -908,10 +890,19 @@ def _reassess(authoring, actor, pid, form, run):
                         raise DomainError("VKS_STATE_CONFLICT", "缺少原发送依据，请核对历史用量", 409)
                     entry.update(policy=policy, input_digest=run.plan[identity])
                     run.bindings[identity]["context_digest"] = context_digest(initial, gap.key)
-                if len(run.plan) > 1 and run.expected is None and identity in run.plan and recoverable(initial[1], gap.key):
+                decision = None
+                if ((batch_restore or identity in duplicates) and identity in run.plan
+                        and recoverable(initial[1], gap.key)):
                     decision = historical_decision(graphs, s, actor, pid, form, initial, gap.key)
                     if decision:
                         run.bindings[identity]["restore_digest"] = restoration_digest(initial, config, gap.key, decision)
+                if identity in duplicates:
+                    if decision:
+                        run.bindings[identity]["restore_only"] = True
+                    else:
+                        run.isolate(identity, "already_evaluated")
+                        initial[2].pop(gap.key)
+                        initial[-1][gap.key] = "相同输入已有评估记录，未重复调用。"
         if len(initial[2]) <= 1 and not (initial[2] and initial[-1]):
             batch = None
         else:
@@ -1119,6 +1110,8 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
     if recoverable(original[1], key):
         with graphs.reading.db() as s:
             recovered = historical_decision(graphs, s, actor, pid, form, original, key)
+    if not recovered and run.bindings[identity].get("restore_only"):
+        raise DomainError("VKS_STATE_CONFLICT", "历史核实依据已变化，未再次发送。", 409)
 
     try:
         decisions = {key: recovered} if recovered else evaluate_gap_materials(
@@ -1194,7 +1187,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             if decision["answerability"] == "answerable":
                 diagnostics = {}
                 issue = rejection(item["question"], quotes, target={**item["target"], "menu": original[0][key][1].label},
-                                  missing=item["missing"], passages=index.excerpts,
+                                  missing=item["missing"], passages=proof_passages(item),
                                   conflicts=pair, diagnostics=diagnostics)
                 if issue == "conflict":
                     decision["answerability"] = "conflicting"
@@ -1228,7 +1221,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
 
                     focused = {ref["quote"] for ref in item["focus"]}
                     if (not focused or set(quotes) != focused or key in proof_map(original[1])
-                            or any(r.kind == "measure" for r in requirements(item["question"]))
+                            or any(r.kind in {"measure", "timing"} for r in requirements(item["question"]))
                             or not any(fact.operation and _anchors(item["question"]) & _anchors(line)
                                        for line, fact in facts)):
                         raise error

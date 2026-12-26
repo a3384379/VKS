@@ -6,8 +6,10 @@ from .business_graph_supplements import GraphSupplements
 from .business_graphs import BusinessGraphService
 from .graph_gap_review import GapReview, prepare
 from .graph_review_authority import _receipts
+from .graph_review_citations import proof_passages
 from .graph_review_comparison import context_hash
 from .graph_review_recovery import historical_decision, recoverable
+from .graph_review_supplements import context_chapters, linked_materials
 from .knowledge_assessments import _ref_signature, model_fingerprint
 from .knowledge_evidence import _embed_fingerprint, _selected_scope, validate_evidence_ref
 from .knowledge_views import resolve_view_selection
@@ -97,7 +99,20 @@ def assemble(service, s, actor, pid, aid, release, graph, gap, pack, extras, set
             ref = visible[name]
             chapter = s.get(Revision, str(ref.section_revision_id))
             index.add(name, chapter.id, chapter.content, document=ref.document_revision_id, claim=ref.claim)
+        linked, blocked, unresolved = linked_materials(
+            graphs, s, actor, pid, model, {key}, loaded[2], settings, {}, visible,
+        )
+        if blocked or unresolved:
+            raise _missing()
+        for citation, excerpt in linked.get(key, ()):
+            if citation.key in index.inputs:
+                raise _missing()
+            index.add(citation.key, citation.section_revision_id, excerpt, document=citation.document_revision_id)
         item = {"question": gap.question, "missing": gap.missing_evidence, "target": target, "focus": index.focus}
+        associated = {(str(c.document_revision_id), str(c.section_revision_id)) for c, _ in linked.get(key, ())}
+        restricted = context_chapters(s, dict.fromkeys(index.revisions.values()), associated)
+        if restricted:
+            item["context_only"] = restricted
     allowed = None
     if view:
         _, docs, sections, _ = resolve_view_selection(service, s, actor, pid, {"analysis_set_id": aid, **view})
@@ -127,6 +142,14 @@ def assemble(service, s, actor, pid, aid, release, graph, gap, pack, extras, set
             or sum(len(e["quote"]) for e in items) > 24000):
         raise _missing()
     material = dict(item, key="q1" if autonomous else key, excerpts=[e["quote"] for e in items])
+    # Retrieval cannot turn a pending or foreign chapter into support by
+    # supplying a second excerpt without its heading. Preserve the graph
+    # context hash for comparison and check the extended input on reuse.
+    allowed_pairs = {pair for i, pair in chapters.items() if f"C{i + 1}" not in item.get("context_only", ())}
+    pairs = [(x["source"]["document_revision_id"], x["source"].get("section_revision_id")) for x in items]
+    restricted = context_chapters(s, pairs, allowed_pairs)
+    if restricted:
+        material["context_only"] = restricted
     context = context_hash(item, gap.gap_id, business_scope)
     # A selection counter, pack UUID, retrieval score or unrelated edit is
     # not a new model input. Reauthorize exact sources at every use.
@@ -136,6 +159,16 @@ def assemble(service, s, actor, pid, aid, release, graph, gap, pack, extras, set
     binding = sha(canonical([actor.id, aid, graph, key, context, material, model_fingerprint(settings),
                              [_ref_signature(i["source"]) for i in items], prior, frontier]))
     return MaintenanceInput(items, material, context, binding, menu, prior)
+
+
+def eligible_citations(saved, built):
+    from .assessment_diagnostics import _selected_quotes
+
+    selected = _selected_quotes(saved)
+    if selected is None or len(selected) != len(built.items):
+        return False
+    restricted = built.material.get("context_only", ())
+    return all(not quotes or f"C{i}" not in restricted for i, quotes in enumerate(selected, 1))
 
 
 def latest_for_reuse(service, s, actor, pid, aid, graph, gap):
@@ -194,10 +227,11 @@ def validate_document_receipt(service, s, actor, pid, aid, subject, gap, receipt
         built = assemble(service, s, actor, pid, aid, release, graph, question, pack, pack["items"],
                          config, view=view, autonomous=autonomous)
         if (not built or built.prior.get("gap_judgments") or built.prior["status"] == "已核实"
-                or built.context != saved["review_context"] or not matches_model_inputs(
+                or built.context != saved["review_context"] or not eligible_citations(saved, built)
+                or not matches_model_inputs(
                     service, s, actor, pid, receipt, question, supporting, built.items, config)):
             return False
-        passages = built.material["excerpts"]
+        passages = proof_passages(built.material)
         target = {**built.material["target"], "menu": built.menu}
     else:
         # An external receipt belongs to its submitting actor. Do not open their
@@ -217,7 +251,31 @@ def validate_document_receipt(service, s, actor, pid, aid, subject, gap, receipt
             if any(r["document_revision_id"] not in docs or r.get("section_revision_id") not in sections
                    for r in [*sources, *supporting]):
                 return False
-        passages = [r["quote"] for r in sources]
-        passages.extend(s.get(Revision, str(visible[k].section_revision_id)).content for k in required)
+        # A named historical graph can authorize only its own linked supplements.
+        # Do not open the external actor's private retrieval package.
+        selected = _selected_quotes(saved)
+        # A graph-material quote needs an authorized question subtree, not just
+        # a direct supporting pointer. Derive it from the same named graph.
+        from .graph_material import graph_evidence
+
+        linked = set()
+        if any(graph_evidence(s.get(Revision, r["document_revision_id"])) for r in sources):
+            loaded = graphs._load(s, actor, pid, release, graph, include_impacts=True)
+            if not loaded:
+                return False
+            links, blocked, unresolved = linked_materials(
+                graphs, s, actor, pid, loaded[4].graph, {key}, loaded[2], {"allow_source": False}, {}, visible,
+            )
+            if blocked or unresolved:
+                return False
+            linked = {(str(c.document_revision_id), str(c.section_revision_id)) for c, _ in links.get(key, ())}
+        pairs = [(r["document_revision_id"], r.get("section_revision_id")) for r in sources]
+        pairs.extend((str(visible[k].document_revision_id), str(visible[k].section_revision_id)) for k in required)
+        restricted = context_chapters(s, pairs, linked)
+        if any(quotes and f"C{i}" in restricted for i, quotes in enumerate(selected, 1)):
+            return False
+        texts = [r["quote"] for r in sources]
+        texts.extend(s.get(Revision, str(visible[k].section_revision_id)).content for k in required)
+        passages = proof_passages({"excerpts": texts, "context_only": restricted})
     return not rejection(question.question, [q["quote"] for q in receipt["quotes"]],
                          missing=question.missing_evidence, target=target, passages=passages)

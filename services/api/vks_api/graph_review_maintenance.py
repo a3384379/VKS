@@ -23,6 +23,7 @@ from .service import DomainError, canonical, sha
 from .versioning.graphs import update_graph_workspace
 
 log = logging.getLogger(__name__)
+_STORAGE_ERRORS = {"VKS_OBJECT_CORRUPT", "VKS_STORAGE_ERROR", "VKS_INTEGRITY_ERROR"}
 
 
 def _owner(service, s, pid):
@@ -49,7 +50,7 @@ def _busy(s, pid, record):
 
 
 def _business_error(exc, counts, n=1):
-    if exc.code not in {"VKS_INVALID_EVIDENCE", "VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND",
+    if exc.code not in {"VKS_INVALID_EVIDENCE", "VKS_EVIDENCE_STALE", "VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND",
                         "VKS_CONTENT_PRUNED", "VKS_FORBIDDEN", "VKS_INVALID_SCOPE"}:
         raise exc
     counts[exc.code] += n
@@ -98,7 +99,7 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy, *, audit=No
             prepared = prepare(graphs, s, actor, pid, form, config)
         except DomainError as exc:
             # A stale or inaccessible question may block a multi-question prepare.
-            if exc.code in {"VKS_OBJECT_CORRUPT", "VKS_STORAGE_ERROR"}:
+            if exc.code in _STORAGE_ERRORS:
                 raise
             if len(group) > 1:
                 for key in group:
@@ -128,7 +129,7 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy, *, audit=No
                 if audit is not None:
                     _summarize(audit, counts, record, key, reasons, comparisons)
             except DomainError as exc:
-                if audit is not None and exc.status in (403, 404, 409, 412, 422):
+                if audit is not None and exc.status in (403, 404, 409, 412, 422) and exc.code not in _STORAGE_ERRORS:
                     unavailable(key, exc.code)
                     continue
                 _business_error(exc, counts)
@@ -176,6 +177,8 @@ def _audit_active(graphs, s, actor, pid, aid, record, keys, counts, audit):
             visible = {g.key for m in view.modules if m.graph_key == graph for g in m.gaps if visible_judgment(g)}
             prepared = prepare(graphs, s, actor, pid, form, config, view=view)
         except DomainError as error:
+            if error.code in _STORAGE_ERRORS:
+                raise
             if len(group) > 1:
                 groups.extend((k,) for k in reversed(group))
                 continue
@@ -195,6 +198,8 @@ def _audit_active(graphs, s, actor, pid, aid, record, keys, counts, audit):
                 _summarize(audit, counts, record, key, reasons, comparisons)
             except (DomainError, KeyError, ValueError) as error:
                 code = getattr(error, "code", "invalid_binding")
+                if code in _STORAGE_ERRORS:
+                    raise
                 _summarize(audit, counts, record, key, [code], [])
                 counts["comparison_unavailable"] += 1
                 counts["incomplete"] += 1
@@ -333,7 +338,7 @@ def _fault(counts, exc):
             counts["deferred"] += 1
             counts["lock_conflict"] += 1
             return
-        if exc.code in {"VKS_OBJECT_CORRUPT", "VKS_STORAGE_ERROR"}:
+        if exc.code in _STORAGE_ERRORS:
             counts["storage_error"] += 1
     counts["errors"] += 1
     counts["incomplete"] += 1

@@ -116,7 +116,7 @@ def inheritance_view(before, after):
     paths = ReviewContext(before)
     for gap in before.gaps:
         if re.search(r"日期|哪[天日年月]|几[年月日号点]|年月日|时间|时刻|先后|顺序|何时|时长|耗时|早于|晚于|间隔|金额|数量|次数", gap.question) or any(
-            req.kind == "measure" for req in requirements(gap.question)
+            req.kind in {"measure", "timing"} for req in requirements(gap.question)
         ):
             protected.add(gap.target_key)
             for edge in paths.paths.get(gap.target_key, ()):

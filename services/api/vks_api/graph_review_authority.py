@@ -82,7 +82,7 @@ def _legacy_origin(s, tree, pid, aid, record, key, source_ref, *, observed=None)
     return None
 
 
-def _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts):
+def _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts, *, orders=None):
     """A release bounds a receipt from below. An observed pin bounds it from above."""
     from .models import Release
     from .versioning.models import CommitChange, ProjectCommit
@@ -90,8 +90,10 @@ def _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts):
     observed = {}
     sequence = _legacy_origin(s, tree, pid, aid, record, key, source_ref, observed=observed)
     pending = {rid for rid, _ in receipts}
+    if orders is not None:
+        orders.update(dict.fromkeys(pending, "order_unproven"))
     graph = record["graph_key"]
-    releases = select(ProjectCommit.sequence, Release.root_hash).select_from(Artifact).join(
+    releases = select(Artifact.id, ProjectCommit.sequence, Release.root_hash).select_from(Artifact).join(
         Release, Release.id == Artifact.snapshot_id,
     ).join(
         ProjectCommit, ProjectCommit.id == Release.commit_id,
@@ -101,14 +103,28 @@ def _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts):
         # An ambiguous original write cannot authorize a repair. A receipt
         # based on a snapshot that already selected the same decision still
         # proves a later verdict, even if the first write cannot be located.
+        refs = {}
         if observed:
-            for seq, root in s.execute(releases.distinct()):
-                ref = tree.find(pid, root, "graphs", graph)
+            for rid, seq, root in s.execute(releases):
+                if root not in refs:
+                    refs[root] = tree.find(pid, root, "graphs", graph)
+                ref = refs[root]
                 if ref in observed and observed[ref] <= seq:
-                    return "later_receipt"
-        return "order_unproven"
-    if s.scalar(releases.where(ProjectCommit.sequence >= sequence).limit(1)):
-        return "later_receipt"
+                    if orders is None:
+                        return "later_receipt"
+                    orders[rid] = "later_receipt"
+                    pending.remove(rid)
+        return "later_receipt" if len(pending) < len(receipts) else "order_unproven"
+    # Resolve all receipts against a single immutable history walk. A later
+    # verdict blocks recovery, even if another receipt can be proved earlier.
+    later = set(s.scalars(releases.where(ProjectCommit.sequence >= sequence)))
+    if later:
+        if orders is None:
+            return "later_receipt"
+        orders.update(dict.fromkeys(later, "later_receipt"))
+        pending -= later
+        if not pending:
+            return "later_receipt"
     changes = select(CommitChange.after_ref, ProjectCommit.root_hash).join(
         ProjectCommit, ProjectCommit.id == CommitChange.commit_id,
     ).where(CommitChange.project_id == pid, CommitChange.collection == "workspace",
@@ -127,11 +143,20 @@ def _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts):
         if (source.get("project_id") != pid or source.get("graph_key") != graph
                 or source.get("revision_id") != entry.get("revision_id")
                 or source.get("gap_ids", {}).get(key) != record["gap_ids"][key]):
-            return "order_unproven"
+            if orders is None:
+                return "order_unproven"
+            pending.remove(rid)
+            continue
+        if orders is not None:
+            orders[rid] = "before"
         pending.remove(rid)
         if not pending:
-            return None
-    return "order_unproven"
+            break
+    if later:
+        return "later_receipt"
+    if pending or (orders is not None and "order_unproven" in orders.values()):
+        return "order_unproven"
+    return None
 
 
 def review_origin(marker, graph, key):
@@ -147,7 +172,7 @@ def review_origin(marker, graph, key):
     return group[key] if isinstance(group[key], dict) else {}
 
 
-def authority_block(s, tree, root, pid, aid, record, key, source_ref, *, receipts=None):
+def authority_block(s, tree, root, pid, aid, record, key, source_ref, *, receipts=None, legacy_orders=None):
     """Bind the marker to the original commit, not just an equal graph payload."""
     from .versioning.models import CommitChange, ProjectCommit
 
@@ -157,7 +182,9 @@ def authority_block(s, tree, root, pid, aid, record, key, source_ref, *, receipt
     marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
     origin = review_origin(marker, graph, key)
     if origin is None:
-        return _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts) if receipts else None
+        if receipts:
+            return _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts, orders=legacy_orders)
+        return None
     if (origin.get("analysis_set_id") != aid or origin.get("binding") != _binding(record, key)
             or type(origin.get("sequence")) is not int or not 0 < origin["sequence"] < 2**63
             or not origin.get("frontier")):
@@ -187,5 +214,7 @@ def authority_block(s, tree, root, pid, aid, record, key, source_ref, *, receipt
         if ([sha(canonical(r)) for r in original] != observed or sha(canonical(original)) != origin["frontier"]):
             return "order_unproven"
     if origin["frontier"] != sha(canonical(receipts)):
-        return "later_receipt" if receipts else "order_unproven"
+        # A digest-only marker also changes when a prior receipt disappears.
+        # Only a verified subset above proves that new receipts were added.
+        return "later_receipt" if receipts and "observed" in origin else "order_unproven"
     return None

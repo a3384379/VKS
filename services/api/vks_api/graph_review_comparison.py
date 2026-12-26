@@ -2,7 +2,7 @@
 
 from .assessment_diagnostics import _selected_quotes
 from .business_graph_contracts import VerdictComparison
-from .graph_review_authority import _legacy_block, _receipts, authority_block, review_origin
+from .graph_review_authority import _receipts, authority_block, review_origin
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     _authorize_receipt_inputs,
@@ -17,9 +17,9 @@ from .service import DomainError, canonical, sha
 from .versioning.graphs import GRAPH_WORKSPACE
 
 
-def _order(s, tree, pid, aid, prior, key, ref, origin, pair, blocked):
+def _order(origin, pair, blocked, legacy_orders):
     if origin is None:
-        return _legacy_block(s, tree, pid, aid, prior, key, ref, [pair]) or "before"
+        return legacy_orders.get(pair[0], "order_unproven")
     if blocked == "order_unproven":
         return "order_unproven"
     if not blocked:
@@ -49,6 +49,49 @@ def _pins(proof, prepared, key):
     old = {p["key"]: p for p in proof.get("supplements", ())}
     pins = {p["key"]: p for p in prepared.supplements.get(key, ())}
     return old, pins, {k for k in old.keys() | pins.keys() if old.get(k) != pins.get(k)}
+
+
+def _retrieval_limits(service, s, actor, pid, aid, record):
+    """Explain missing inputs only from the exact authorized maintenance checkpoint."""
+    from .knowledge_evidence import _pack_payload
+    from .knowledge_maintenance_models import KnowledgeMaintenanceRun
+
+    receipt = record["receipt"]
+    if (receipt["origin"] != "service_model" or receipt.get("actor_id") != actor.id
+            or not receipt.get("run_id")):
+        return []
+    run = s.get(KnowledgeMaintenanceRun, receipt["run_id"])
+    if not run or (run.project_id, run.owner_id, run.analysis_set_id) != (pid, actor.id, aid):
+        return []
+    matches = [step.get("pack_id") for step in run.checkpoint_json.get("steps", ())
+               if step.get("assessment_id") == receipt["assessment_id"] and step.get("action") == "reevaluate"
+               and step.get("state") == "completed"]
+    if len(matches) != 1 or not matches[0]:
+        return []
+    try:
+        pack = _pack_payload(service, s, actor, pid, matches[0])
+    except DomainError as exc:
+        # An inaccessible auxiliary record cannot describe historical limits.
+        if exc.status not in (403, 404):
+            raise
+        return []
+    items = pack.get("items", [])
+    if (pack.get("pack_id") != matches[0] or pack.get("scope") != record["input_scope"]
+            or pack.get("truncated") is not True or [i.get("source") for i in items] != record["used_evidence"]
+            or any(i.get("quote") != i["source"].get("quote") for i in items)):
+        return []
+    # Never pass through arbitrary text from an archived pack.
+    limits = ("result_limit", "response_budget", "scan_budget", "index_unavailable")
+    return ["retrieval_truncated", *(k for k in limits if k in pack.get("stop_reasons", ()))]
+
+
+def _same_verdict(verdict, proof, index):
+    if (verdict["answerability"] != proof["answerability"] or verdict["reason"] != proof["reason"]
+            or [q["quote"] for q in verdict["quotes"]] != proof["quotes"]
+            or len(verdict["evidence_refs"]) != len(proof["members"])):
+        return False
+    return all((ref["document_revision_id"], ref.get("section_revision_id")) == index.revisions.get(member)
+               for ref, member in zip(verdict["evidence_refs"], proof["members"], strict=True))
 
 
 def _compare(service, s, actor, pid, aid, item, index, proof, identity, rid, order, context, unproven):
@@ -81,29 +124,51 @@ def _compare(service, s, actor, pid, aid, item, index, proof, identity, rid, ord
         # A verbatim match in a different chapter, or across split spans, is not coverage.
         if member in unproven or not any(quote in text for text in spans.get(index.revisions.get(member), [])):
             absent.append(i)
-    covered = sum(k not in unproven and index.excerpts[pos] in spans.get(index.revisions[k], [])
-                  for k, pos in index.inputs.items())
+    covered = 0
+    partial = False
+    for key, pos in index.inputs.items():
+        if key in unproven:
+            continue
+        fragments = spans.get(index.revisions[key], [])
+        if index.excerpts[pos] in fragments:
+            covered += 1
+        elif any(text and text in index.excerpts[pos] for text in fragments):
+            partial = True
     if absent:
         reasons.append("quotes_missing")
     if unproven or list(index.inputs) != proof["inputs"]:
         reasons.append("graph_inputs_changed")
     if covered != len(index.inputs):
         reasons.append("inputs_incomplete")
+        if partial:
+            reasons.append("partial_chapter")
+        reasons.extend(_retrieval_limits(service, s, actor, pid, aid, record))
     if (receipt["origin"] != "service_model" or receipt["evaluator_version"] != EVALUATOR_VERSION):
         reasons.append("different_evaluator")
     # A complete set of passages is necessary but legacy packs do not attest
     # which target and paths were sent. Never infer equivalence from quote counts.
-    if record.get("review_context") != context:
+    if not record.get("review_context"):
         reasons.append("context_unproven")
+    elif record["review_context"] != context:
+        reasons.append("context_changed")
     if covered == len(index.inputs):
-        expected = [(index.revisions[k], index.excerpts[pos]) for k, pos in index.inputs.items()]
+        expected = list(dict.fromkeys((index.revisions[k], index.excerpts[pos]) for k, pos in index.inputs.items()))
         actual = [((e["document_revision_id"], e.get("section_revision_id")), e.get("quote")) for e in effective]
-        if list(dict.fromkeys(expected)) != actual:
+        if expected != actual:
             reasons.append("ordered_inputs_changed")
+            if len(actual) > len(expected):
+                reasons.append("additional_inputs")
+            if list(dict.fromkeys(row for row in actual if row in expected)) != expected:
+                reasons.append("inputs_reordered")
+    # A different conclusion is meaningful only for comparable inputs. A
+    # partial or unrelated negative cannot demonstrate a contradiction.
+    comparable = not reasons
+    if comparable and not _same_verdict(receipt, proof, index):
+        reasons.append("verdict_differs")
     return VerdictComparison(
         assessment_id=rid, graph_release_id=record["graph_release_id"], order=order,
         answerability=receipt["answerability"], validity=current["validity"],
-        comparable=not reasons, reasons=list(dict.fromkeys(reasons)),
+        comparable=comparable, reasons=list(dict.fromkeys(reasons)),
         receipt_inputs=len(sources), required_inputs=len(index.inputs), covered_inputs=covered,
         quote_count=len(proof["quotes"]), missing_quotes=absent,
     ), sha(canonical([record["question"], receipt.get("model_config_fingerprint"),
@@ -114,19 +179,24 @@ def context_hash(item, identity, business_scope):
     # A step alone does not identify the page, package, or default scenario.
     # Avoid selection counters and unrelated document IDs in the reuse key.
     title, menu, default_scenario = business_scope
-    return sha(canonical(["graph-context-v2", identity, title, menu.model_dump(mode="json"), default_scenario,
-                          item["question"], item["missing"], item["target"], item["focus"]]))
+    values = ["graph-context-v2", identity, title, menu.model_dump(mode="json"), default_scenario,
+              item["question"], item["missing"], item["target"], item["focus"]]
+    if item.get("context_only"):
+        values.append({"context_only": item["context_only"]})
+    return sha(canonical(values))
 
 
 def compare_all(graphs, s, actor, pid, aid, selected, prior, key, ref, prepared, *, pairs=None, blocked=None,
-                display=None):
+                display=None, legacy_orders=None):
     tree, root = selected
     graph = prior["graph_key"]
     marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
     origin = review_origin(marker, graph, key)
     if pairs is None:
         pairs = _receipts(s, pid, graph, key)
-        blocked = authority_block(s, tree, root, pid, aid, prior, key, ref, receipts=pairs)
+        legacy_orders = {}
+        blocked = authority_block(s, tree, root, pid, aid, prior, key, ref, receipts=pairs,
+                                  legacy_orders=legacy_orders)
     if display is None:
         index, proof = prepared[3][key], prior["gap_judgments"][key]
         _, _, unproven = _pins(proof, prepared, key)
@@ -135,7 +205,7 @@ def compare_all(graphs, s, actor, pid, aid, selected, prior, key, ref, prepared,
     results, groups = [], {}
     context = context_hash(prepared[2][key], prior["gap_ids"][key], prepared[0][key][:3])
     for pair in pairs:
-        order = _order(s, tree, pid, aid, prior, key, ref, origin, pair, blocked)
+        order = _order(origin, pair, blocked, legacy_orders or {})
         result, digest = _compare(graphs.links.service, s, actor, pid, aid, prepared[2][key], index,
                                   proof, prior["gap_ids"][key], pair[0], order, context, unproven)
         result.input_group = groups.setdefault(digest, len(groups) + 1)
@@ -158,13 +228,8 @@ def exact_confirmations(service, s, actor, pid, comparisons, proof, index):
                 or result.answerability != "answerable" or result.validity != "current"):
             return False
         record = _stored_receipt(service, s, actor, pid, str(result.assessment_id))
-        verdict = record["receipt"]
-        if (verdict["reason"] != proof["reason"] or [q["quote"] for q in verdict["quotes"]] != proof["quotes"]
-                or len(verdict["evidence_refs"]) != len(proof["members"])):
+        if not _same_verdict(record["receipt"], proof, index):
             return False
-        for ref, member in zip(verdict["evidence_refs"], proof["members"], strict=True):
-            if (ref["document_revision_id"], ref.get("section_revision_id")) != index.revisions[member]:
-                return False
     return True
 
 
@@ -175,14 +240,15 @@ def assess_authority(graphs, s, actor, pid, aid, selected, record, key, ref, pre
 
     tree, root = selected
     pairs = _receipts(s, pid, record["graph_key"], key)
-    blocked = authority_block(s, tree, root, pid, aid, record, key, ref, receipts=pairs)
+    legacy_orders = {} if comparisons is not None else None
+    blocked = authority_block(s, tree, root, pid, aid, record, key, ref, receipts=pairs, legacy_orders=legacy_orders)
     marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
     origin = review_origin(marker, record["graph_key"], key) or {}
     can_confirm = blocked == "later_receipt" and origin.get("policy") and "observed" in origin
     if comparisons is not None or can_confirm:
         try:
             rows = compare_all(graphs, s, actor, pid, aid, selected, record, key, ref, prepared,
-                               pairs=pairs, blocked=blocked)
+                               pairs=pairs, blocked=blocked, legacy_orders=legacy_orders)
             if comparisons is not None:
                 comparisons.extend(rows)
             service = graphs.links.service
@@ -283,7 +349,7 @@ def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepa
     """Use identical checks for an active question in detail and offline scans."""
     from .graph_gap_rules import rejection
     from .graph_proofs import compact, proof_map
-    from .graph_review_citations import ReplyRejected, resolve
+    from .graph_review_citations import ReplyRejected, proof_passages, resolve
     from .knowledge_assessments import model_fingerprint
 
     if key not in prepared[2]:
@@ -321,6 +387,9 @@ def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepa
         details = {}
         if issue := rejection(item["question"], proof["quotes"], missing=item["missing"],
                               target={**item["target"], "menu": prepared[0][key][1].label},
-                              passages=item["excerpts"], diagnostics=details):
+                              passages=proof_passages(item), diagnostics=details):
             reasons.append(details.get("coverage_issue", issue))
+    if (reasons and not unproven.intersection(proof["members"])
+            and not {"quote_binding", "quote_unresolved", "proof_mismatch"}.intersection(reasons)):
+        reasons.append("original_quotes_located")
     return blocked, reasons, comparisons

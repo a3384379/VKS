@@ -94,6 +94,115 @@ def test_lost_local_receipt_aborts_publication(x, monkeypatch):
     assert x.read()["assessment_state"] == before["assessment_state"]
 
 
+def test_publication_guard_checks_the_entire_answer_not_just_proof_keys(x):
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_review_recovery import guard_regressions
+    from vks_api.service import DomainError
+    from vks_api.versioning.graphs import graph_revision
+
+    direct(x)
+    key = x.read()["key"]
+    graphs = BusinessGraphService(x.s)
+    with x.s.db() as s:
+        tree, root = graphs._selected_graphs(s, x.o, x.pid, None, x.aid)
+        record = tree.record(tree.find(x.pid, root, "graphs", "example"))
+        graph = graph_revision(x.s, s, x.pid, record).graph
+        analysis, _ = graphs.reading.baseline(s, x.o, x.pid, analysis_set_id=x.aid, graph=True)
+        choices, _ = graphs.reading.selections(s, analysis, None)
+        for field in ("inputs", "members", "quotes", "reason", "supplements"):
+            modified = deepcopy(record)
+            modified["gap_judgments"][key][field] = [] if field != "reason" else "其他判断"
+            if field == "supplements":
+                modified["gap_judgments"][key][field] = [graph.evidence[0].model_dump(mode="json")]
+            args = (graphs, s, x.o, x.pid, choices, graph, graph, record, modified)
+            with pytest.raises(DomainError) as error:
+                guard_regressions(*args, (), ())
+            assert error.value.details["reason"] == "verification_regression"
+            guard_regressions(*args, {key}, ())
+
+
+def test_publication_guard_protects_supplement_members_and_accepts_equivalent_revisions(x):
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_review_recovery import guard_regressions
+    from vks_api.service import DomainError
+    from vks_api.versioning.graphs import graph_revision
+
+    from tests.versioning.test_gap_incremental import ANSWER, template, two
+
+    two(x)
+    template(x, [(0, ANSWER)], "first")
+    data(x.review(gap_ids=[x.read()["gap_id"]]))
+    g = x.read()
+    assert g["status"] == "已核实"
+    key = g["key"]
+    calls = len(x.calls)
+    graphs = BusinessGraphService(x.s)
+
+    def selected(s):
+        tree, root = graphs._selected_graphs(s, x.o, x.pid, None, x.aid)
+        return tree.record(tree.find(x.pid, root, "graphs", "example"))
+
+    with x.s.db() as s:
+        prior = selected(s)
+    template(x, [(1, "审核完成后通过短信通知用户。")], "second")
+    with x.s.db() as s:
+        current = selected(s)
+        old = prior["gap_judgments"][key]
+        new = current["gap_judgments"][key]
+        assert old["supplements"] != new["supplements"] and old["quotes"] == new["quotes"]
+        before, after = (graph_revision(x.s, s, x.pid, row).graph for row in (prior, current))
+        analysis, _ = graphs.reading.baseline(s, x.o, x.pid, analysis_set_id=x.aid, graph=True)
+        choices, _ = graphs.reading.selections(s, analysis, None)
+
+        def check(record):
+            guard_regressions(graphs, s, x.o, x.pid, choices, before, after, prior, record, (), ())
+
+        check(current)
+        for damage in ("drop", "digest", "claim", "wrong_source", "rename", "duplicate"):
+            proposed = deepcopy(current)
+            judgment = proposed["gap_judgments"][key]
+            pin = judgment["supplements"][0]
+            if damage == "drop":
+                del judgment["supplements"]
+            elif damage == "digest":
+                pin["content_sha256"] = "0" * 64
+            elif damage == "claim":
+                pin["claim"] += "已改写"
+            elif damage == "wrong_source":
+                other = after.evidence[0].model_dump(mode="json")
+                for field in ("document_revision_id", "section_revision_id", "content_sha256"):
+                    pin[field] = other[field]
+            elif damage == "rename":
+                for field in ("inputs", "members"):
+                    judgment[field] = ["different" if name == pin["key"] else name for name in judgment[field]]
+                pin["key"] = "different"
+            else:
+                judgment["supplements"].append(pin)
+            with pytest.raises(DomainError) as error:
+                check(proposed)
+            assert error.value.details["reason"] == "verification_regression"
+    assert x.read()["status"] == "已核实" and len(x.calls) == calls
+
+
+@pytest.mark.parametrize("error, status", [("VKS_EVIDENCE_STALE", 412), ("VKS_INTEGRITY_ERROR", 422)])
+def test_stale_review_isolated_from_storage_failure(x, monkeypatch, error, status):
+    from vks_api import graph_review_maintenance
+    from vks_api.service import DomainError
+
+    direct(x)
+    lose_decision(x, x.read()["key"])
+    calls = len(x.calls)
+
+    def unavailable(*args, **kwargs):
+        raise DomainError(error, "unavailable", status)
+
+    monkeypatch.setattr(graph_review_maintenance, "prepare", unavailable)
+    result = graph_review_maintenance.reconcile_reviews(x.s, apply=True)
+    assert result[error] == 1
+    assert result["errors"] == result.get("storage_error", 0) == int(error == "VKS_INTEGRITY_ERROR")
+    assert not result["restored"] and x.read()["status"] == "待验证" and len(x.calls) == calls
+
+
 @pytest.mark.parametrize("fault", [None, "identity", "scope", "archive", "busy", "uncertain"])
 def test_model_free_batch_recovery(x, fault):
     from vks_api.graph_review_maintenance import reconcile_reviews

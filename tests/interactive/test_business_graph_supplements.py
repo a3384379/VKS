@@ -228,9 +228,11 @@ def test_effective_status_updates_in_scenario_and_overview_with_reader_permissio
     assert bind(first, "pending.md")["linked_gaps"] == 1
     assert refresh() == ("待补资料", original_open, 0)
 
-    answer = "审批通过后回写同一笔原实收单。"
+    answer = "Visible question requires writing back to the original payment after approval."
     confirmed = supplement_release(pilot, {
-        "confirmed.md": header + gap(pending["key"], "已核实").replace("人工记录，保留待验证。", answer),
+        "confirmed.md": header + gap(pending["key"], "已核实").replace(
+            "人工记录，保留待验证。", answer + "\n审批通过后回写同一笔原实收单。",
+        ),
     })
     result = bind(confirmed, "confirmed.md")
     assert result["linked_gaps"] == 1, result["unmatched"]
@@ -245,6 +247,9 @@ def test_effective_status_updates_in_scenario_and_overview_with_reader_permissio
     assert assessment.preflight_coverage(owner, pid, [work])
     assert assessment.save_coverage(owner, pid, [work], {work.key: {
         "sufficient": True, "reason": "已说明回写条件", "quote": "原文没有这句话",
+    }}) == 0
+    assert assessment.save_coverage(owner, pid, [work], {work.key: {
+        "sufficient": True, "reason": "原文存在但未对应问题主语", "quote": "审批通过后回写同一笔原实收单。",
     }}) == 0
     assert assessment.save_coverage(owner, pid, [work], {work.key: {
         "sufficient": True, "reason": "已有可引用内容", "quote": answer,
@@ -300,7 +305,7 @@ def test_coverage_reopens_only_when_the_assessed_gap_inputs_change(pilot, monkey
     release_id = graph["release_id"]
     pid = pilot["raw"]["project_id"]
     owner = pilot["owner"]
-    answer = "审批通过后回写同一笔原实收单。"
+    answer = "Visible question requires writing back to the original payment after approval."
     source = supplement_release(pilot, {
         "answer.md": manifest("example", release_id, graph["release_no"], graph["menu"]["page_ref"])
         + gap(pending["key"], "待验证").replace("人工记录，保留待验证。", answer),
@@ -383,11 +388,12 @@ def test_coverage_reopens_only_when_the_assessed_gap_inputs_change(pilot, monkey
         )
 
     monkeypatch.setattr(assessment, "_may_send", sending_policy)
-    [restricted] = assessment.coverage_work(owner, pid, **work_scope)
-    assert restricted.key != replacement.key and len(restricted.inputs) == len(replacement.inputs) - 1
-    assert assessment.save_coverage(owner, pid, [restricted], decision(restricted)) == 1
+    # A partially sendable subtree is not a new input to bill or approve.
     assert assessment.coverage_work(owner, pid, **work_scope) == []
-    assert assessment.coverage_work(owner, pid, **work_scope, allow_source=True) == [replacement]
+    assert not assessment.preflight_coverage(owner, pid, [replacement])
+    assert assessment.save_coverage(owner, pid, [replacement], decision(replacement)) == 0
+    assert assessment.coverage_work(owner, pid, **work_scope, allow_source=True) == []
+    assert statuses() == ("已核实",) * 3
 
 
 def test_ai_reports_missing_information_and_omits_confidential_material(pilot):

@@ -22,11 +22,41 @@ def prepare_reviews(graphs, s, actor, pid, choices, before, after, prior, propos
             old, new = proof_map(prior), proof_map(proposed)
             for gap in pins.keys() - keep.keys():
                 if (old.get(gap) == new.get(gap) and gap not in proposed.get("gap_judgments", {})
+                        and gap not in prior.get("gap_invalidations", {}) and gap not in proposed.get("gap_invalidations", {})
                         and prior.get("gap_ids", {}).get(gap)
                         and prior["gap_ids"][gap] == proposed["gap_ids"].get(gap)):
                     lost_pins.add(gap)
     guard_regressions(graphs, s, actor, pid, choices, before, after, prior, proposed, resolved, lost_pins)
     return updates
+
+
+def _same_answer(previous, proposed, equivalent):
+    """Only a complete, ordered, authorized rebind may rename a review input."""
+    from .business_graph_contracts import GraphEvidenceInput
+
+    if any(previous.get(k) != proposed.get(k) for k in ("answerability", "quotes", "reason")):
+        return False
+    old, new = previous.get("supplements", ()), proposed.get("supplements", ())
+    if old == new:
+        return all(previous.get(k) == proposed.get(k) for k in ("inputs", "members"))
+    if len(old) != len(new):
+        return False
+    rename = {}
+    for left, right in zip(old, new, strict=True):
+        try:
+            source, target = (GraphEvidenceInput.model_validate(ref) for ref in (left, right))
+        except ValueError:
+            return False
+        if (source.key in rename or source.key not in previous["inputs"]
+                or (source.key != target.key and any(
+                    ref.key != "supp_" + ref.section_revision_id.hex for ref in (source, target)))
+                or not equivalent(source, target)):
+            return False
+        rename[source.key] = target.key
+    inputs = proposed.get("inputs", ())
+    return (len(inputs) == len(set(inputs)) and all(
+        [rename.get(k, k) for k in previous[field]] == proposed.get(field) for field in ("inputs", "members")
+    ))
 
 
 def guard_regressions(graphs, s, actor, pid, choices, before, after, prior, proposed, resolved, lost_pins):
@@ -40,8 +70,11 @@ def guard_regressions(graphs, s, actor, pid, choices, before, after, prior, prop
     # An existing key alone does not preserve the members of a proof or its
     # question. An explicit replacement is checked separately by the writer.
     lost = {k for k, proof in old.items() if not set(proof_keys(proof)) <= set(proof_keys(new.get(k)))}
-    lost.update(k for k, d in judgments.items() if d["answerability"] == "answerable"
-                and active.get(k, {}).get("answerability") != "answerable")
+    # Two quotes can share a single proof key. Keeping the key and an
+    # answerable flag must not conceal a dropped quote or a reordered binding.
+    equivalent = write_equivalence(graphs, s, actor, pid, choices)
+    lost.update(k for k, d in judgments.items() if k not in resolved and d["answerability"] == "answerable"
+                and not _same_answer(d, active.get(k, {}), equivalent))
     prior_ids = prior.get("gap_ids", {})
     lost.update(k for k in old.keys() | judgments.keys() if prior_ids.get(k)
                 and prior_ids[k] != proposed.get("gap_ids", {}).get(k))
@@ -61,7 +94,7 @@ def guard_regressions(graphs, s, actor, pid, choices, before, after, prior, prop
         pins = {r["key"]: r for r in decision.get("supplements", ())}
         inputs = set(decision.get("inputs", ())) | set(scopes[key][1]) | set(proof_keys(old.get(key)))
         required = inputs - pins.keys()
-        if not required or pins.keys() & right.keys() or not required <= left.keys() & right.keys():
+        if not inputs or not required <= left.keys() & right.keys():
             continue
         # Independently project through the read path. Repeating the publish
         # predicate would miss a regression in that predicate itself.
@@ -88,7 +121,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     """Follow only the uninterrupted archived decision. Never search past a newer verdict."""
     from .business_graph_generation import retained_gap_proofs, review_contexts
     from .graph_gap_rules import rejection
-    from .graph_review_citations import ReplyRejected, resolve
+    from .graph_review_citations import ReplyRejected, proof_passages, resolve
     from .graph_review_history import HISTORY_LIMIT
     from .versioning.graphs import graph_revision
 
@@ -97,8 +130,14 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
             diagnostics[reason] += 1
 
     _, record, requests, citations, supplements, _ = prepared
-    if key in supplements:
-        return skip("supplement")
+    extended = key in supplements
+    if extended:
+        skip("supplement")
+        # A new child chapter can explain why a historical receipt was
+        # incomplete. Inspect it only for read-only comparisons. No model
+        # operation, preview or writer may reuse the old judgment.
+        if comparisons is None:
+            return None
     if not recoverable(record, key):
         return skip("history")
     identity = record.get("gap_ids", {}).get(key)
@@ -106,7 +145,9 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     index = citations[key]
     if list(record.get("gap_ids", {}).values()).count(identity) != 1:
         return skip("ambiguous_identity")
-    if not identity or event["inputs"] != list(index.inputs):
+    extra = {p["key"] for p in supplements.get(key, ())}
+    original = [name for name in index.inputs if name not in extra]
+    if (not identity or not original or event["inputs"] != original or not extra <= index.inputs.keys()):
         return skip("inputs_changed")
     aid = str(form.analysis_set_id)
     selected = graphs._selected_graphs(s, actor, pid, None, aid)
@@ -125,7 +166,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     current = graph_revision(service, s, pid, record).graph
     scope = review_contexts(current).get(key)
     refs = {r.key: r for r in current.evidence}
-    if not scope or not set(index.inputs) <= refs.keys():
+    if not scope or not set(original) <= refs.keys() or extra & refs.keys():
         return skip("missing_input")
     chain = [current]
     for _ in range(HISTORY_LIMIT):
@@ -139,7 +180,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
                 or graph.default_scenario_key != current.default_scenario_key or review_contexts(graph).get(key) != scope):
             return skip("scope_changed")
         sources = {r.key: r for r in graph.evidence}
-        if any(k not in sources or not equivalent(sources[k], refs[k]) for k in index.inputs):
+        if any(k not in sources or not equivalent(sources[k], refs[k]) for k in original):
             return skip("source_changed")
         chain.append(graph)
         decision = prior.get("gap_judgments", {}).get(key)
@@ -153,7 +194,8 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     proof = proof_map(prior).get(key)
     if (decision["answerability"] != "answerable" or decision.get("supplements")
             or decision["inputs"] != event["inputs"] or not decision.get("members")
-            or compact(decision["members"]) != proof or not decision.get("quotes")):
+            or compact(decision["members"]) != proof or not decision.get("quotes")
+            or len(decision["quotes"]) != len(decision["members"]) or not set(decision["members"]) <= set(original)):
         return skip("proof_mismatch")
     source_ref = record["previous_graph_ref"]
     blocked = assess_authority(graphs, s, actor, pid, aid, selected, prior, key, source_ref, prepared,
@@ -167,8 +209,12 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     origin = review_origin(marker, form.graph_key, key) or {}
     if blocked:
         skip(blocked)
-    if origin.get("policy") and origin["policy"] != model_fingerprint(gap_model_config(service, actor, pid, session=s)):
-        return skip("model_changed")
+    policy_changed = origin.get("policy") and origin["policy"] != model_fingerprint(
+        gap_model_config(service, actor, pid, session=s))
+    if policy_changed:
+        skip("model_changed")
+        if comparisons is None:
+            return None
     if any(key not in retained_gap_proofs(g, current, {key: proof}, session=s, equivalent=equivalent)
            for g in chain[1:]):
         return skip("proof_changed")
@@ -180,9 +226,11 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
         return skip("quote_unresolved")
     details = {}
     issue = rejection(item["question"], decision["quotes"], target={**item["target"], "menu": current.menu.label},
-                      passages=index.excerpts, missing=item["missing"], diagnostics=details)
+                      passages=proof_passages(item), missing=item["missing"], diagnostics=details)
+    if comparisons is not None and (issue or blocked or extended or policy_changed):
+        skip("original_quotes_located")
     if issue:
         if details.get("coverage_issue"):
             skip("missing_" + details["coverage_issue"])
         return skip("conflict" if issue == "conflict" else "coverage")
-    return None if blocked else dict(decision)
+    return None if blocked or extended or policy_changed else dict(decision)

@@ -14,7 +14,13 @@ const checks: Record<string, string> = {
   missing_unsupported_quote: "引文不足", quote_unresolved: "引文无法唯一定位",
   inputs_changed: "原判断输入有变化", supplement: "补充材料需单独核实", quote_binding: "引文归属有变化",
   before: "早于原判断", later_receipt: "晚于原判断", order_unproven: "先后待核对",
-  model_changed: "模型策略已变化", model_unavailable: "模型设置不可用", context_unproven: "目标上下文未证实",
+  model_changed: "模型策略已变化", model_unavailable: "模型设置不可用", context_unproven: "原回执缺少复核上下文",
+  context_changed: "复核上下文不一致", partial_chapter: "部分必需章节只包含片段",
+  retrieval_truncated: "当次检索有截断记录", result_limit: "达到结果条数上限", response_budget: "达到响应预算上限",
+  scan_budget: "达到检索扫描上限", index_unavailable: "检索索引不可用",
+  original_quotes_located: "原引文在当前章节均可定位，证据绑定一致",
+  additional_inputs: "当次输入包含额外片段", inputs_reordered: "必需原文的排列顺序不同",
+  verdict_differs: "结论、理由或引文绑定与原判断不同",
   quotes_missing: "未覆盖全部原引文", inputs_incomplete: "未覆盖全部输入", graph_inputs_changed: "图谱输入有变化",
   scope_changed: "问题范围变化", binding_unproven: "回执绑定待核对", sources_unproven: "来源待核对",
   different_evaluator: "核实方式不同", answerable: "可回答", insufficient: "依据不足",
@@ -85,17 +91,7 @@ function ReceiptDetails({ project, analysis, graph, id, gapKey, verified, receip
       ? "原判断之后已有其他核实回执，请核对后续判断及其依据。"
       : "无法证明历史判断与其他回执的先后顺序。"}{!verified && "已阻止自动恢复。"}</p>}
     {recovery.length > 0 && <p>{recovery.map(key => checks[key] ?? key).join(" · ")}</p>}
-    {verdicts.length > 0 && <>
-      <p>共 {verdicts.length} 份独立回执。相同输入组表示问题指纹、模型配置与片段文本一致，不能据此认定重复扣费。</p>
-      <ol>{verdicts.map(v => <li key={v.assessment_id}>
-        <strong>{checks[v.order]} · {checks[v.answerability]} · {checks[v.validity]} · {v.comparable ? "可对比" : "未证明可比"}</strong>
-        <div>核实编号 {v.assessment_id} · 输入组 {v.input_group}（{v.receipt_inputs} 段）</div>
-        <div>原图谱版 {v.graph_release_id}</div>
-        <div>完整输入覆盖 {v.covered_inputs}/{v.required_inputs} · 原引文覆盖 {v.quote_count - v.missing_quotes.length}/{v.quote_count}</div>
-        {v.missing_quotes.length > 0 && <div>未覆盖的原引文序号 {v.missing_quotes.join("、")}</div>}
-        <small>{v.reasons.map(key => checks[key] ?? key).join(" · ")}</small>
-      </li>)}</ol>
-    </>}
+    {verdicts.length > 0 && <VerdictDetails verdicts={verdicts} />}
     {!result && !blocked && !verdicts.length && !recovery.length &&
       <p>当前缺少可核对的历史依据，请检查原判断与现有材料。</p>}
     {result && <>
@@ -115,5 +111,20 @@ function ReceiptDetails({ project, analysis, graph, id, gapKey, verified, receip
             <small> · 当前章节 {row.current_section_revision_id}</small>}
         </li>)}</ol>
       </>}
+  </>;
+}
+
+export function VerdictDetails({ verdicts }: { verdicts: Verdict[] }) {
+  return <>
+    <p>共 {verdicts.length} 份独立回执。相同输入组表示问题指纹、模型配置与片段文本一致，不能据此认定重复扣费。</p>
+    <p>按当次输入核对。一个章节可以对应多个证据绑定。仅包含部分原文的回执无法证明两次判断相互矛盾。</p>
+    <ol>{verdicts.map(v => <li key={v.assessment_id}>
+      <strong>{checks[v.order]} · {checks[v.answerability]} · {checks[v.validity]} · {v.comparable ? "输入可比" : "输入未证实可比"}</strong>
+      <div>核实编号 {v.assessment_id} · 输入组 {v.input_group}（{v.receipt_inputs} 段）</div>
+      <div>原图谱版 {v.graph_release_id}</div>
+      <div>完整输入覆盖 {v.covered_inputs}/{v.required_inputs} 项绑定 · 当次输入可核对原引文 {v.quote_count - v.missing_quotes.length}/{v.quote_count} 条</div>
+      {v.missing_quotes.length > 0 && <div>未能核对的原引文序号 {v.missing_quotes.join("、")}</div>}
+      <small>{v.reasons.map(key => checks[key] ?? key).join(" · ")}</small>
+    </li>)}</ol>
   </>;
 }

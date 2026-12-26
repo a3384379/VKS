@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 
 from sqlalchemy import select
 
@@ -12,7 +13,7 @@ from .document_change_sets import ChangeSetService
 from .document_embeds import document_embeds, may_have_embeds
 from .document_references import _index_data, _visible_endpoints, _visible_reference, body_hash
 from .documents import DocumentService
-from .graph_review_citations import ReplyRejected
+from .graph_review_citations import ReplyRejected, proof_passages
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
@@ -81,6 +82,7 @@ class MaintenanceExecutor:
         self.job_id = job_id
         self.attempt = attempt
         self.last_claim = None
+        self.review_budget_exhausted = False
 
     def _fence(self, s, *, lock=False):
         from .jobs import current_actor
@@ -108,8 +110,8 @@ class MaintenanceExecutor:
     def _validate_job(self, s):
         self._fence(s)
 
-    def _change(self, fn):
-        with self.service.db() as s:
+    def _change(self, fn, session=None):
+        with nullcontext(session) if session is not None else self.service.db() as s:
             job, run, actor, config = self._fence(s, lock=True)
             checkpoint = dict(run.checkpoint_json)
             result = fn(s, job, run, actor, config, checkpoint)
@@ -276,12 +278,14 @@ class MaintenanceExecutor:
 
         self._change(save)
 
-    def _claim_model(self, item, input_fingerprint):
+    def _claim_model(self, item, input_fingerprint, session=None):
         def claim(s, job, run, actor, config, checkpoint):
             calls = dict(checkpoint.get("evaluation_calls", {}))
             if item in calls and checkpoint.get("retry_item") != item:
                 return calls[item] if calls[item] != "inflight" else None
             if not _root_budget(s, run, "model_calls", config.limits.max_model_calls, 1):
+                if session is not None:
+                    self.review_budget_exhausted = True
                 return None
             if checkpoint.get("retry_item") == item:
                 del checkpoint["retry_item"]
@@ -294,7 +298,7 @@ class MaintenanceExecutor:
             checkpoint["evaluation_input_sha256"] = input_fingerprint
             return True
 
-        return self._change(claim)
+        return self._change(claim, session)
 
     def _current_subject(self, s, actor, pid, aid, selected):
         """An edited graph may contain gaps absent from its original source release."""
@@ -439,7 +443,10 @@ class MaintenanceExecutor:
                                                supporting, items, settings):
                             foreign = current["actor_id"] != actor.id
                             suppressed = legacy and not foreign
-                            reusable = not foreign and saved.get("review_context") == context
+                            from .maintenance_evidence import eligible_citations
+
+                            reusable = (not foreign and saved.get("review_context") == context
+                                        and eligible_citations(saved, built))
             if not built:
                 self._record_step(_step("reevaluate", "skipped", code="GRAPH_RECOVERY_AVAILABLE"))
                 return None
@@ -447,7 +454,7 @@ class MaintenanceExecutor:
             def validate(verdict, quotes):
                 if verdict == "answerable" and rejection(
                     material["question"], quotes, missing=material["missing"],
-                    target={**material["target"], "menu": menu}, passages=material["excerpts"],
+                    target={**material["target"], "menu": menu}, passages=proof_passages(material),
                 ):
                     raise ReplyRejected("insufficient_support", "引文未完整覆盖问题或与业务条件冲突")
 
@@ -477,14 +484,18 @@ class MaintenanceExecutor:
                 persist_pack(self.service, s, actor, pid, pack)
                 pack_id = pack["pack_id"]
             call_key = sha(canonical(subject))
-            permit = self._claim_model(call_key, fingerprint)
-            if permit is None:
-                self._record_step(_step("reevaluate", "waiting_input", code="MODEL_CALL_LIMIT_OR_INTERRUPTED"))
-                return None
-            if isinstance(permit, str):
-                # A checkpoint ID alone is not proof of the latest authorized input.
-                self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_INPUT_CHANGED"))
-                return None
+            dispatches = []
+
+            def reserve(session, usage_id):
+                # Count only actual reservations, in the same transaction as
+                # the delivery guard. Cached reads never consume a task slot.
+                phase = dispatches[-1].phase
+                key = call_key if phase == "original" else call_key + ".correction"
+                permit = self._claim_model(key, fingerprint, session)
+                if permit is not True:
+                    code = "ASSESSMENT_INPUT_CHANGED" if isinstance(permit, str) else "MODEL_CALL_LIMIT_OR_INTERRUPTED"
+                    raise DomainError("VKS_BUDGET_EXCEEDED", "维护调用额度不足或原调用未完成", 409,
+                                      {"reason": code})
 
             def recheck(session, principal):
                 if inputs(session, principal)[3] != built:
@@ -498,6 +509,8 @@ class MaintenanceExecutor:
             decision = evaluate_gap_materials(
                 self.service, actor, pid, [material],
                 preflight=preflight,
+                on_dispatch=dispatches.append,
+                on_reserved=reserve,
                 expected_config=settings,
                 dispatch_context=("maintenance", [aid, graph_key, gap.key], fingerprint,
                                   sha(canonical([graph_key, identity_key])), checked_gap.gap_id, cursor),
@@ -527,6 +540,7 @@ class MaintenanceExecutor:
                     raise DomainError("VKS_EVIDENCE_STALE", "模型配置已变化", 412)
 
                 def confirm(session, final_gap, evidence, items):
+                    dispatches[-1].require_current(session)
                     recheck(session, principal)
                     if list(items.values()) != eligible:
                         raise DomainError("VKS_EVIDENCE_STALE", "保存前模型输入已变化", 412)
@@ -545,7 +559,7 @@ class MaintenanceExecutor:
                     review_context=context,
                 )
                 rid = receipt["assessment_id"]
-                checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], call_key: rid}
+                checkpoint["evaluation_calls"] = {**checkpoint.get("evaluation_calls", {}), call_key: rid}
                 checkpoint["assessment_ids"] = [*checkpoint.get("assessment_ids", []), rid]
                 checkpoint["steps"] = [
                     *checkpoint.get("steps", []),
@@ -555,8 +569,13 @@ class MaintenanceExecutor:
 
             return self._change(install)
         except DomainError as error:
+            reason = error.details.get("reason")
+            if reason == "input_already_evaluated":
+                self._record_step(_step("reevaluate", "skipped", code="INPUT_ALREADY_EVALUATED", pack_id=pack_id))
+                return None
             if error.code in WAIT_CODES or error.code == "VKS_BUDGET_EXCEEDED":
-                self._record_step(_step("reevaluate", "waiting_input", code=error.code, pack_id=pack_id))
+                code = reason if reason in {"ASSESSMENT_INPUT_CHANGED", "MODEL_CALL_LIMIT_OR_INTERRUPTED"} else error.code
+                self._record_step(_step("reevaluate", "waiting_input", code=code, pack_id=pack_id))
                 return None
             raise
 
@@ -975,7 +994,7 @@ class MaintenanceExecutor:
                 return self._complete(state="waiting_input", code="NO_VISIBLE_GRAPH_ISSUE")
             decisions = []
             conflicting = False
-            for issue in issues:
+            for position, issue in enumerate(issues):
                 try:
                     assessment = self._assessment(pid, aid, actor, config, scope, view, origin, issue)
                 except ReplyRejected:
@@ -983,6 +1002,13 @@ class MaintenanceExecutor:
                         raise
                     self._record_step(_step("reevaluate", "waiting_input", code="MODEL_REPLY_INVALID"))
                     continue
+                if auto and self.review_budget_exhausted:
+                    # A correction may use the last slot. Resume on the first
+                    # unsent phase, even when this was the last question.
+                    offset = self.batch_start + position
+                    self._change(lambda s, j, r, a, c, state, start=offset:
+                                 state.update(next_offset=start, pending_review=True))
+                    break
                 if assessment and assessment["validity"] == "current":
                     if assessment["answerability"] == "conflicting":
                         conflicting = True
@@ -1000,7 +1026,7 @@ class MaintenanceExecutor:
                 from .knowledge_graph_notes import graph_plan
 
                 plan = graph_plan(self, actor, pid, aid, scope, origin, issues, decisions, _markdown_text)
-            if plan is None and auto and not offset:
+            if plan is None and auto and not offset and not self.review_budget_exhausted:
                 from .knowledge_document_review import document_plan
 
                 with self.reader.db() as s:
@@ -1022,7 +1048,7 @@ class MaintenanceExecutor:
                 )
 
             def remember(s, job, row, principal, policy, state):
-                if auto and not offset and issues and "after_document" not in state:
+                if auto and not offset and not state.get("pending_review") and issues and "after_document" not in state:
                     # A final graph write must not starve the independent document/prototype pass.
                     state["after_document"] = ""
                 state["change_set_id"] = plan["change_set_id"]

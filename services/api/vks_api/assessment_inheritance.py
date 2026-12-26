@@ -58,6 +58,8 @@ def _append_only(old, new, extra):
 
 def carry_receipts(s, before, after, previous, selection, index, *, equivalent=None):
     """Follow only a continuous identity with unchanged assertion and full proof set."""
+    from collections import Counter
+
     from .business_graph_generation import review_contexts, track_gaps
     from .graph_review_sources import same_review_input
 
@@ -67,13 +69,16 @@ def carry_receipts(s, before, after, previous, selection, index, *, equivalent=N
             or before.menu.page_ref != after.menu.page_ref):
         return
     previous_ids = track_gaps(before, before, previous)
+    old_counts = Counter(previous_ids.values())
+    new_counts = Counter(selection["gap_ids"].values())
     old, new = review_contexts(before), review_contexts(after)
     prior, current = proof_map(previous), proof_map(selection)
     left, right = ({e.key: e for e in graph.evidence} for graph in (before, after))
     for key, pin in pins.items():
-        if (key not in old or key not in new
-                or not selection["gap_ids"].get(key)
-                or selection["gap_ids"][key] != previous_ids.get(key)
+        identity = selection["gap_ids"].get(key)
+        if (key not in old or key not in new or not identity or identity != previous_ids.get(key)
+                or old_counts[identity] != 1 or new_counts[identity] != 1
+                or key in previous.get("gap_invalidations", {}) or key in selection.get("gap_invalidations", {})
                 or prior.get(key) != current.get(key)
                 or key in selection.get("gap_judgments", {})):
             continue
@@ -222,7 +227,10 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
         if not all(service._visible_revision(s, actor, pid, s.get(Revision, key))
                    for pair in pin.get("mapped_revisions", ()) for key in pair[2:]):
             return None
-        return dict(receipt, validity=pin["validity"])
+        # Old frozen pins may only contain the provenance flag. A stale
+        # association can never be promoted by a contradictory cached status.
+        historical = pin.get("history_only") or pin.get("expanded_inputs")
+        return dict(receipt, validity="stale" if historical else pin["validity"])
     except DomainError as error:
         if error.status not in (403, 404):
             raise
