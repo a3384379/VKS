@@ -48,7 +48,7 @@ def resolve_schema(value: object, document: dict, seen: tuple[str, ...] = ()) ->
     }
 
 
-def build() -> dict:
+def build(*, write=True) -> dict:
     catalog = json.loads((CONTRACTS / "mcp_tools.json").read_text())
     for tool in catalog["tools"]:
         tool["outputSchema"] = resolve_schema(tool["outputSchema"], catalog)
@@ -142,8 +142,9 @@ def build() -> dict:
                 extend_job_enums(child)
 
     extend_job_enums(catalog)
-    destination = CONTRACTS / "mcp_tools.resolved.json"
-    destination.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
+    if write:
+        destination = CONTRACTS / "mcp_tools.resolved.json"
+        destination.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
     return catalog
 
 
