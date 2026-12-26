@@ -383,6 +383,16 @@ class MaintenanceExecutor:
         if "collect_evidence" not in config.actions:
             self._record_step(_step("collect_evidence", "skipped", code="NO_CURRENT_ASSESSMENT"))
             return None
+        if "reevaluate" in config.actions:
+            from .graph_review_dispatch import pending_slots
+
+            with self.reader.db() as s:
+                pending = pending_slots(s, pid, graph_key)
+            if None in pending:
+                raise DomainError("VKS_STATE_CONFLICT", "历史请求范围不明确，已停止模型复核。", 409)
+            if any(sha(canonical([graph_key, key])) in pending for key in (gap.gap_id, gap.key) if key):
+                self._record_step(_step("reevaluate", "waiting_input", code="REVIEW_DELIVERY_PENDING"))
+                return None
         prompt = f"{gap.question} {gap.missing_evidence}" if autonomous else gap.question
         request = EvidenceCollect(
             analysis_set_id=aid,

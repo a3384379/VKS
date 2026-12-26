@@ -49,6 +49,43 @@ def _busy(s, pid, record):
             if (reason := blocked.get(None) or blocked.get(sha(canonical([graph, value]))))}
 
 
+def _isolated_keys(s, pid, record, busy):
+    """Permit offline history validation only for known, inactive delivery barriers."""
+    from .graph_review_dispatch import pending_slots
+
+    graph = record["graph_key"]
+    if not busy or None in pending_slots(s, pid, graph):
+        return set()
+    # An in-flight row may be hidden under a stronger uncertain_send veto.
+    # Do not race it, or supersede a journaled response awaiting reconciliation.
+    protected = set()
+    for row in s.scalars(select(Idempotency).where(
+        Idempotency.project_id == pid,
+        Idempotency.operation.in_(("graph.gaps.inflight", "graph.gaps.uncertain", "evaluation.maintenance")),
+    )):
+        meta = row.response_json
+        if row.operation == "graph.gaps.inflight":
+            protected.add(row.key)
+        elif row.operation == "evaluation.maintenance":
+            if meta.get("state") in ("unconfirmed", "response_unavailable"):
+                protected.add(meta.get("graph_slot"))
+        else:
+            attempt = s.get(Idempotency, meta["attempt_id"]) if meta.get("attempt_id") else None
+            if (not attempt or attempt.project_id != pid or attempt.actor_id != row.actor_id
+                    or attempt.key != f"{row.id}:{meta.get('attempt')}"
+                    or meta.get("state") != "unconfirmed"
+                    or meta.get("graph_key") != graph
+                    or (not meta.get("gap_id") or row.payload_hash != sha(canonical([graph, meta["gap_id"]])))
+                    or any(meta.get(k) != attempt.response_json.get(k)
+                           for k in ("operation_id", "graph_key", "gap_id", "generation", "input_digest"))
+                    or attempt.operation != "graph.gaps.attempt" or attempt.payload_hash != row.key
+                    or attempt.response_json.get("state") != "unconfirmed"
+                    or attempt.response_json.get("response_state", "legacy") not in ("legacy", "unavailable")):
+                protected.add(row.payload_hash)
+    return {k for k, reason in busy.items() if reason == "uncertain_send" and not any(
+        sha(canonical([graph, value])) in protected for value in (k, record["gap_ids"][k]))}
+
+
 def _business_error(exc, counts, n=1):
     if exc.code not in {"VKS_INVALID_EVIDENCE", "VKS_EVIDENCE_STALE", "VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND",
                         "VKS_CONTENT_PRUNED", "VKS_FORBIDDEN", "VKS_INVALID_SCOPE"}:
@@ -216,7 +253,7 @@ def _audit_active(graphs, s, actor, pid, aid, record, keys, counts, audit):
                 counts["incomplete"] += 1
 
 
-def _apply(graphs, pid, aid, record, approved, links, backfill=None):
+def _apply(graphs, pid, aid, record, approved, links, backfill=None, *, isolated_history=False):
     """Fence the selection and repeat authorization and evidence checks under the writer lock."""
     service = graphs.links.service
     with GraphGenerator(graphs)._write_session(pid) as s:
@@ -233,6 +270,10 @@ def _apply(graphs, pid, aid, record, approved, links, backfill=None):
             if normalized.get("gap_ids") != backfill or _busy(s, pid, normalized):
                 return 0, 0
         busy = _busy(s, pid, record)
+        if isolated_history:
+            if links or backfill or not approved.keys() <= _isolated_keys(s, pid, record, busy):
+                return 0, 0
+            busy = {}
         checked = _inspect(graphs, s, actor, pid, aid, record, approved, Counter(), busy)
         index = review_index(tree, pid, root)
         fresh = history_links(service, s, actor, pid, record, index, exclude=busy) if links else {}
@@ -355,10 +396,13 @@ def _fault(counts, exc):
     counts["incomplete"] += 1
 
 
-def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None, expected_analysis_set_id=None, repair_identities=False, compare=False):
+def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None, expected_analysis_set_id=None, repair_identities=False, compare=False,
+                      isolated_history=False):
     """Rebuild each plan from authorized live selections. Do not dispatch a model."""
     from .knowledge_assessments import ASSESSMENT_KIND
 
+    if isolated_history and (not project_id or repair_identities or (apply and not expect_plan)):
+        raise ValueError("Isolated history requires a project and a matching plan for writes")
     if compare and (apply or repair_identities):
         raise ValueError("Receipt comparison is a separate read-only scan")
     audit = [] if compare else None
@@ -446,13 +490,25 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                                 continue
                             plans.append((pid, aid, record, {}, {}, ids))
                         continue
-                    keys, anomalies = _candidates(record, counts)
+                    if isolated_history:
+                        totals = Counter()
+                        keys, anomalies = _candidates(record, totals)
+                        counts["questions_checked"] += totals["questions_checked"]
+                    else:
+                        keys, anomalies = _candidates(record, counts)
                     pins = review_pins(index, record).get("assessment_pins", {})
                     probe = record.get("previous_graph_ref") and any(
                         (graph, k) in subjects and k not in pins and k not in record.get("gap_judgments", {})
                         for k in record.get("gap_ids", {}))
                     active = [k for k, d in record.get("gap_judgments", {}).items()
                               if compare and d.get("answerability") == "answerable" and d.get("members") and d.get("quotes")]
+                    if isolated_history:
+                        isolated = _isolated_keys(s, pid, record, _busy(s, pid, record))
+                        counts["bound_isolated_questions"] += len(isolated)
+                        keys = [key for key in keys if key in isolated]
+                        counts["candidates"] += len(keys)
+                        counts["anomalies"] += len(anomalies & isolated)
+                        probe, active = False, []
                     if keys or probe or active:
                         pending.append((record, keys, probe, anomalies, active))
         except DomainError as exc:
@@ -470,6 +526,9 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                 with graphs.reading.db() as s:
                     actor = _owner(service, s, pid)
                     busy = _busy(s, pid, record)
+                    if isolated_history:
+                        eligible = _isolated_keys(s, pid, record, busy)
+                        busy = {k: "selection_changed" for k in keys if k not in eligible}
                     for key, reason in busy.items():
                         if reason == "inflight" and (key in keys or probe):
                             waiting_slots[pid].add(sha(canonical([record["graph_key"], record["gap_ids"][key]])))
@@ -495,7 +554,8 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
             finally:
                 capture(pid, baseline)
 
-    digest = sha(canonical(["review-plan-v3", repair_identities, service.owner_id, project_id, roots, plans, dict(counts)]))
+    version = "isolated-history-v1" if isolated_history else "review-plan-v3"
+    digest = sha(canonical([version, repair_identities, service.owner_id, project_id, roots, plans, dict(counts)]))
     counts["blocked"] = max(0, counts["anomalies"] - counts["eligible"] - counts["history_eligible"]
                              - counts["deferred"] - counts["errors"])
     if expect_plan and expect_plan != digest:
@@ -505,7 +565,7 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
         for position, plan in enumerate(plans):
             baseline = counts.copy()
             try:
-                restored, linked = _apply(graphs, *plan)
+                restored, linked = _apply(graphs, *plan, isolated_history=isolated_history)
                 if restored or linked:
                     counts["committed"] += 1
                     counts["verified"] += 1

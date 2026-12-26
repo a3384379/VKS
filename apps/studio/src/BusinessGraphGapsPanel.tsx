@@ -41,6 +41,7 @@ const targetKinds: Record<GraphGapItem["target_kind"], string> = {
 const modes = {
   todo: "待完善与待生成图谱",
   all: "全部状态",
+  held: "模型发送受限",
   gaps: "有资料缺口",
   unavailable: "暂无可读图谱",
   "no-gaps": "检查未发现缺口",
@@ -134,6 +135,10 @@ function gapsInMode(module: GraphGapModule, mode: Mode, audit?: InspectionRow): 
   const gaps = module.gaps.filter(({ status }) => status !== "已核实");
   switch (mode) {
     case "all": return module.gaps;
+    case "held": {
+      const held = module.gaps.filter(gap => gap.review_hold);
+      return held.length ? held : null;
+    }
     case "unavailable": return module.has_graph ? null : [];
     case "no-gaps": return module.has_graph && !openCount(module) && audit?.complete ? [] : null;
     case "missing": return audit?.counts.graph_missing ? gaps : null;
@@ -300,7 +305,10 @@ function ModuleGaps({
             <li key={gap.gap_id || gap.key}>
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
-              {gap.gap_id && onReview && <button type="button" disabled={disabled}
+              {gap.review_hold && <p>{gap.review_hold === "inflight" ? "本题正在复核，请等待原操作完成。"
+                : gap.review_hold === "unknown_scope" ? "未确认请求的范围不明，已暂停模型复核。"
+                : "本题有历史请求未确认，已隔离模型调用。可查看资料和现有核实结果。"}</p>}
+              {gap.gap_id && onReview && !gap.review_hold && <button type="button" disabled={disabled}
                 title="重新调用当前模型，使用项目 AI 预算" onClick={() => onReview(gap.gap_id!)}>
                 强制复核本题（使用 AI 预算）
               </button>}
@@ -467,7 +475,7 @@ export default function BusinessGraphGapsPanel({
   const [compare, setCompare] = useState(false);
   const [exportRequested, setExportRequested] = useState(false);
   const path = graphOverviewPath(project, scope);
-  const needsFull = !summary || exportRequested || mode === "all" || !!query.trim() ||
+  const needsFull = !summary || exportRequested || mode === "all" || mode === "held" || !!query.trim() ||
     showFindings || !!currentDisclosure;
   const version = `${refreshKey}:${assessmentRevision}:${retry}`;
   const full = useGraphResource<GraphGapOverview>(needsFull ? path : "", retry, version, onRead, path);
@@ -493,7 +501,7 @@ export default function BusinessGraphGapsPanel({
   const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
   const busy = reviewing || workspaceBusy || assessing || savingPreviews || graphRunActive(automatic);
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
-  const canSelect = canUpdate && !dialog && !!onAssess;
+  const canSelect = canUpdate && !dialog && !!onAssess && mode !== "held";
   const choices = overview?.modules ?? [];
   const gapPreviewModule = choices.find((module) => module.graph_key === gapPreview);
   const aiModule = choices.find((module) => module.graph_key === aiTarget);
@@ -590,6 +598,11 @@ export default function BusinessGraphGapsPanel({
         if (!active()) return;
         if (result.operation_status?.status === "rejected")
           skipped.push(module.module_label + " · 已拒绝，保留原回执，未重发");
+        if (result.operation_status?.status === "no_work" && result.operation_status.next_action === "reconcile_usage") {
+          skipped.push(module.module_label + " · 已隔离未确认请求，未发送");
+          done++;
+          continue;
+        }
         if (result.operation_status?.next_action === "reconcile_usage" || result.operation_status?.status === "unconfirmed")
           throw new Error("发送结果未确认，禁止重复提交。");
         if (result.modules.some(row => row.gaps.some(g => g.review_receipt?.outcome === "unconfirmed")))
@@ -631,7 +644,7 @@ export default function BusinessGraphGapsPanel({
   const visibleKeys = modules.map(({ module }) => module.graph_key);
   const hiddenSelected = selected.length - visibleKeys.filter((key) => selection.has(key)).length;
   const showSelectAll = canSelect && visibleKeys.length > 0;
-  const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
+  const showResultCount = mode === "held" || !!(query.trim() || filteredModule || mode !== "todo");
   const shownChecks = modules.reduce((total, row) => total + countChecks(inspection.rows?.get(row.module.graph_key)), 0);
   const pendingReview = modules.reduce((total, row) => total + row.gaps.filter(gap => gap.status === "待验证").length, 0);
   const shownGaps = modules.reduce((total, row) => total + openCount(row.module, row.gaps), 0);
@@ -755,7 +768,7 @@ export default function BusinessGraphGapsPanel({
               {!dialog && tree.roots.length > 0 && <BindingModulePicker label="筛选图谱模块"
                 roots={tree.roots} selected={filteredModule} onSelect={setModuleFilter} />}
               <select aria-label="筛选模块状态" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
-                {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {Object.entries(modes).filter(([key]) => key !== "held" || canUpdate).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
             {canSelect && choices.length > 0 && <div className="graph-gap-selection" role="group" aria-label="已选模块操作">
@@ -810,13 +823,19 @@ export default function BusinessGraphGapsPanel({
               <p>复核操作 {checkpoint.body.operation_id} · 另有 {checkpoint.remaining?.length ?? 0} 张图谱尚未开始</p>
               <button type="button" disabled={busy} onClick={() => void inspectUsage()}>核对用量和回执</button>
               {accounting && accounting.operation_id === checkpoint.body.operation_id && <>
+                {accounting.disposition === "legacy_missing_receipt" && <p>旧版未保存可核对的最终回执，请保留隔离。</p>}
                 {accounting.usage_attempts?.map(item => <p key={item.attempt_id}>
                   {item.phase === "original" ? "首次核实" : "补充核对"} · {item.attempt_id} ·
                   {item.usage_basis === "actual"
                     ? (item.input_tokens === undefined ? " 有用量回执" : ` 输入 ${item.input_tokens}、输出 ${item.output_tokens} Token`)
-                    : item.usage_basis === "estimated" ? ` 预算估算 ${item.budget_tokens === undefined ? "" : item.budget_tokens + " Token"}，实际用量未知`
+                    : item.provider_usage ? " 保留原预算记录" : item.usage_basis === "estimated" ? ` 预算估算 ${item.budget_tokens === undefined ? "" : item.budget_tokens + " Token"}，实际用量未知`
                     : item.usage_basis === "not_sent" ? " 未发送" : " 用量待确认"}
                   {item.attempt_state === "unconfirmed" && " · 结果未确认"}
+                  {item.disposition === "legacy_missing_receipt" && " · 旧版缺少最终回执和上游追踪编号，不能本地恢复"}
+                  {item.disposition === "awaiting_provider" && " · 等待供应商核账，请勿重发"}
+                  {item.disposition === "receipt_requires_validation" && " · 暂未通过本地恢复检查"}
+                  {item.disposition === "metered_without_result" && " · 已核对用量，仍缺少业务结果"}
+                  {item.provider_usage && ` · 供应商输入 ${item.provider_usage.input_tokens}、输出 ${item.provider_usage.output_tokens} Token`}
                   {accounting.recoverable_attempt_ids?.includes(item.attempt_id) &&
                     <button type="button" disabled={busy} onClick={() => void inspectUsage({ restore: item.attempt_id })}>
                       校验并恢复本地回执（不调用模型）
@@ -876,7 +895,8 @@ export default function BusinessGraphGapsPanel({
               <div className="graph-gap-results-header">
                 {showSelectAll && <ScopeCheckbox label="全选当前结果" showLabel
                   keys={visibleKeys} selection={selection} disabled={busy} onToggle={toggleSelection} />}
-                {showResultCount &&
+                {mode === "held" && complete && <p role="status">模型发送受限 {modules.reduce((n, row) => n + row.gaps.length, 0)} 题，含已核实题。核实状态不受影响。</p>}
+                {showResultCount && mode !== "held" &&
                   <p role="status">当前显示 {modules.length} 个模块 · {complete ? `${shownGaps - pendingReview} 处待补资料` : `${shownGaps} 处资料缺口`}{pendingReview > 0 && ` · ${pendingReview} 处待验证`}{!dialog && shownChecks > shownGaps && ` · ${shownChecks} 项待完善`}</p>}
               </div>}
             {!overview.modules.length ? (

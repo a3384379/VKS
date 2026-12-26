@@ -11,6 +11,7 @@ from .service import DomainError
 
 def inventory(graphs, s, actor, pid, aid, selection, counts):
     """Use one selection and one visibility-filtered projection for all questions in this project."""
+    from .graph_review_dispatch import mark_review_holds
     from .reading import review_policy_scope
 
     tree, root = selection
@@ -18,6 +19,7 @@ def inventory(graphs, s, actor, pid, aid, selection, counts):
     with review_policy_scope(s):
         view = gap_overview(graphs, actor, pid, None, aid, session=s, include_checklist=False,
                             coverage_sink=details)
+    mark_review_holds(s, pid, view)
     result = []
     for module in view.modules:
         graph = module.graph_key
@@ -31,6 +33,11 @@ def inventory(graphs, s, actor, pid, aid, selection, counts):
             state = gap.assessment_state
             row = {"project_id": pid, "graph_key": graph, "gap_id": gap.gap_id, "status": gap.status,
                    "checks": list(gap.recovery_checks), "candidates": []}
+            if gap.review_hold:
+                row["review_hold"] = gap.review_hold
+                counts["held_questions"] += 1
+                if gap.status != "已核实":
+                    counts["held_open_questions"] += 1
             if state is not None:
                 row["validity"] = state.validity
                 if state.assessment_id:

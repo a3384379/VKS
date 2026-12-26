@@ -9,7 +9,7 @@ from sqlalchemy import select
 from packages.private_files import read_private_file
 
 from .ai_gateway import ModelUsage
-from .graph_review_journal import _PROVIDER_ID, usage_basis
+from .graph_review_journal import _PROVIDER_ID, receipt_status, usage_basis
 from .graph_review_maintenance import _owner
 from .models import Idempotency, Project
 from .service import DomainError, sha
@@ -35,6 +35,8 @@ def _charge(s, row):
         return entry
     basis = usage_basis(meta, usage)
     entry.update(usage_id=usage.id, usage_basis=basis)
+    if row.operation == "graph.gaps.attempt":
+        entry.update(receipt_status(meta, manage=True))
     if basis == "actual":
         entry.update(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
     elif basis == "estimated":
@@ -96,7 +98,12 @@ def _project(service, s, pid):
             phase_rows.append(dict(_charge(s, slot), response_state="preflight"))
         if reason:
             seen.add((origin.actor_id, operation))
-            yield {"kind": "interactive", "issue": reason, "operation_id": _id(operation), "attempts": phase_rows}
+            entry = {"kind": "interactive", "issue": reason, "operation_id": _id(operation), "attempts": phase_rows}
+            if reason == "uncertain" and phase_rows:
+                last = phase_rows[-1]
+                entry["disposition"] = ("receipt_unreadable" if last.get("response_state") == "unreadable"
+                                        else last.get("disposition", "unlinked"))
+            yield entry
 
     for row in s.scalars(query.where(Idempotency.operation == "graph.gaps.review")):
         data = row.response_json
@@ -107,7 +114,8 @@ def _project(service, s, pid):
                     and data.get("code") != "VKS_VERSION_CONFLICT")
         if (legacy or unlinked) and (row.actor_id, row.key) not in seen:
             yield {"kind": "interactive", "issue": "legacy" if legacy else "unlinked",
-                   "operation_id": _id(row.key), "attempts": []}
+                   "operation_id": _id(row.key), "attempts": [],
+                   "disposition": "legacy_missing_receipt" if legacy else "unlinked"}
 
     results = {(r.actor_id, r.key): r for r in s.scalars(query.where(
         Idempotency.operation == "evaluation.maintenance.result"))}

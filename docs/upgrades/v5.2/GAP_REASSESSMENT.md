@@ -295,6 +295,41 @@ python scripts/scan_graph_review_usage.py --data-dir "$VKS_DATA_DIR" --project-i
 
 交互复核每次模型请求单独生成本地追踪编号。普通 HTTP 发送时带 `X-Client-Request-Id`，如供应商返回可识别的请求或响应编号则一起记录。连接阶段和响应阶段分别限时，普通 HTTP 复核按输入规模与输出预算调整响应等待时间，最高 90 秒。私有回执放在数据目录的 `evaluation-results`，以仅所有者可读写的文件保存经结构化校验的判断、理由、事实与引文定位，可能含业务文本。不得提交或打包。新版本不能补造旧请求的响应，也不会把上游用量回执直接用作业务证据。
 
+#### 隔离历史请求，继续处理独立问题
+
+在工作区图谱总览选择「模型发送受限」，可查看已授权题目中的在途和未确认请求。此筛选包含已核实题，冻结快照保持原样。Web 和 MCP 的工作区总览对可编辑用户返回逐题 `review_hold`，不返回其他人的操作编号。缺少此字段不能证明允许发送，正式发送仍须重新校验。
+
+| 字段值 | 处理方式 |
+|---|---|
+| `inflight` | 等待进行中的任务结束，禁止并发重发。 |
+| `uncertain_send` | 保留原操作。该题禁止再发，可对其他题独立预检。 |
+| `unknown_scope` | 无法定位影响范围，暂停有关发送并核查原记录。 |
+
+查询原操作时，`usage_attempts[].disposition` 区分旧版缺少追踪和最终回执的 `legacy_missing_receipt`、等待核账的 `awaiting_provider`、已有外部用量但没有判断的 `metered_without_result`、尚需验证的 `receipt_requires_validation` 和可恢复的 `recoverable`。以最新 `recoverable_attempt_ids` 为准。看到 `isolation=question_only` 时，原问题保留隔离，其他问题按原业务授权分开预检。没有独立问题时停止。禁止改编号重发原题。自动维护在查找可用的现有判断后、生成新请求前隔离有发送保护的问题。
+
+本机实例所有者可以只核对隔离问题的历史判断。下列操作都不发送模型请求。
+
+```sh
+python scripts/reconcile_graph_reviews.py --data-dir "$VKS_DATA_DIR" --project-id "$PROJECT_ID" --isolated-history --compare --report "$PRIVATE_DIR/coverage.json"
+python scripts/reconcile_graph_reviews.py --data-dir "$VKS_DATA_DIR" --project-id "$PROJECT_ID" --isolated-history
+python scripts/reconcile_graph_reviews.py --data-dir "$VKS_DATA_DIR" --project-id "$PROJECT_ID" --isolated-history --apply --expect-plan "$PLAN_DIGEST"
+```
+
+第一条包含授权范围内的证据候选及影响统计，`held_questions` 包含已核实题，`held_open_questions` 只统计未核实题。候选段落不构成核实通过的依据。第二条预览可恢复项，第三条使用第二条的计划摘要，在写锁内再次核对。只允许恢复不可变前序中完整、连续且仍通过业务覆盖校验的判断。在途、来源范围不明、另有待恢复的本地响应、证据失效或较新结论冲突时均不覆盖。写回不删除计费保护，也不将历史判断记为超时请求的返回结果。
+
+#### 导入可信用量凭据
+
+仅在有独立受信的计量导出服务时启用。导出服务必须能把发送时的客户端追踪编号和供应商请求逐条关联。普通账单汇总、手填数据、相似时间和 Token 数均不可导入。当前提供本机离线接口，未配置任何供应商账户或自动下载。
+
+* 由实例管理员独立配置项目的 Ed25519 PEM 公钥，路径为 `$VKS_DATA_DIR/usage-verifiers/$PROJECT_ID.pem`。密钥文件和凭据文件只允许当前用户读写。私钥保留在受信导出端。导入器不从凭据内选择公钥。
+* 单条凭据采用紧凑 JWT，算法 EdDSA。载荷严格包含 `iss`（固定为 `vks-usage-export`）、`aud`（项目 UUID）、`sub`（实际发送的 X-Client-Request-Id）、`iat` 和 `exp`（Unix 秒）、`model_id`、`request_id`（供应商请求编号）、`input_tokens`、`output_tokens`（非负整数）。这是 VKS 导入格式，供应商原始账单需要受信导出端适配。
+* 默认只预览。指定 `--apply` 后，只有验证成功、唯一关联到已发生传输超时的预估用量记录且没有冲突时才保存。重复导入相同记录不会再次写入。外部用量显示在管理员的 `provider_usage`，保留原始预算记录、用量依据及业务状态。缺少客户端追踪的旧版操作无法强行绑定。
+
+```sh
+python scripts/import_graph_review_usage.py --data-dir "$VKS_DATA_DIR" --project-id "$PROJECT_ID" --statement "$PRIVATE_DIR/usage.jwt"
+python scripts/import_graph_review_usage.py --data-dir "$VKS_DATA_DIR" --project-id "$PROJECT_ID" --statement "$PRIVATE_DIR/usage.jwt" --apply
+```
+
 #### 模型调用与核账
 
 交互复核和自动维护都会在费用预留事务内核对同一问题的发送状态。已确认的维护调用也会推进计费记录，早先准备的复核计划不能覆盖它。格式纠正和反向核对只能接续自己对应的原始调用。重放时还会验证私有回执的摘要和绑定。已发送但结果未知、回执不可读或已有更新判断时，不得用新操作编号重发。
