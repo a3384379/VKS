@@ -42,6 +42,11 @@ def advance_billing(s, pid, key, attempt_id):
 
 def pending_slots(s, pid, graph_key, *, exclude_slot=None):
     """Use the same delivery barriers for interactive, background and recovery work."""
+    return pending_for_graphs(s, pid, {graph_key}, exclude_slot=exclude_slot)
+
+
+def pending_for_graphs(s, pid, graphs, *, exclude_slot=None):
+    """One read of each dispatch namespace for all visible graphs."""
     data = Idempotency.response_json
     slots = {}
     for operation, key, payload in s.execute(select(
@@ -57,17 +62,18 @@ def pending_slots(s, pid, graph_key, *, exclude_slot=None):
             slots.setdefault(key, "inflight")
     # Older versions released the lease after an ambiguous timeout. Only a
     # known version conflict or zero model calls can clear that legacy signal.
-    legacy = select(data["reviews"]).where(
+    scope = data["scope"]["graph_key"].as_string()
+    legacy = select(scope, data["reviews"]).where(
         Idempotency.project_id == pid, Idempotency.operation == "graph.gaps.review",
         data["generation"].as_integer().is_(None),
         data["code"].as_string().is_distinct_from("VKS_VERSION_CONFLICT"),
-        (data["scope"]["graph_key"].as_string() == graph_key)
-        | data["scope"]["graph_key"].as_string().is_(None),
+        scope.in_(graphs) | scope.is_(None),
     )
-    for reviews in s.scalars(legacy):
+    for graph, reviews in s.execute(legacy):
         for identity, review in (reviews or {}).items():
             if review["model_calls"] and review["outcome"] in ("unconfirmed", "not_sent"):
-                slots[sha(canonical([graph_key, identity]))] = "uncertain_send"
+                for name in (graphs if graph is None else (graph,)):
+                    slots[sha(canonical([name, identity]))] = "uncertain_send"
     pending = select(data["graph_slot"].as_string()).where(
         Idempotency.project_id == pid, Idempotency.operation == "evaluation.maintenance",
         data["state"].as_string().in_(("unconfirmed", "response_unavailable")),
@@ -77,6 +83,25 @@ def pending_slots(s, pid, graph_key, *, exclude_slot=None):
         # Without a subject we cannot prove that a different input is safe.
         slots[slot or None] = "uncertain_send"
     return slots
+
+
+def mark_review_holds(s, pid, view):
+    """Annotate authorized live questions only. Never include another caller's identifiers."""
+    modules = [m for m in view.modules if getattr(m, "gaps", None)]
+    if not modules:
+        return
+    slots = pending_for_graphs(s, pid, {m.graph_key for m in modules})
+    if not slots:
+        return
+    for module in modules:
+        for gap in module.gaps:
+            reasons = {slots.get(sha(canonical([module.graph_key, key]))) for key in (gap.gap_id, gap.key) if key}
+            if slots.get(None):
+                gap.review_hold = "unknown_scope"
+            elif "uncertain_send" in reasons:
+                gap.review_hold = "uncertain_send"
+            elif "inflight" in reasons:
+                gap.review_hold = "inflight"
 
 
 def _conflict():

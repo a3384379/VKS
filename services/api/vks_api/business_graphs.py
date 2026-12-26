@@ -1385,6 +1385,10 @@ def install_business_graphs(app, service, actor, envelope):
                     graphs, a, str(pid), rid, aid, construction=construction, summary=summary,
                     directory=directory, session=s, graph_keys={graph_key} if graph_key else None,
                 )
+            if aid and isinstance(result, GraphGapOverview) and service._can(s, a, str(pid), "knowledge:edit"):
+                from .graph_review_dispatch import mark_review_holds
+
+                mark_review_holds(s, str(pid), result)
             if rid and result.versioned and not summary:
                 checks = workspace_checks(graphs, s, a, str(pid), rid, {m.graph_key for m in result.modules if m.has_graph})
                 for module in result.modules:

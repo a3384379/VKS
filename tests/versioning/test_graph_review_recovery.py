@@ -224,6 +224,10 @@ def test_model_free_batch_recovery(x, fault):
             s.add(Idempotency(project_id=x.pid, actor_id=x.o.id, operation=operation,
                               key=sha(slot) if fault == "uncertain" else slot, payload_hash=slot, response_json={}))
 
+    if fault in {"busy", "uncertain"}:
+        hold = "inflight" if fault == "busy" else "uncertain_send"
+        before = {**before, "review_hold": hold}
+        assert x.read() == before
     preview = reconcile_reviews(x.s)
     assert preview["eligible"] == int(not fault), preview
     assert not preview["restored"] and x.read() == before

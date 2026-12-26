@@ -239,6 +239,7 @@ export type GraphGapItem = {
   first_issue?: string;
   progress_note?: string;
   review_detail?: string;
+  review_hold?: "uncertain_send" | "unknown_scope" | "inflight";
   review_notice?: string;
   verification_evidence?: (GraphEvidence & { citation_id?: string })[];
   gap_id?: string;
@@ -298,7 +299,11 @@ export type GraphGapOverview = {
     isolated_gap_ids?: string[];
     isolated_resume_token?: string;
     recoverable_attempt_ids?: string[];
+    disposition?: string;
+    isolation?: "question_only" | "check_scope";
     usage_attempts?: Array<{
+      disposition?: string;
+      provider_usage?: { input_tokens: number; output_tokens: number; request_id: string };
       attempt_id: string; gap_id: string; phase: "original" | "correction";
       attempt_state: string; usage_basis: "actual" | "estimated" | "not_sent" | "unknown";
       input_tokens?: number; output_tokens?: number; budget_tokens?: number;

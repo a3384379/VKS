@@ -13894,6 +13894,22 @@
             ],
             "title": "Auto Updated"
           },
+          "review_hold": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "inflight",
+                  "uncertain_send",
+                  "unknown_scope"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Hold"
+          },
           "recovery_diagnosis": {
             "anyOf": [
               {

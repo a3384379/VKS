@@ -18,7 +18,10 @@ def main():
     parser.add_argument("--expect-plan", help="Apply only if the freshly computed preview digest matches.")
     parser.add_argument("--report", type=Path, help="Create an owner-only JSON report in a private directory.")
     parser.add_argument("--compare", action="store_true", help="Include authorized coverage, existing evidence locators and receipt comparisons in --report")
+    parser.add_argument("--isolated-history", action="store_true", help="Only validate proven history for isolated questions")
     args = parser.parse_args()
+    if args.isolated_history and (not args.project_id or args.repair_identities or (args.apply and not args.expect_plan)):
+        parser.error("--isolated-history requires --project-id and --expect-plan when applying")
     if args.compare and (not args.report or args.apply or args.repair_identities):
         parser.error("--compare requires --report and a read-only scan")
     if args.expect_plan is not None and (not args.apply or not re.fullmatch("[a-f0-9]{64}", args.expect_plan)):
@@ -46,7 +49,8 @@ def main():
     service = Service(data, database_url=f"sqlite:///{uri}?mode={mode}&uri=true", initialize=False)
     try:
         result = reconcile_reviews(service, apply=args.apply, project_id=str(args.project_id) if args.project_id else None,
-                                   expect_plan=args.expect_plan, repair_identities=args.repair_identities, compare=args.compare)
+                                   expect_plan=args.expect_plan, repair_identities=args.repair_identities, compare=args.compare,
+                                   isolated_history=args.isolated_history)
         payload = json.dumps(result, sort_keys=True)
         print(json.dumps({k: v for k, v in result.items() if k not in ("comparisons", "coverage")}, sort_keys=True))
         if args.report:

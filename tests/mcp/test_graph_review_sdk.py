@@ -64,6 +64,11 @@ async def test_sdk_inspect_and_restore_journal_without_model(x, monkeypatch):
             assert not query.isError, query.structuredContent
             state = query.structuredContent["data"]["operation_status"]
             assert len(state["usage_attempts"]) == 2
+            assert state["usage_attempts"][-1]["disposition"] == "recoverable"
+            held = await sdk.call_tool("list_business_graphs", {"project_id": x.pid, "analysis_set_id": x.aid})
+            assert not held.isError, held.structuredContent
+            assert any(g.get("review_hold") == "uncertain_send" for m in held.structuredContent["data"]["modules"]
+                       for g in m["gaps"] if g.get("gap_id") == args["gap_ids"][0])
             attempt, = state["recoverable_attempt_ids"]
             for _ in range(2):
                 applied = await sdk.call_tool(tool, {**form, "reconcile_attempt_id": attempt})

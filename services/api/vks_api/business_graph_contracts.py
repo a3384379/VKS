@@ -406,6 +406,7 @@ class VerdictComparison(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapReview):
+    review_hold: Literal["inflight", "uncertain_send", "unknown_scope"] | None = Field(default=None, exclude_if=lambda v: v is None)
     recovery_diagnosis: RecoveryDiagnosis | None = Field(default=None, exclude_if=lambda v: v is None)
     verdict_comparisons: list[VerdictComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
     recovery_checks: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)

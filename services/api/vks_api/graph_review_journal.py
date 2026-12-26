@@ -32,6 +32,25 @@ def usage_basis(meta, usage):
     return "unknown"
 
 
+def receipt_status(meta, *, manage):
+    """The accounting outcome and the ability to apply a judgment are independent."""
+    if meta.get("state") != "unconfirmed":
+        return {}
+    response = meta.get("response_state", "legacy")
+    if response == "recorded":
+        disposition = "receipt_requires_validation"
+    elif response == "legacy" and not meta.get("client_request_id"):
+        disposition = "legacy_missing_receipt"
+    elif meta.get("metering"):
+        disposition = "metered_without_result"
+    else:
+        disposition = "awaiting_provider"
+    result = {"disposition": disposition}
+    if manage and meta.get("metering"):
+        result["provider_usage"] = meta["metering"]
+    return result
+
+
 def review_bases(s, pid, usages):
     indexed = {row.id: row for row in usages}
     if not indexed:

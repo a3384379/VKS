@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from .ai_gateway import ModelUsage
 from .graph_review_dispatch import advance_billing, billing_cursors, delivery_signature
-from .graph_review_journal import usage_basis
+from .graph_review_journal import receipt_status, usage_basis
 from .models import Idempotency
 from .service import DomainError, canonical, sha
 
@@ -46,6 +46,7 @@ def usage_detail(attempt, usage, *, manage):
     result = {"attempt_id": attempt.id, "phase": meta["phase"], "gap_id": meta["gap_id"], "generation": meta["generation"],
                   "attempt_state": meta["state"], "usage_state": usage.state, "usage_basis": basis,
                   "response_state": meta.get("response_state", "legacy"), "created_at": attempt.created_at}
+    result.update(receipt_status(meta, manage=manage))
     if manage:
         result.update(usage_id=usage.id, model_id=usage.model_id)
         for field in ("client_request_id", "provider_request_id", "provider_response_id", "request_timeout_seconds"):
@@ -154,6 +155,15 @@ def attach_usage(service, s, actor, row, status, bindings, prepared):
         details.append(usage_detail(rec, account, manage=manage))
     if details:
         status["usage_attempts"] = details
+    if status.get("next_action") == "reconcile_usage":
+        from .graph_review_dispatch import pending_slots
+
+        pending = pending_slots(s, row.project_id, row.response_json["scope"]["graph_key"])
+        unresolved = {k for k, v in row.response_json.get("reviews", {}).items() if v["outcome"] == "unconfirmed"}
+        scoped = bool(unresolved) and unresolved <= groups.keys() and None not in pending
+        status.update(safe_to_retry=False, isolation="question_only" if scoped else "check_scope")
+        if not groups and row.response_json.get("generation") is None:
+            status["disposition"] = "legacy_missing_receipt"
     if status.get("policy_match") is not True:
         return
     from .business_graph_gap_ai import gap_model_config
@@ -164,6 +174,9 @@ def attach_usage(service, s, actor, row, status, bindings, prepared):
         config = gap_model_config(service, actor, row.project_id, session=s)
         if _candidate(service, s, row, identity, chain, prepared[identity], config):
             status.setdefault("recoverable_attempt_ids", []).append(chain[-1][0].id)
+            for entry in details:
+                if entry["attempt_id"] == chain[-1][0].id:
+                    entry["disposition"] = "recoverable"
 
 
 def reconcile(authoring, actor, pid, form):
