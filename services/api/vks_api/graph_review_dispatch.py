@@ -91,13 +91,34 @@ def verify_evidence_binding(authoring, s, actor, pid, form, initial, binding):
         raise DomainError("VKS_VERSION_CONFLICT", "补证后问题或图谱已变化，请回读后再核实。", 412)
 
 
-def _dispatch_key(form, identity, item):
+def delivery_signature(graph, identity, question, item):
     # Delivery deduplication is deliberately separate from proof validation.
     # Section ordering, wire IDs and packaging newlines cannot authorize a resend.
     chapters = {f"C{i}": sha(text.rstrip("\r\n")) for i, text in enumerate(item["excerpts"], 1)}
-    claims = sorted({(chapters[ref["chapter"]], ref["quote"]) for ref in item["focus"]})
-    return sha(canonical([form.graph_key, identity, item["key"], item["target"],
+    claims = sorted({(chapters[ref["chapter"]], ref["quote"]) for ref in item.get("focus", ())})
+    return sha(canonical([graph, identity, question, item.get("target"),
                           sorted(set(chapters.values())), claims]))
+
+
+def delivered(s, pid, signatures):
+    """A prior delivery can veto repeat cost, never authorize reusing its result.
+
+    The gap key already covers the target, question and missing facts. Both
+    senders use the real key even when the wire uses a synthetic label.
+    Interactive attempts have always stored this signature in payload_hash.
+    """
+    if not signatures:
+        return set()
+    data = Idempotency.response_json
+    review = Idempotency.operation == "graph.gaps.attempt"
+    maintenance = Idempotency.operation.in_(("evaluation.maintenance", "evaluation.maintenance.result"))
+    states = ("written", "recorded", "rejected", "failed")
+    rows = s.execute(select(Idempotency.payload_hash, data["signature"].as_string()).where(
+        Idempotency.project_id == pid, data["state"].as_string().in_(states),
+        (review & Idempotency.payload_hash.in_(signatures))
+        | (maintenance & data["signature"].as_string().in_(signatures)),
+    ))
+    return {value for row in rows for value in row if value in signatures}
 
 
 def _cancel_unstarted(s, service, config, row):
@@ -118,7 +139,7 @@ def claim_slot(s, actor, pid, form, question, identity, item, *, service, config
     legacy = sha(canonical([form.graph_key, question]))
     # The rendered question already excludes progress, the graph version, source
     # revision envelopes, model configuration and transport operation IDs.
-    signature = _dispatch_key(form, identity, item)
+    signature = delivery_signature(form.graph_key, identity, question, item)
     binding = run.bindings.get(identity, {})
     if (identity not in run.plan or binding.get("gap_key") != question
             or run.plan[identity] != binding.get("input_digest") or "billing_cursor" not in binding):

@@ -101,6 +101,12 @@ class CitationIndex:
         return results
 
 
+def proof_passages(item):
+    """Leave chapter positions intact. Context is neither proof nor counterevidence."""
+    restricted = item.get("context_only", ())
+    return ["" if f"C{i}" in restricted else text for i, text in enumerate(item["excerpts"], 1)]
+
+
 def resolve(item, supports):
     """Resolve once. Keep source indexes for writeback, never match a different chapter later."""
     excerpts = item["excerpts"]
@@ -152,6 +158,10 @@ def resolve(item, supports):
             positions.append((i, start, start + len(quote)))
         if not positions:
             raise failure("not_found", "在指定原文位置没有找到连续逐字引文。")
+        if any(f"C{i + 1}" in item.get("context_only", ()) for i, _, _ in positions):
+            error = ReplyRejected("insufficient_support", "引文来自待核对或不属于本题的资料，不能用于确认业务事实。")
+            error.details["citation_index"] = position
+            raise error
         if len({excerpts[i] for i, _, _ in positions}) != 1:
             raise failure("ambiguous", "引文对应多个章节，请明确证据编号。")
         i, start, end = positions[0]

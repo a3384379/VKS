@@ -353,7 +353,9 @@ def test_conflicting(x, monkeypatch):
     r, form = x.submit(rid2, ev2)
     replay = data(x.w.post(x.path + "evidence", json=form, headers=x.h))
     assert replay["status"] == "待验证" and replay.get("review_notice") and len(retries) == 1
-    retry = x.review()
+    skipped = data(x.review())["operation_status"]
+    assert skipped["gap_blockers"] == {r["gap_id"]: "already_evaluated"} and len(retries) == 1
+    retry = x.review(gap_ids=[r["gap_id"]])
     assert retry.status_code == 422 and len(retries) == 2
     assert r.get("review_notice") and x.read()["status"] == "待验证"
     assert data(x.w.get(x.path + "overview", params={"analysis_set_id": x.aid}, headers=x.h))["gap_count"] == 1

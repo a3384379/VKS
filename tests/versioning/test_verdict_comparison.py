@@ -72,7 +72,7 @@ def test_independent_receipts_visible_only_after_authorization(x, monkeypatch):
     assert not reconcile_reviews(x.s, project_id=x.pid, apply=True)["restored"]
 
 
-@pytest.mark.parametrize("change", ["same", "reason", "negative", "context", "operation"])
+@pytest.mark.parametrize("change", ["same", "reason", "negative", "context", "operation", "partial", "order", "extra"])
 def test_only_exact_confirmation_can_preserve_original_verdict(x, change):
     direct(x)
     rid = x.snapshot("proof")
@@ -92,6 +92,22 @@ def test_only_exact_confirmation_can_preserve_original_verdict(x, change):
             x.s, s, x.o, x.pid, x.aid, rid, "example", gap, pack, [], cfg, view={}, autonomous=True)
         assert item["excerpts"] == [i["quote"] for i in items]
         assert all(any(q in i["quote"] for i in items) for q in proof["quotes"])
+        if change == "order":
+            assert len(items) > 1
+            items.reverse()
+        if change in ("partial", "extra"):
+            from vks_api.maintenance_evidence import _chapter
+
+            text = proof["quotes"][0]
+            pos = next(i for i, row in enumerate(items) if text in row["quote"])
+            source = items[pos]["source"]
+            fragment = _chapter(x.s, s, x.o, x.pid, scope, source["document_revision_id"],
+                                source["section_revision_id"], text, cfg, None)
+            assert fragment["item_id"] != items[pos]["item_id"]
+            if change == "partial":
+                items[pos] = fragment
+            else:
+                items.append(fragment)
         pack["items"] = items
         persist_pack(x.s, s, x.o, x.pid, pack)
         quotes = [{"quote": q, "pack_id": pack["pack_id"], "item_id": next(i["item_id"] for i in items if q in i["quote"])}
@@ -105,6 +121,18 @@ def test_only_exact_confirmation_can_preserve_original_verdict(x, change):
     lose_decision(x, key)
     calls = len(x.calls)
     preview = reconcile_reviews(x.s, project_id=x.pid, compare=True)
+    row, = next(r["receipts"] for r in preview["comparisons"] if r["gap_id"] == g["gap_id"])
+    assert row["comparable"] == (change in {"same", "reason", "negative", "operation"})
+    assert ("verdict_differs" in row["reasons"]) == (change in {"reason", "negative"})
+    if change == "partial":
+        assert not row["missing_quotes"] and row["covered_inputs"] < row["required_inputs"]
+        assert {"partial_chapter", "inputs_incomplete"} <= set(row["reasons"])
+    if change in ("order", "extra"):
+        assert not row["missing_quotes"] and row["covered_inputs"] == row["required_inputs"]
+        assert ("inputs_reordered" in row["reasons"]) == (change == "order")
+        assert ("additional_inputs" in row["reasons"]) == (change == "extra")
+    if change == "context":
+        assert "context_changed" in row["reasons"] and "context_unproven" not in row["reasons"]
     if change == "operation":
         request = {"gap_ids": [g["gap_id"]], "operation_id": str(uuid4())}
         result = data(x.review(**request))
@@ -118,6 +146,136 @@ def test_only_exact_confirmation_can_preserve_original_verdict(x, change):
     assert result["restored"] == int(change == "same")
     assert not reconcile_reviews(x.s, project_id=x.pid, apply=True)["restored"]
     assert len(x.calls) == calls
+
+
+@pytest.mark.parametrize("later", [True, False])
+def test_new_child_keeps_authorized_history_diagnostics_without_restoring(x, monkeypatch, later):
+    from vks_api import graph_gap_review
+    from vks_api.business_graph_contracts import GraphEvidenceInput
+    from vks_api.versioning.models import ProjectHead
+
+    direct(x)
+    g = x.read()
+    if later:
+        external(x, g, overview(x)["source_release_id"])
+    lose_decision(x, g["key"])
+    child, _ = x.add_doc("客户可在处理结束后查询渠道回执。")
+    citation = GraphEvidenceInput.model_validate(dict(child, key="supp_child"))
+    linked = {g["key"]: [(citation, child["claim"])]}
+    monkeypatch.setattr(graph_gap_review, "linked_materials", lambda *a: (linked, set(), set()))
+    calls = len(x.calls)
+    with x.s.db() as s:
+        before = s.get(ProjectHead, x.pid).head_commit_id
+    for _ in range(2):
+        detail = data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": g["gap_id"]}))
+        assert {"supplement", "original_quotes_located"} <= set(detail["recovery_checks"])
+        assert (detail.get("recovery_reason") == "later_receipt") is later
+        assert detail["status"] == "待验证"
+    report = reconcile_reviews(x.s, compare=True)
+    row = next(r for r in report["comparisons"] if r["gap_id"] == g["gap_id"])
+    assert row["checks"] == detail["recovery_checks"]
+    assert row["receipts"] == detail.get("verdict_comparisons", [])
+    if later:
+        result, = row["receipts"]
+        assert not result["comparable"] and result["order"] == "later_receipt"
+        assert "graph_inputs_changed" in result["reasons"] and "context_unproven" in result["reasons"]
+        assert "verdict_differs" not in result["reasons"]
+    assert not report["eligible"] and not reconcile_reviews(x.s, apply=True)["restored"]
+    with x.s.db() as s:
+        assert s.get(ProjectHead, x.pid).head_commit_id == before
+    assert len(x.calls) == calls
+
+
+def test_limits_require_one_matching_checkpoint_and_exact_ordered_sources(auto, monkeypatch):
+    from types import SimpleNamespace
+
+    from vks_api import knowledge_evidence
+    from vks_api.graph_review_comparison import _retrieval_limits
+
+    actor = SimpleNamespace(id="owner")
+    sources = [{"quote": "甲"}, {"quote": "乙"}]
+    step = {"assessment_id": "r", "pack_id": "p", "state": "completed", "action": "reevaluate"}
+    run = SimpleNamespace(project_id="project", owner_id=actor.id, analysis_set_id="aid",
+                          checkpoint_json={"steps": [step]})
+    s = SimpleNamespace(get=lambda *_: run)
+    record = {"receipt": {"assessment_id": "r", "actor_id": actor.id, "run_id": "run", "origin": "service_model"},
+              "input_scope": {"analysis_set_id": "aid"}, "used_evidence": sources}
+    pack = {"pack_id": "p", "truncated": True, "stop_reasons": ["response_budget", "result_limit", "private"],
+            "scope": record["input_scope"], "items": [{"source": r, "quote": r["quote"]} for r in sources]}
+    monkeypatch.setattr(knowledge_evidence, "_pack_payload", lambda *a: pack)
+
+    def limits():
+        return _retrieval_limits(None, s, actor, "project", "aid", record)
+
+    assert limits() == ["retrieval_truncated", "result_limit", "response_budget"]
+    pack["items"].reverse()
+    assert not limits()
+    pack["items"].reverse()
+    run.checkpoint_json["steps"].append(step)
+    assert not limits()
+    run.checkpoint_json["steps"].pop()
+    run.owner_id = "other"
+    assert not limits()
+
+
+def test_legacy_order_groups_receipts_with_one_history_walk(x, monkeypatch):
+    from vks_api import graph_review_authority
+
+    from tests.versioning.test_assessment_inheritance import assess
+
+    x.change(x.snapshot("tracked"), x.public)
+    *_, prior = assess(x)
+    evidence, _ = x.add_doc()
+    source = x.snapshot("first receipt")
+    monkeypatch.setattr(graph_review_authority, "record_origins", lambda *a: {})
+    x.submit(source, evidence)
+    g = x.read()
+    frozen = x.snapshot("answer")
+    later = {external(x, g, frozen)["assessment_id"] for _ in range(2)}
+    lose_decision(x, g["key"])
+    calls = []
+    original = graph_review_authority._legacy_origin
+
+    def track(*args, **kwargs):
+        calls.append(args[-1])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(graph_review_authority, "_legacy_origin", track)
+    detail = data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": g["gap_id"]}))
+    assert len(calls) == 1
+    orders = {r["assessment_id"]: r["order"] for r in detail["verdict_comparisons"]}
+    assert orders == {prior["assessment_id"]: "before", **dict.fromkeys(later, "later_receipt")}
+    assert detail["recovery_reason"] == "later_receipt"
+
+
+def test_changed_digest_without_receipt_members_does_not_assert_a_later_verdict(x, monkeypatch):
+    from vks_api import graph_review_authority
+
+    from tests.versioning.test_assessment_inheritance import assess
+
+    x.change(x.snapshot("tracked"), x.public)
+    assess(x)
+    evidence, _ = x.add_doc()
+    source = x.snapshot("first receipt")
+    original = graph_review_authority.record_origins
+
+    def digest_only(*args, **kwargs):
+        origins = original(*args, **kwargs)
+        for marker in origins["example"].values():
+            marker.pop("observed")
+        return origins
+
+    monkeypatch.setattr(graph_review_authority, "record_origins", digest_only)
+    x.submit(source, evidence)
+    g = x.read()
+    external(x, g, x.snapshot("independent"))
+    lose_decision(x, g["key"])
+    calls = len(x.calls)
+    detail = data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": g["gap_id"]}))
+    assert detail["recovery_reason"] == "order_unproven"
+    assert [r["order"] for r in detail["verdict_comparisons"]] == ["order_unproven"] * 2
+    report = reconcile_reviews(x.s, apply=True)
+    assert report["order_unproven"] == 1 and not report["restored"] and len(x.calls) == calls
 
 
 def test_background_send_fences_interactive_review(x, monkeypatch):

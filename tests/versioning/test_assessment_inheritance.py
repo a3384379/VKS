@@ -102,6 +102,31 @@ def test_inherited_assessment_visible_in_maintenance_and_frozen_permissions(x):
     assert receipt["evidence_refs"][0]["document_revision_id"] not in detail.text
 
 
+def test_pin_inheritance_rejects_collisions_invalidations_and_cached_promotion(x):
+    from vks_api.assessment_inheritance import carry_receipts, pinned_receipt, review_index
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.versioning.graphs import graph_revision
+
+    *_, receipt = assess(x)
+    x.change(x.snapshot("base"), lambda graph: graph.update(title="变更展示名"))
+    key = x.read()["key"]
+    with x.s.db() as s:
+        tree, root = BusinessGraphService(x.s)._selected_graphs(s, x.o, x.pid, None, x.aid)
+        record = tree.record(tree.find(x.pid, root, "graphs", "example"))
+        graph = graph_revision(x.s, s, x.pid, record).graph
+        index = review_index(tree, x.pid, root)
+        pins = carry_receipts(s, graph, graph, record, record, index)
+        assert pins[key]["assessment_id"] == receipt["assessment_id"]
+        duplicate = dict(record, gap_ids={**record["gap_ids"], "different": record["gap_ids"][key]})
+        invalid = dict(record, gap_invalidations={key: "stale"})
+        for before, after in [(record, duplicate), (record, invalid), (invalid, record)]:
+            assert not carry_receipts(s, graph, graph, before, after, index)
+        for marker in ("history_only", "expanded_inputs"):
+            pin = {**pins[key], marker: True, "validity": "current"}
+            frozen = pinned_receipt(x.s, s, x.o, x.pid, "example", key, pin, frozen=True)
+            assert frozen["validity"] == "stale" and pin["validity"] == "current"
+
+
 def test_repeated_carry_preserves_original_receipt_and_cannot_revive_changed_input(x):
     text, package, auth, prefix, receipt = assess(x)
     original = x.snapshot("first")

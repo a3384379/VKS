@@ -121,6 +121,8 @@ def _model_body(config, materials, *, structured=False):
         {"role": "system", "content": STRUCTURED_INSTRUCTIONS if structured else INSTRUCTIONS},
         {"role": "user", "content": json.dumps({"gaps": materials}, ensure_ascii=False)},
     ]
+    if any(item.get("context_only") for item in materials):
+        messages[0]["content"] += "\ncontext_only 列出的章节仅供参考，禁止引用这些章节及其重点证据来支持判断。"
     schema_type = StructuredGapJudgments if structured else GapJudgments
     schema = {"name": "business_graph_gap_assessment", "strict": True, "schema": schema_type.model_json_schema()}
     if structured and len(materials) == 1 and not materials[0].get("focus"):
@@ -198,7 +200,7 @@ def _output(protocol, response, *, structured=False):
 
 
 def _judgments(protocol, response, items):
-    from .graph_gap_rules import rejection
+    from .business_graph_supplements import supported_answer
 
     outputs = _output(protocol, response)
     supplied = {item["key"]: item for item in items}
@@ -215,8 +217,8 @@ def _judgments(protocol, response, items):
             sum(c.isalnum() for c in quote) < 8
             or not informative(quote)
             or quote in (item["question"].strip(), item["missing"].strip())
-            or rejection(item["question"], [quote], target=item.get("target"), missing=item["missing"], passages=item["excerpts"])
-            or not any(quote in excerpt for excerpt in item["excerpts"])
+            or not supported_answer(item["question"], item["missing"], quote, item["excerpts"],
+                                    item.get("context_only", ()), target=item.get("target"))
         ):
             raise DomainError("VKS_INVALID_EVIDENCE", "模型未引用对应缺口的补充原文", 422)
         decisions[output.key] = {"sufficient": output.sufficient, "reason": reason, "quote": quote if output.sufficient else ""}
@@ -262,7 +264,8 @@ def _structured_judgments(protocol, response, items):
     return decisions
 
 
-def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None):
+def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False,
+                           on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None, on_dispatch=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -279,16 +282,19 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         if gap_model_config(service, actor, pid) != initial:
             raise DomainError("VKS_VERSION_CONFLICT", "分析期间 AI 设置已变化，请重试", 412)
 
-    original_dispatch = None
+    original_dispatch = last_dispatch = None
 
     def send(items, body, *, correction=None):
-        nonlocal original_dispatch
+        nonlocal original_dispatch, last_dispatch
         guard = None
         if dispatch_context:
             from .evaluation_dispatch import EvaluationDispatch
 
             guard = EvaluationDispatch(service, pid, dispatch_context, body, items, config, correction,
                                        original=original_dispatch if correction else None)
+            last_dispatch = guard
+            if on_dispatch:
+                on_dispatch(guard)
             if correction is None:
                 original_dispatch = guard
             check_policy()
@@ -297,6 +303,12 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             cached = guard.lookup()
             if cached is not None:
                 return cached
+
+        def reserve(s, usage_id):
+            if guard:
+                guard.reserve(s, usage_id)
+            if on_reserved:
+                on_reserved(s, usage_id)
 
         def settle(state, code="", result=None):
             if guard:
@@ -309,7 +321,7 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         sent = False
         try:
             usage_id = ai.reserve(
-                actor, pid, config, request_input_tokens(body), purpose="association", on_reserved=guard.reserve if guard else on_reserved,
+                actor, pid, config, request_input_tokens(body), purpose="association", on_reserved=reserve,
             )
             check_policy()
             if preflight is not None:
@@ -435,5 +447,8 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                     answerability="unknown", quotes=[], _resolved=[], _unresolved_denial=True,
                     reason="重点引文与缺失说明存在重合，尚未确认是否属于同一对象和适用条件，请核对原文。",
                 )
+        if last_dispatch and last_dispatch.slot:
+            with service.db() as s:
+                last_dispatch.require_current(s)
         decisions.update(result)
     return decisions

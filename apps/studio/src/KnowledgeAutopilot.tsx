@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 import { ArrowUpRight, Check, ChevronDown, CircleAlert, Clock3, LoaderCircle, ScanSearch, Sparkles } from "lucide-react";
 import { api, ApiError, date, mutation } from "../../web/src/api";
 import { knowledgePath } from "./knowledgePropertiesModel";
-import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
+import { KnowledgeMaintenance, reviewMessages } from "./KnowledgeMaintenance";
 import type { Assessment, Issue, Run } from "./KnowledgeMaintenance";
 import "./knowledge-autopilot.css";
 
@@ -19,6 +19,7 @@ const labels: Record<string, string> = {
   waiting_input: "本轮未写入", failed: "检查未完成", conflict: "发现冲突", skipped: "已跳过", cancelled: "已取消",
 };
 const causes: Record<string, string> = {
+  ...reviewMessages,
   EXPLANATION_REUSED: "其他任务已保存当前关联的讲解，已直接沿用",
   MODEL_BACKOFF: "模型暂时繁忙，已安排延迟重试。",
   VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",

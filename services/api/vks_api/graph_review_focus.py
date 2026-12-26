@@ -40,6 +40,8 @@ def overlooked(item, decision):
     denied = _anchors(clause) - _GENERIC
     refs = []
     for ref in item.get("focus", ()):
+        if ref["chapter"] in item.get("context_only", ()):
+            continue
         if any(quote in ref["quote"] for quote in decision["quotes"]):
             continue
         hits = denied & _anchors(ref["quote"])

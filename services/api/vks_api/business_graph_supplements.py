@@ -189,10 +189,30 @@ class GraphCoverageWork:
     source_manifest_sha256: str
     source_root_hash: str | None
     target: dict
+    context_only: tuple[str, ...] = ()
 
     def model_input(self):
-        return {"key": self.key, "question": self.question, "missing": self.missing,
+        item = {"key": self.key, "question": self.question, "missing": self.missing,
                 "target": self.target, "excerpts": list(self.excerpts)}
+        if self.context_only:
+            item["context_only"] = list(self.context_only)
+        return item
+
+
+def usable_quote(quote, excerpts, restricted):
+    matches = [f"C{i}" for i, text in enumerate(excerpts, 1) if quote in text]
+    return bool(quote.strip() and len(matches) == 1 and matches[0] not in restricted
+                and sum(text.count(quote) for text in excerpts) == 1)
+
+
+def supported_answer(question, missing, quote, excerpts, restricted, *, target=None):
+    from .graph_gap_rules import rejection
+    from .graph_review_citations import proof_passages
+
+    if not usable_quote(quote, excerpts, restricted):
+        return False
+    passages = proof_passages({"excerpts": excerpts, "context_only": restricted})
+    return not rejection(question, [quote], missing=missing, target=target, passages=passages)
 
 
 def _fields(content, level):
@@ -347,18 +367,19 @@ class GraphSupplements:
 
     @staticmethod
     def _scopes(graph, record):
-        from .business_graph_generation import review_targets, target_context, track_gaps
+        from .business_graph_generation import track_gaps
         from .business_graphs import graph_gap_key
+        from .graph_gap_context import ReviewContext
 
         keys = Counter(graph_gap_key(graph.graph_key, gap) for gap in graph.gaps)
         if any(n > 1 for n in keys.values()):
             # Legacy duplicate rows remain readable but cannot authorize an attachment.
             return {}
         identities = track_gaps(graph, graph, record)
-        targets = review_targets(graph)
+        paths = ReviewContext(graph)
         return {
             key: (identities[key], graph.menu.package_key, graph.menu.page_ref,
-                  target_context(graph, targets.get(gap.target_key)))
+                  paths.scope(gap)[0])
             for gap in graph.gaps if (key := graph_gap_key(graph.graph_key, gap))
         }
 
@@ -860,32 +881,26 @@ class GraphSupplements:
         return result if result.source_manifest_sha256 == release.manifest_sha256 else None
 
     def _coverage(self, s, actor, pid, ref, source, gap, evidence, *, allowed_sections=None, saved=None):
-        release, doc, _ = source
+        release, doc, anchor = source
         result = saved if saved is not None else self._saved_coverage(pid, ref, release)
         if result is None:
             return None
-        # The source release freezes the cited document and its ordered sections.
-        # Rebuild the fingerprint from the current question/evidence and only the
-        # recorded inputs, avoiding a full document scan on each status read.
-        inputs, excerpts = [], []
-        remaining = _COVERAGE_CHARS
-        for stored_id, digest in result.inputs:
-            sid = str(stored_id)
-            if allowed_sections is not None and (doc.id, sid) not in allowed_sections:
-                return None
-            section = s.get(Revision, sid)
-            if (
-                not section or section.artifact_id != doc.artifact_id or section.content_sha256 != digest
-                or section.metadata_json.get("status") == "removed"
-                or not self.service._visible_revision(s, actor, pid, section)
-            ):
-                return None
-            excerpt = self._model_excerpt(section)[:remaining]
-            if not excerpt:
-                return None
-            inputs.append((sid, digest))
-            excerpts.append(excerpt)
-            remaining -= len(excerpt)
+        # Older receipts may contain only a prefix. Reconstruct the entire
+        # immutable subtree before trusting a saved decision.
+        ordered = self.graphs.links.documents._sections(s, s.get(Entity, doc.entity_id), doc)
+
+        def permitted(row):
+            return ((allowed_sections is None or (doc.id, row.id) in allowed_sections)
+                    and row.metadata_json.get("status") != "removed"
+                    and self.service._visible_revision(s, actor, pid, row))
+
+        inputs, excerpts, restricted = self._coverage_tree(ordered, anchor, permitted)
+        if not inputs or inputs != [(str(sid), digest) for sid, digest in result.inputs]:
+            return None
+        if result.sufficient and not supported_answer(
+            gap.question, gap.missing_evidence, result.quote, excerpts, restricted,
+        ):
+            return None
         fingerprint = self._coverage_fingerprint(ref, result.source_manifest_sha256, gap, evidence, inputs, excerpts)
         return result if result.fingerprint == fingerprint else None
 
@@ -928,6 +943,25 @@ class GraphSupplements:
         if not any(not placeholder(line) and not line.lstrip().startswith(("#", "- 关联位置 ", "- 目标 ")) for line in body):
             return ""
         return "\n".join(body).strip()
+
+    def _coverage_tree(self, ordered, anchor, permitted):
+        from .graph_review_supplements import pending_section
+
+        inputs, excerpts, restricted = [], [], []
+        remaining = _COVERAGE_CHARS
+        for section in self._gap_sections(ordered, anchor):
+            if not permitted(section):
+                return [], [], []
+            if not (excerpt := self._model_excerpt(section)):
+                continue
+            if len(excerpt) > remaining or len(inputs) >= _COVERAGE_INPUTS:
+                return [], [], []
+            inputs.append((section.id, section.content_sha256))
+            excerpts.append(excerpt)
+            remaining -= len(excerpt)
+            if pending_section(section):
+                restricted.append(f"C{len(inputs)}")
+        return (inputs, excerpts, restricted) if len(inputs) > len(restricted) else ([], [], [])
 
     def _coverage_items(self, s, actor, pid, refs, allow_source):
         graphs = {}
@@ -976,17 +1010,10 @@ class GraphSupplements:
                         raise
                     documents[document_key] = ([], set())
             ordered, visible = documents[document_key]
-            excerpts, inputs = [], []
-            remaining = _COVERAGE_CHARS
-            for section in self._gap_sections(ordered, anchor):
-                if section.id not in visible or not self._may_send(s, pid, section, allow_source):
-                    continue
-                if excerpt := self._model_excerpt(section)[:remaining]:
-                    excerpts.append(excerpt)
-                    inputs.append((section.id, section.content_sha256))
-                    remaining -= len(excerpt)
-                    if not remaining or len(inputs) >= _COVERAGE_INPUTS:
-                        break
+            inputs, excerpts, restricted = self._coverage_tree(
+                ordered, anchor,
+                lambda row, visible=visible: row.id in visible and self._may_send(s, pid, row, allow_source),
+            )
             if excerpts:
                 saved = self._saved_coverage(pid, ref, release)
                 if saved and saved.fingerprint == self._coverage_fingerprint(
@@ -1000,7 +1027,7 @@ class GraphSupplements:
                 fingerprint = self._coverage_fingerprint(ref, source_digest, gap, gap.evidence, inputs, excerpts)
                 yield GraphCoverageWork(
                     ref, fingerprint, gap.question, gap.missing_evidence, tuple(excerpts), tuple(inputs),
-                    source_digest, root, context,
+                    source_digest, root, context, tuple(restricted),
                 )
 
     def coverage_work(
@@ -1063,9 +1090,9 @@ class GraphSupplements:
                     **decision, fingerprint=item.key, inputs=list(item.inputs),
                     source_manifest_sha256=item.source_manifest_sha256, source_root_hash=item.source_root_hash,
                 )
-                if receipt.sufficient and (not receipt.quote.strip() or not any(
-                    receipt.quote in text for text in item.excerpts
-                )):
+                if receipt.sufficient and not supported_answer(
+                    item.question, item.missing, receipt.quote, item.excerpts, item.context_only, target=item.target,
+                ):
                     continue
                 proposals.append((self._coverage_path(pid, item.ref), receipt))
             try:

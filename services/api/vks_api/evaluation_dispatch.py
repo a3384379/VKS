@@ -7,13 +7,14 @@ from sqlalchemy import select
 
 from packages.private_files import read_private_file, write_private_file
 
-from .graph_review_dispatch import advance_billing, pending_slots, slot_cursors
+from .graph_review_dispatch import advance_billing, delivered, delivery_signature, pending_slots, slot_cursors
 from .models import Idempotency, Project, uid
 from .service import DomainError, canonical, sha
 
 
-def conflict():
-    return DomainError("VKS_STATE_CONFLICT", "已有模型请求，请核对处理结果和用量，未重复发送", 409)
+def conflict(*, duplicate=False):
+    return DomainError("VKS_STATE_CONFLICT", "已有模型请求，请核对处理结果和用量，未重复发送", 409,
+                       {"reason": "input_already_evaluated"} if duplicate else None)
 
 
 def _delivery(item):
@@ -21,6 +22,28 @@ def _delivery(item):
     # for a possible delivery. Replay always requires the exact ordered input.
     passages = sorted({sha(text.rstrip("\r\n")) for text in item["excerpts"]})
     return [item["question"], item["missing"], item.get("target"), passages]
+
+
+def _delivery_key(subject, phase, items):
+    return sha(canonical([subject, phase, [_delivery(i) for i in items]]))
+
+
+def legacy_deliveries(s, pid, aid, graph, requests, identities):
+    """An old maintenance key binds a draft, graph, question and text set.
+
+    Match the stored permanent slot as well. A digest without a verifiable
+    identity cannot establish that a re-created question has already run.
+    """
+    keys = {_delivery_key([aid, graph, key], "original", [item]): identities[key] for key, item in requests.items()}
+    if not keys:
+        return set()
+    data = Idempotency.response_json
+    rows = s.execute(select(Idempotency.key, data["graph_slot"].as_string()).where(
+        Idempotency.project_id == pid, Idempotency.operation == "evaluation.maintenance",
+        Idempotency.key.in_(keys), data["signature"].as_string().is_(None),
+        data["state"].as_string().in_(("recorded", "rejected", "failed")),
+    ))
+    return {keys[key] for key, slot in rows if slot == sha(canonical([graph, keys[key]]))}
 
 
 class EvaluationDispatch:
@@ -34,12 +57,16 @@ class EvaluationDispatch:
         self.slot = None
         self.receipt_id = None
         self.cursor = ...
+        self.signature = None
         if purpose == "maintenance":
             _, self.graph, question = subject
             self.legacy = sha(canonical([self.graph, question]))
             self.slot = slots[0] if slots else self.legacy
             if len(slots) > 1 and self.slot != sha(canonical([self.graph, slots[1] or question])):
                 raise conflict()
+            if len(slots) > 1:
+                item, = items
+                self.signature = delivery_signature(self.graph, slots[1] or question, question, item)
             if len(slots) > 2:
                 self.cursor = slots[2]
             # Both citation repairs and reverse checks follow the exact original,
@@ -51,7 +78,7 @@ class EvaluationDispatch:
             self.wire = sha(canonical([self.phase, self.slot, model_fingerprint(config),
                                        [{k: v for k, v in item.items() if k != "key"} for item in items]]))
         self.operation = "evaluation." + purpose
-        self.key = sha(canonical([subject, self.phase, [_delivery(i) for i in items]]))
+        self.key = _delivery_key(subject, self.phase, items)
         self.digest = sha(canonical([1, self.operation, self.key, binding, body, model_fingerprint(config)]))
         self.path = service.data_dir / "evaluation-results" / str(UUID(pid)) / f"{self.digest}.json"
 
@@ -83,17 +110,30 @@ class EvaluationDispatch:
             self.cursor = current
         elif current != self.cursor:
             raise conflict()
-        # An old delivery with the same key but no wire fingerprint cannot
-        # establish why its binding changed. It can only veto a new charge.
-        if row and row.response_json["state"] != "not_sent" and not row.response_json.get("wire"):
-            raise conflict()
+        # The first phase also fences accepted or rejected deliveries through
+        # the interactive entry point. A correction follows its own paid original.
+        if self.phase == "original" and self.signature and delivered(s, self.pid, {self.signature}):
+            raise conflict(duplicate=True)
+        # Older rows only have the unordered excerpt key. A change to the
+        # ordered wire or to the source binding cannot justify charging again.
+        if (row and row.response_json["state"] != "not_sent"
+                and (not self.signature or not row.response_json.get("signature"))
+                and row.response_json.get("graph_slot", self.slot) in (self.slot, self.legacy)):
+            raise conflict(duplicate=True)
         if s.scalar(select(Idempotency.id).where(
             Idempotency.project_id == self.pid,
             Idempotency.operation.in_((self.operation, self.operation + ".result")),
             Idempotency.response_json["wire"].as_string() == self.wire,
             Idempotency.response_json["state"].as_string() != "not_sent",
         ).limit(1)):
-            raise conflict()
+            raise conflict(duplicate=True)
+
+    def require_current(self, s):
+        """A previously paid result cannot supersede a later independent attempt."""
+        if self.slot:
+            self._guard(s, self._row(s))
+            if not self.receipt_id or slot_cursors(s, self.pid, [self.slot])[self.slot] != self.receipt_id:
+                raise conflict()
 
     def lookup(self):
         with self.service.db() as s:
@@ -142,7 +182,8 @@ class EvaluationDispatch:
             s.add(row)
         row.payload_hash = self.digest
         row.response_json = {"usage_id": usage, "phase": self.phase, "state": "unconfirmed",
-                             **({"graph_slot": self.slot, "wire": self.wire} if self.slot else {})}
+                             **({"graph_slot": self.slot, "wire": self.wire} if self.slot else {}),
+                             **({"signature": self.signature} if self.signature else {})}
 
     def settle(self, ai, usage, config, tokens, state, code, result=None):
         from .graph_review_citations import CitationError

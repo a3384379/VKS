@@ -283,12 +283,8 @@ def rejection(question, quotes, *, target=None, passages=(), conflicts=None, dia
         return "conflict"
     issue = "unsupported_quote" if not quotes or not answers_supported(quotes) else coverage_issue(
         question, quotes, topic=(target or {}).get("menu") or (target or {}).get("label"), diagnostics=diagnostics,
+        missing=missing, passages=passages,
     )
-    if not issue and missing:
-        from .graph_answer_coverage import scoped_requirements
-
-        if not scoped_requirements(missing, quotes):
-            issue = "scope_requirement"
     if issue:
         if diagnostics is not None:
             diagnostics["coverage_issue"] = issue

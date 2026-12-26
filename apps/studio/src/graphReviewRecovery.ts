@@ -62,7 +62,11 @@ export async function prepareReviewQueue(
     const state = result.operation_status;
     if (!state || state.operation_id !== body.operation_id || !state.scope_match)
       throw new Error("无法确认所选图谱的计划，未发送。");
-    if (state.status === "no_work") continue;
+    if (state.status === "no_work") {
+      const paid = Object.values(state.gap_blockers ?? {}).filter(reason => reason === "already_evaluated").length;
+      if (paid) onBlocked?.(body, `${paid} 个问题的相同输入已有评估记录，请先核对历史。如需重评可单独选题。`);
+      continue;
+    }
     if (!state.resume_token || state.next_action !== "resume_unsent")
       throw new Error("未能冻结所选问题，请重新读取。");
     queued.push(body);

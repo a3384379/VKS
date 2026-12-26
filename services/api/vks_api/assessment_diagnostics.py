@@ -240,6 +240,15 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
     service = graphs.links.service
     if not service._can(s, actor, pid, "knowledge:edit"):
         return None
+
+    def prepare_visible(query, config):
+        try:
+            return prepare(graphs, s, actor, pid, query, config)
+        except DomainError as error:
+            if error.code == "VKS_EVIDENCE_STALE":
+                gap.recovery_checks = ["evidence_changed"]
+            raise
+
     try:
         selection = graphs._selected_graphs(s, actor, pid, None, str(form.analysis_set_id))
         if not selection:
@@ -263,7 +272,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
             if proof.get("members") and proof.get("quotes"):
                 config = gap_model_config(service, actor, pid, session=s)
                 query = GapReview(analysis_set_id=aid, graph_key=form.graph_key, gap_ids=[form.gap_id])
-                prepared = prepare(graphs, s, actor, pid, query, config)
+                prepared = prepare_visible(query, config)
                 blocked, reasons, comparisons = active_checks(
                     graphs, s, actor, pid, aid, selection, record, gap.key, ref, prepared, config)
                 gap.verdict_comparisons = comparisons
@@ -280,7 +289,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
             authorize_history_id(service, s, actor, pid, pin["assessment_id"])
         config = gap_model_config(service, actor, pid, session=s)
         query = GapReview(analysis_set_id=form.analysis_set_id, graph_key=form.graph_key, gap_ids=[form.gap_id])
-        prepared = prepare(graphs, s, actor, pid, query, config)
+        prepared = prepare_visible(query, config)
         if gap.key not in prepared[2]:
             return None
         reasons = Counter()

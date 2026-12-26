@@ -77,7 +77,17 @@ const stateLabel: Record<string, string> = {
 const validity = { current: "依据有效", stale: "依据已变化", unavailable: "依据不可读取", unknown: "依据待核对" };
 const origins = { service_model: "服务模型", external_agent: "外部代理", manual: "人工", legacy: "历史记录" };
 const answers = { answerable: "资料可回答", insufficient: "资料不足", conflicting: "依据冲突", unknown: "待判断" };
+export const reviewMessages = {
+  INPUT_ALREADY_EVALUATED: "相同输入已有评估记录，未重复调用。请先核对原回执。",
+  LEGACY_INPUT_ALREADY_EVALUATED: "旧回执已评估过相同检索材料，未重复调用。",
+  GRAPH_ALREADY_VERIFIED: "图谱已核实，未再次调用模型。",
+  GRAPH_RECOVERY_AVAILABLE: "有可恢复的历史核实依据，未再次调用模型。",
+  ASSESSMENT_INPUT_CHANGED: "评估输入已变化，请核对当前依据。",
+  ASSESSMENT_NOT_AUTHORITATIVE: "原判断无法证明当前结果，未采用。",
+  ASSESSMENT_ACTOR_CHANGED: "原判断来自其他调用身份，未采用。",
+};
 const codes: Record<string, string> = {
+  ...reviewMessages,
   NO_CHANGED_REFERENCES: "当前范围没有已变更的引用目标", NO_VISIBLE_GRAPH_ISSUE: "当前范围没有可读的已记录问题",
   NO_APPLICABLE_CURRENT_ASSESSMENT: "当前判断缺少可用于更新的准确依据", EVIDENCE_CONFLICT: "依据存在冲突，已暂停文档变更",
   NO_EXPORTABLE_EVIDENCE: "没有符合模型资料权限的原文", MODEL_CALL_LIMIT_OR_INTERRUPTED: "模型额度已用完或上次调用未返回",

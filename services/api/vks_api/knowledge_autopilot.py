@@ -318,6 +318,7 @@ def continue_when_idle(s, run, checkpoint):
         (not policy.enabled and not once)
         or (
             not checkpoint.get("next_offset")
+            and not checkpoint.get("pending_review")
             and "after_document" not in checkpoint
             and not checkpoint.get("prototype_first")
             and "prototype_tried" not in checkpoint

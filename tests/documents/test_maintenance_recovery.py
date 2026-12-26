@@ -511,3 +511,82 @@ def test_graph_watch_reuses_exact_inputs_until_new_evidence(pilot, monkeypatch):
             assert db.get(Job, jid).state == "succeeded", db.get(Job, jid).error_json
             assert len(calls) == number, calls
     assert any("revised" in text for text in calls[-1])
+
+
+def test_graph_correction_uses_next_window_without_resending_original(pilot, monkeypatch):
+    import json
+    from functools import partial
+
+    from vks_api import knowledge_autopilot, knowledge_maintenance_run
+    from vks_api.knowledge_maintenance import list_issues
+    from vks_api.models import now
+
+    owner, service, aid, pid, _, _, _, mutate = k._fixture(pilot)
+    ws = service, owner, pid, aid, k.test_materials.MaterialService(service)
+    graph, issue = k.test_business_graph_supplements.current_gap(pilot, "Visible question")
+    with service.db() as s:
+        selected = list_issues(service, s, owner, pid, None, release_id=graph["release_id"],
+                               graph_key="example", gap_key=issue["key"])
+    assert len(selected) == 1
+    monkeypatch.setattr(knowledge_maintenance_run, "list_issues", lambda *a, **kw: selected[kw["offset"]:])
+    k.test_business_graph_gap_ai.configure(service, pid)
+    k.install(ws, {"base.md": "# Visible question\n\n" + k.QUOTE})
+    calls = []
+
+    def model(config, payload):
+        item, = json.loads(payload["input"][1]["content"])["gaps"]
+        calls.append(payload["input"][0]["content"])
+        result = {"key": item["key"], "reason": "需要更多原文", "supports": [],
+                  "answerability": "answerable" if len(calls) == 1 else "insufficient"}
+        return k.response_for({"decisions": [result]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(k.ai_gateway, "request_model", model)
+    monkeypatch.setattr(knowledge_autopilot, "MaintenanceRuleFields",
+                        partial(knowledge_autopilot.MaintenanceRuleFields, limits={"max_model_calls": 1}))
+    start = k._data(mutate("/autopilot", {"operation": "check", "analysis_set_id": aid, "expected_version": 0}))
+    jid = start["recent"][0]["job_id"]
+    k.execute_job(service, jid)
+    with service.db() as s:
+        first = s.scalar(select(KnowledgeMaintenanceRun).filter_by(job_id=jid))
+        state = first.checkpoint_json
+        assert state["model_calls"] == len(calls) == 1
+        assert state["pending_review"] and state["next_offset"] == 0
+        assert s.query(k.ai_gateway.ModelUsage).filter_by(project_id=pid).count() == 1
+        s.get(KnowledgeOriginEvent, state["continuation"]).created_at = now()
+    k.dispatch_events(service)
+    with service.db() as s:
+        follow = s.scalar(select(KnowledgeMaintenanceRun.job_id).filter_by(event_id=state["continuation"]))
+    assert follow
+    k.execute_job(service, follow)
+    with service.db() as s:
+        last = s.scalar(select(KnowledgeMaintenanceRun).filter_by(job_id=follow)).checkpoint_json
+        assert last["model_calls"] == 1 and last.get("assessment_ids")
+        assert last["task_calls"] == len(calls) == 2
+        assert "上次引用格式不合格" not in calls[0] and "上次引用格式不合格" in calls[1]
+        assert s.query(k.ai_gateway.ModelUsage).filter_by(project_id=pid).count() == 2
+
+
+@pytest.mark.parametrize("heading,eligible", [("处理规则", True), ("现场待核对", False)])
+def test_external_answer_requires_eligible_original_chapter(pilot, heading, eligible):
+    from vks_api.knowledge_assessments import graph_question
+    from vks_api.maintenance_evidence import validate_document_receipt
+
+    owner, service, aid, pid, _, _, _, mutate = k._fixture(pilot)
+    graph, issue = k.test_business_graph_supplements.current_gap(pilot, "Visible question")
+    workspace = service, owner, pid, aid, k.test_materials.MaterialService(service)
+    k.install(workspace, {"answer.md": f"# Visible question\n\n## {heading}\n\n### 条件\n\n{k.QUOTE}"})
+    pack = k._data(mutate("/evidence-packs", {"analysis_set_id": aid, "question": issue["question"]}))
+    source = next(item for item in pack["items"] if k.QUOTE in item["quote"])
+    subject = graph["release_id"], graph["graph_key"], issue["key"]
+    receipt = k._data(mutate("/assessments", {
+        "graph_key": subject[1], "gap_key": subject[2], "graph_release_id": subject[0],
+        "pack_id": pack["pack_id"], "answerability": "answerable", "evaluator_version": "external-test",
+        "reason": "The answer identifies the receipt.",
+        "quotes": [{"pack_id": pack["pack_id"], "item_id": source["item_id"], "quote": k.QUOTE}],
+    }))
+    assert receipt["origin"] == "external_agent"
+    with service.db() as session:
+        gap, _ = graph_question(service, session, owner, pid, *subject)
+        assert validate_document_receipt(
+            service, session, owner, pid, aid, subject, gap, receipt, {}, False,
+        ) is eligible
