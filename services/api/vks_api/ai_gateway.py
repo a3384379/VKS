@@ -339,8 +339,14 @@ def _request_model(config, body):
         }
         if key:
             headers["Authorization"] = "Bearer " + key
+        trace = config.get("_review_trace")
+        if trace is not None:
+            headers["X-Client-Request-Id"] = trace.client_request_id
+            trace.metadata["request_timeout_seconds"] = request_timeout
         conn.request("POST", p.path or "/", body=json.dumps(body, ensure_ascii=False).encode(), headers=headers)
         response = conn.getresponse()
+        if trace is not None:
+            trace.note("provider_request_id", response.getheader("x-request-id"))
         raw = response.read(2 * 1024 * 1024 + 1)
         if len(raw) > 2 * 1024 * 1024:
             failure("VKS_LIMIT_EXCEEDED", "模型响应超过体积限制", 413)
@@ -539,7 +545,7 @@ class AiService:
                 on_reserved(s, usage.id)
             return usage.id
 
-    def settle(self, usage_id, config, input_tokens, output_tokens, state, error="", *, session=None):
+    def settle(self, usage_id, config, input_tokens, output_tokens, state, error="", *, session=None, on_settled=None):
         with nullcontext(session) if session is not None else self.service.db() as s:
             usage = (
                 s.get(ModelUsage, usage_id)
@@ -569,6 +575,8 @@ class AiService:
             usage.cost_micro = cost
             usage.state = state
             usage.error_code = error
+            if on_settled is not None:
+                on_settled(s, usage)
 
     def run(
         self,
@@ -983,11 +991,18 @@ class AiService:
         }
 
     def usage(self, actor, pid):
+        from .graph_review_journal import review_bases
+
         with self.service.db() as s:
             self.service.require(s, actor, pid, "project:manage")
+            usages = list(s.scalars(
+                select(ModelUsage).where(ModelUsage.project_id == pid).order_by(ModelUsage.created_at.desc()).limit(100)
+            ))
+            bases = review_bases(s, pid, usages)
             return [
                 {
                     "id": x.id,
+                    **({"usage_basis": bases[x.id]} if x.id in bases else {}),
                     "model_id": x.model_id,
                     "state": x.state,
                     "input_tokens": x.input_tokens,
@@ -996,12 +1011,7 @@ class AiService:
                     "error_code": x.error_code,
                     "created_at": x.created_at,
                 }
-                for x in s.scalars(
-                    select(ModelUsage)
-                    .where(ModelUsage.project_id == pid)
-                    .order_by(ModelUsage.created_at.desc())
-                    .limit(100)
-                )
+                for x in usages
             ]
 
 

@@ -40,13 +40,14 @@ def advance_billing(s, pid, key, attempt_id):
     marker.response_json = {"attempt_id": attempt_id}
 
 
-def pending_slots(s, pid, graph_key):
+def pending_slots(s, pid, graph_key, *, exclude_slot=None):
     """Use the same delivery barriers for interactive, background and recovery work."""
     data = Idempotency.response_json
     slots = {}
     for operation, key, payload in s.execute(select(
         Idempotency.operation, Idempotency.key, Idempotency.payload_hash,
     ).where(Idempotency.project_id == pid,
+            Idempotency.id != exclude_slot,
             Idempotency.operation.in_(("graph.gaps.inflight", "graph.gaps.uncertain")))):
         if operation == "graph.gaps.uncertain":
             # The key is an input signature, the payload is the permanent slot.
@@ -226,6 +227,7 @@ def reserve_attempt(s, slot_id, operation_id, identity, *, attempt):
         "phase": "original" if attempt == 1 else "correction", "state": "unconfirmed",
         "generation": data["generation"], "input_digest": data["input_digest"], "graph_key": data["graph_key"],
     }
+    details["client_request_id"] = details["usage_id"]
     row = Idempotency(
         project_id=slot.project_id, actor_id=slot.actor_id, operation="graph.gaps.attempt",
         key=f"{slot_id}:{attempt}", payload_hash=data["signature"], response_json=details,

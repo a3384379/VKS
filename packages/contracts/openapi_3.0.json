@@ -12630,6 +12630,18 @@
       },
       "GapReview": {
         "properties": {
+          "reconcile_attempt_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconcile Attempt Id"
+          },
           "resume_token": {
             "anyOf": [
               {
@@ -24661,6 +24673,11 @@
           "unclassified_tokens": {
             "type": "integer",
             "title": "Unclassified Tokens"
+          },
+          "estimated_review_tokens": {
+            "type": "integer",
+            "title": "Estimated Review Tokens",
+            "default": 0
           }
         },
         "additionalProperties": false,

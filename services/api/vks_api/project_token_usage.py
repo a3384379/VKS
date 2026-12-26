@@ -5,6 +5,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from pydantic import Field
 from sqlalchemy import select
 
 from .ai_gateway import ModelUsage
@@ -45,6 +46,7 @@ class TokenPeriodUsage(Input):
     embedding_tokens: int
     other_tokens: int
     unclassified_tokens: int
+    estimated_review_tokens: int = Field(default=0, exclude_if=lambda value: not value)
 
 
 def project_period_usage(assistant, actor, pid, period, selected_date=None):
@@ -73,6 +75,20 @@ def project_period_usage(assistant, actor, pid, period, selected_date=None):
         records = s.execute(
             select(ModelUsage.id, ModelUsage.input_tokens + ModelUsage.output_tokens).where(*scope)
         ).all()
+        # Preserve budget accounting. Identify the subset backed only by
+        # a graph reservation, without inferring provider charges from it.
+        from .graph_review_journal import usage_basis
+
+        estimates = {}
+        for usage, meta in s.execute(
+            select(ModelUsage, Idempotency.response_json)
+            .join(Idempotency, (Idempotency.response_json["usage_id"].as_string() == ModelUsage.id)
+                  & (Idempotency.actor_id == ModelUsage.actor_id))
+            .where(*scope, ModelUsage.state == "failed", Idempotency.project_id == pid,
+                   Idempotency.operation.in_(("graph.gaps.attempt", "evaluation.maintenance")))
+        ):
+            if usage_basis(meta, usage) == "estimated":
+                estimates[usage.id] = usage.reservation_tokens
         totals = dict.fromkeys(("answer", "association", "other", "unclassified"), 0)
         purposes = dict(s.execute(
             select(ModelUsage.id, Audit.metadata_json["usage_purpose"].as_string())
@@ -106,6 +122,7 @@ def project_period_usage(assistant, actor, pid, period, selected_date=None):
         period=period,
         start_date=start.isoformat(),
         total_tokens=sum(totals.values()) + embeddings,
+        estimated_review_tokens=sum(estimates.values()),
         embedding_tokens=embeddings,
         **{f"{purpose}_tokens": tokens for purpose, tokens in totals.items()},
     )

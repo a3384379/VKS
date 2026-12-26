@@ -247,8 +247,8 @@ def _judgments(protocol, response, items):
     return decisions
 
 
-def _structured_judgments(protocol, response, items):
-    outputs = _output(protocol, response, structured=True)
+def _structured_judgments(protocol, response, items, *, parsed=None):
+    outputs = _output(protocol, response, structured=True) if parsed is None else parsed
     supplied = {item["key"]: item for item in items}
     if len(outputs) != len(supplied) or {output.key for output in outputs} != supplied.keys():
         raise ValueError("Inexact gap coverage")
@@ -286,8 +286,17 @@ def _structured_judgments(protocol, response, items):
     return decisions
 
 
+def check_denial(item, decision):
+    if overlooked(item, decision):
+        decision.update(
+            answerability="unknown", quotes=[], _resolved=[], _unresolved_denial=True,
+            reason="重点引文与缺失说明存在重合，尚未确认是否属于同一对象和适用条件，请核对原文。",
+        )
+
+
 def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False,
-                           on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None, on_dispatch=None):
+                           on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None, on_dispatch=None,
+                           review_slot_id=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -326,6 +335,8 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             if cached is not None:
                 return cached
 
+        from .graph_review_journal import RequestTrace, review_timeout, settle_review
+
         def reserve(s, usage_id):
             if guard:
                 guard.reserve(s, usage_id)
@@ -335,16 +346,25 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         def settle(state, code="", result=None):
             if guard:
                 guard.settle(ai, usage_id, config, tokens, state, code, result)
+            elif review_slot_id is not None:
+                settle_review(ai, usage_id, config, tokens, state, code, result, slot_id=review_slot_id,
+                              correction=correction is not None, trace=trace, items=materials, output=output)
             else:
                 ai.settle(usage_id, config, *tokens, state, code)
 
-        usage_id = None
+        usage_id = trace = output = None
+        input_tokens = request_input_tokens(body)
         tokens = (0, 0)
         sent = False
         try:
             usage_id = ai.reserve(
-                actor, pid, config, request_input_tokens(body), purpose="association", on_reserved=reserve,
+                actor, pid, config, input_tokens, purpose="association", on_reserved=reserve,
             )
+            transport = config
+            if review_slot_id is not None:
+                trace = RequestTrace(usage_id)
+                transport = dict(config, _review_trace=trace,
+                                 _request_timeout_seconds=review_timeout(input_tokens, config["max_output_tokens"]))
             check_policy()
             if preflight is not None:
                 preflight()
@@ -359,13 +379,19 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 elif preflight is not None:
                     preflight()
 
-            response = request_with_recovery(pid, config, body, revalidate)
+            response = request_with_recovery(pid, transport, body, revalidate)
+            if trace and isinstance(response, dict):
+                trace.note("provider_response_id", response.get("id"))
             try:
                 tokens = usage(response)
                 if tokens[1] > config["max_output_tokens"]:
                     raise ReplyRejected("output_budget", "模型回复超出分析预算，请缩小分析范围", "VKS_LIMIT_EXCEEDED")
-                judge = _structured_judgments if structured else _judgments
-                result = judge(config["protocol"], response, items)
+                if trace:
+                    output, = _output(config["protocol"], response, structured=True)
+                    result = _structured_judgments(config["protocol"], response, items, parsed=[output])
+                else:
+                    judge = _structured_judgments if structured else _judgments
+                    result = judge(config["protocol"], response, items)
             except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
                 raise ReplyRejected("invalid_response", "模型未返回完整的缺口分析结果，请重试", "VKS_INVALID_INPUT") from None
             check_policy()
@@ -463,12 +489,7 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                         raise
         if structured:
             item, = items
-            decision = result[item["key"]]
-            if overlooked(item, decision):
-                decision.update(
-                    answerability="unknown", quotes=[], _resolved=[], _unresolved_denial=True,
-                    reason="重点引文与缺失说明存在重合，尚未确认是否属于同一对象和适用条件，请核对原文。",
-                )
+            check_denial(item, result[item["key"]])
         if last_dispatch and last_dispatch.slot:
             with service.db() as s:
                 last_dispatch.require_current(s)

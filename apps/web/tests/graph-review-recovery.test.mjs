@@ -166,3 +166,42 @@ test("a queue distinguishes previously evaluated questions from empty graphs", a
   assert.equal(skipped[0].request, implicit);
   assert.match(skipped[0].message, /2 个问题.*已有评估记录.*单独选题/);
 });
+
+test("accounting is read-only until the exact recorded reply is selected", async () => {
+  const state = { operation_id: body.operation_id, scope_match: true, recoverable_attempt_ids: ["receipt"] };
+  const calls = [], ok = { operation_status: state };
+  const ui = client([ok, ok, ok, ok], calls, {});
+  assert.equal(await ui.checkReviewUsage("p", body, () => true), state);
+  await assert.rejects(ui.checkReviewUsage("p", body, () => true, { restore: "old" }), /回执/);
+  await ui.checkReviewUsage("p", body, () => true, { restore: "receipt" });
+  assert.deepEqual(calls.slice(0, 3), Array(3).fill({ ...body, status_only: true }));
+  assert.deepEqual(calls[3], { ...body, reconcile_attempt_id: "receipt" });
+});
+
+test("the isolated suffix requires a matching fresh ticket and never contains a pending send", async () => {
+  const state = { operation_id: body.operation_id, scope_match: true, isolated_resume_token: "isolated",
+    isolated_gap_ids: ["two"], retry_after_seconds: 0,
+    usage_attempts: [{ attempt_state: "unconfirmed", gap_id: "one" }] };
+  const ok = { operation_status: state }, calls = [];
+  const ui = client([{ operation_status: { ...state, isolated_gap_ids: ["one"] } }, ok, ok, ok, ok], calls, {});
+  const action = { continueIsolated: "isolated", gapIds: ["two"] };
+  await assert.rejects(ui.checkReviewUsage("p", body, () => true, { ...action, gapIds: ["one"] }), /断点/);
+  await assert.rejects(ui.checkReviewUsage("p", body, () => true, { ...action, continueIsolated: "stale" }), /断点/);
+  await ui.checkReviewUsage("p", body, () => true, action);
+  assert.deepEqual(calls.filter(c => !c.status_only), [{ ...body, resume_token: "isolated" }]);
+  assert.equal(calls.at(-1).status_only, true);
+});
+
+test("an isolated single-question graph cannot stop planning the next graph", async () => {
+  const calls = [], notices = [];
+  const other = { ...body, graph_key: "next", operation_id: "new" };
+  const ui = client([
+    { operation_status: { operation_id: body.operation_id, status: "no_work", scope_match: true,
+      next_action: "reconcile_usage", gap_blockers: { one: "uncertain_send" } } },
+    { operation_status: { operation_id: other.operation_id, scope_match: true,
+      next_action: "resume_unsent", resume_token: "ticket" } }
+  ], calls, {});
+  const targets = await ui.prepareReviewQueue("p", [body, other], () => true, (_, text) => notices.push(text));
+  assert.deepEqual(targets, [other]);
+  assert.match(notices[0], /隔离/);
+});
