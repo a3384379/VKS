@@ -1466,7 +1466,8 @@ class GraphGenerator:
                             self.graphs, session, actor, pid, target.choices, original.graph, proposal.graph,
                             record_before, selection, prior_reviews, equivalent, resolved_gaps or {},
                         ))
-                        carry_history(record_before, selection)
+                        prior_ids = track_gaps(original.graph, original.graph, record_before)
+                        carry_history({**record_before, "gap_ids": prior_ids}, selection)
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:

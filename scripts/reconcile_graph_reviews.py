@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--project-id", type=UUID)
     parser.add_argument("--apply", action="store_true", help="Write verified recoveries. Defaults to a scan.")
+    parser.add_argument("--repair-identities", action="store_true", help="Scan only missing graph question IDs")
     parser.add_argument("--expect-plan", help="Apply only if the freshly computed preview digest matches.")
     parser.add_argument("--report", type=Path, help="Create an owner-only JSON report in a private directory.")
     args = parser.parse_args()
@@ -42,7 +43,7 @@ def main():
     service = Service(data, database_url=f"sqlite:///{uri}?mode={mode}&uri=true", initialize=False)
     try:
         result = reconcile_reviews(service, apply=args.apply, project_id=str(args.project_id) if args.project_id else None,
-                                   expect_plan=args.expect_plan)
+                                   expect_plan=args.expect_plan, repair_identities=args.repair_identities)
         payload = json.dumps(result, sort_keys=True)
         print(payload)
         if args.report:

@@ -71,15 +71,17 @@ def install_gap_assessment(app, graphs, actor, envelope):
                 if not work:
                     return envelope(request, GraphAssessmentResult())
 
-                def preflight():
-                    if not supplements.preflight_coverage(a, pid, work, allow_source=allow_source):
-                        raise DomainError("VKS_VERSION_CONFLICT", "补充资料已变化，请重新分析", 412)
+                assessed = 0
+                for item in work:
+                    def preflight(item=item):
+                        if not supplements.preflight_coverage(a, pid, [item], allow_source=allow_source):
+                            raise DomainError("VKS_VERSION_CONFLICT", "补充资料已变化，请重新分析", 412)
 
-                decisions = evaluate_gap_materials(
-                    service, a, pid, [item.model_input() for item in work],
-                    preflight=preflight, expected_config=config,
-                )
-                assessed = supplements.save_coverage(a, pid, work, decisions, allow_source=allow_source)
+                    decisions = evaluate_gap_materials(
+                        service, a, pid, [item.model_input()], preflight=preflight, expected_config=config,
+                        dispatch_context=("coverage", [item.ref.graph_key, item.ref.gap_key], item.key),
+                    )
+                    assessed += supplements.save_coverage(a, pid, [item], decisions, allow_source=allow_source)
                 return envelope(request, GraphAssessmentResult(assessed=assessed, more=assessed > 0 and len(work) == _BATCH))
         finally:
             lock.release()

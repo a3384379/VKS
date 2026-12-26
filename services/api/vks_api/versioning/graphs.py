@@ -421,7 +421,7 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
 
 
 def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.update", operation_id=None,
-                           review_entries=None, judged_keys=()):
+                           review_entries=None, judged_keys=(), review_policy=None):
     from .commits import locked_head, publish, working_analysis
     from .models import ProjectCommit
     from .state_tree import StateTree
@@ -448,7 +448,7 @@ def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.
         origins = None
         if judged_keys:
             source, = proposals
-            origins = record_origins(s, pid, analysis.id, source, judged_keys, head.workspace_generation + 1)
+            origins = record_origins(s, pid, analysis.id, source, judged_keys, head.workspace_generation + 1, review_policy)
         update_index(tree, pid, root, updates, review_entries or {}, origins=origins)
     receipt = publish(
         s, service.objects, actor_id, analysis, updates,

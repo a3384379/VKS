@@ -16,14 +16,16 @@ def pending(form, *, evidence_pending=False):
             **({"evidence_pending": True} if evidence_pending else {})}
 
 
-def preparing(s, pid, form):
+def preparing(s, pid, form, items, policy):
     """The target set is not known yet. Only this exact head can authorize a new plan."""
     from .graph_review_dispatch import billing_cursors
     from .versioning.models import ProjectHead
 
     data = pending(form)
-    if form.gap_ids:
-        data["preparation_cursors"] = billing_cursors(s, pid, form.graph_key, form.gap_ids)
+    ids = form.gap_ids or list(items)
+    data["preparation_cursors"] = billing_cursors(s, pid, form.graph_key, ids)
+    data["prepared_keys"] = {k: items[k].key for k in ids if k in items}
+    data["prepared_policy"] = policy
     if head := s.get(ProjectHead, pid):
         data.update(preparation_head=head.head_commit_id, intent_until=(datetime.now(UTC) + timedelta(hours=1)).isoformat())
     return data
@@ -57,6 +59,9 @@ def stage_plan(authoring, actor, pid, run):
             "state": "running", "updated_at": datetime.now(UTC).isoformat(), "completed": False,
             "reviews": run.public_log(), "unfinished": sorted(run.unfinished), **run.diagnostic_fields(),
         }
+        if run.queue_only:
+            row.response_json["lease"]["after"] = datetime.now(UTC).isoformat()
+            row.response_json["queued"] = True
 
 
 def plan(prepared, config, *, legacy=False):
@@ -65,7 +70,7 @@ def plan(prepared, config, *, legacy=False):
     for key, request in requests.items():
         identity = record.get("gap_ids", {}).get(key)
         if not identity or identity in result:
-            return {}
+            raise DomainError("VKS_STATE_CONFLICT", "问题身份缺失或重复，未发送", 409)
         title, menu, scenario, documents, refs, prior = dependencies[key]
         if legacy:
             prior = tuple(record.get(field, {}).get(key) for field in (
@@ -181,7 +186,7 @@ def claim_intent(row):
     data = row.response_json
     row.response_json = {
         "state": "running", "scope": data["scope"],
-        **{k: data[k] for k in ("preparation_head", "preparation_cursors", "evidence_binding") if k in data},
+        **{k: data[k] for k in ("preparation_head", "preparation_cursors", "prepared_keys", "prepared_policy", "evidence_binding") if k in data},
         "generation": data.get("generation", 0) + 1, "updated_at": datetime.now(UTC).isoformat(),
         "intent_until": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
     }
@@ -217,3 +222,60 @@ def prepare_visible(prepare, graphs, s, actor, pid, form, config, view, items):
             raise
         result[5].update(skipped)
         return result
+
+
+def stale_billing(s, pid, graph, data, identities):
+    """Missing cursor is distinct from a verified empty cursor."""
+    from .graph_review_dispatch import billing_cursors
+
+    expected = data.get("preparation_cursors", {})
+    evidence = data.get("evidence_binding", {})
+    bindings = data.get("bindings", {})
+    current = billing_cursors(s, pid, graph, identities)
+    return {k for k in identities
+            if bindings.get(k, evidence).get("billing_cursor", expected.get(k, ...)) != current[k]}
+
+
+def check_status(graphs, s, actor, pid, form, data, view):
+    from .business_graph_gap_ai import gap_model_config
+    from .knowledge_assessments import model_fingerprint
+
+    status = view.operation_status
+    if not status.get("scope_match"):
+        return
+    bindings = data.get("bindings", {})
+    policies = {b["policy"] for b in bindings.values() if b.get("policy")}
+    if data.get("prepared_policy"):
+        policies.add(data["prepared_policy"])
+    if policies:
+        try:
+            policy = model_fingerprint(gap_model_config(graphs.links.service, actor, pid, session=s))
+        except DomainError as error:
+            if error.status >= 500 and error.code != "VKS_MODEL_NOT_CONFIGURED":
+                raise
+            policy = None
+        status["policy_match"] = policies == {policy}
+        if not status["policy_match"]:
+            status["effective_now"] = False
+            if status["next_action"] == "none":
+                status["next_action"] = "inspect_history"
+    if not (status.get("resume_token") or status["next_action"] == "resume_unsent"):
+        return
+    if pending_intent(data):
+        from .versioning.models import ProjectHead
+
+        visible = {g.gap_id: g.key for m in view.modules for g in m.gaps}
+        ids = set(data["scope"]["gap_ids"] or data.get("prepared_keys", {})) & visible.keys()
+        if expected := data.get("preparation_head"):
+            head = s.get(ProjectHead, pid)
+            original = data.get("prepared_keys", {})
+            if not head or head.head_commit_id != expected or any(visible[k] != original.get(k) for k in ids):
+                ids.clear()
+    else:
+        ids = set(status.get("resume_gap_ids", ()))
+    eligible = ids - stale_billing(s, pid, form.graph_key, data, ids)
+    if not eligible or status.get("policy_match") is False:
+        status.pop("resume_token", None)
+        status.update(next_action="reload_scope", safe_to_retry=False, resume_gap_ids=[])
+    elif status.get("resume_token"):
+        status["resume_gap_ids"] = sorted(eligible)

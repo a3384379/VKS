@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, NamedTuple
 from uuid import UUID
 
 from fastapi import Depends, Request
@@ -222,6 +222,19 @@ def linked_materials(graphs, s, actor, pid, graph, targets, choices, config, rec
     return result, blocked
 
 
+class PreparedReview(NamedTuple):
+    dependencies: dict
+    record: dict
+    requests_by_key: dict
+    citation_indexes: dict
+    supplements: dict
+    blockers: dict
+
+    @property
+    def identity_by_key(self):
+        return self.record["gap_ids"]
+
+
 def prepare(graphs, s, actor, pid, form, config, *, view=None):
     from .reading import review_policy_scope
 
@@ -245,6 +258,10 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         raise missing()
     record = tree.record(tree.find(pid, root, "graphs", form.graph_key))
     graph = loaded[4].graph
+    from .graph_review_identity import review_selection
+
+    record = review_selection(service, s, pid, record)
+    identities = record.get("gap_ids", {})
     analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
     choices, _ = graphs.reading.selections(s, analysis, None)
     current = graphs._evidence(s, actor, pid, choices, graph.evidence)
@@ -255,6 +272,8 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
     # step cannot authorize a partial decision or prevent a complete one.
     stale = set()
     items = {g.gap_id: g for m in view.modules if m.graph_key == form.graph_key for g in m.gaps}
+    if any(identities.get(g.key) != identity for identity, g in items.items()):
+        raise DomainError("VKS_STATE_CONFLICT", "问题身份无法唯一核对", 409)
     if set(form.gap_ids) - items.keys():
         raise missing()
     targets = {
@@ -406,7 +425,7 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         refs = {k: current[k] for k in citations[key].inputs if k in current}
         dependencies[key] = (graph.title, graph.menu, graph.default_scenario_key, documents, refs,
                              semantic_prior(record, key, by_key[key]))
-    return dependencies, record, requests, citations, supplements, skipped
+    return PreparedReview(dependencies, record, requests, citations, supplements, skipped)
 
 
 def same_question(before, after, key):
@@ -437,11 +456,13 @@ class ReviewRun:
 
     def __init__(self, operation_id):
         self.operation_id = operation_id
+        self.queue_only = False
         self.scope = {}
         self.bindings = {}
         self.generation = 0
         self.legacy = False
         self.evidence_binding = None
+        self.intent = {}
         self.preparation_head = None
         self.preparation_cursors = {}
         self.restored = set()
@@ -560,7 +581,9 @@ def operation_state(row):
         if datetime.now(UTC) - since >= timedelta(hours=1):
             state = "unconfirmed"
     recovery = recovery_status(data)
-    if pending_intent(data):
+    if data.get("no_work"):
+        state, action = "no_work", "none"
+    elif pending_intent(data):
         state, action = "pending", "resume_unsent"
     elif recovery:
         action = "wait" if recovery["retry_after_seconds"] else "resume_unsent"
@@ -636,6 +659,17 @@ def _replay(graphs, s, actor, pid, form, view, row, run):
     run.unfinished = set(data.get("unfinished", []))
     run.receipts = {k: GraphReviewReceipt.model_validate(v) for k, v in review_log(data).items()}
     attach_operation_status(view, row, bindings=run.bindings)
+    from .graph_review_resume import check_status
+
+    status = view.operation_status
+    if status["effective_now"]:
+        from .graph_review_binding import current_authority
+
+        if not current_authority(graphs, s, actor, pid, form, data, run.bindings):
+            status.update(effective_now=False, safe_to_retry=False)
+            if status["next_action"] == "none":
+                status["next_action"] = "inspect_history"
+    check_status(graphs, s, actor, pid, form, data, view)
     return run.attach(view)
 
 
@@ -655,7 +689,7 @@ def review_status(authoring, actor, pid, form):
         return _replay(authoring.graphs, s, actor, pid, form, view, row, ReviewRun(form.operation_id))
 
 
-def reassess(authoring, actor, pid, form):
+def reassess(authoring, actor, pid, form, *, queue_only=False):
     from uuid import uuid4
 
     from .graph_review_binding import authorized_bindings, scope
@@ -667,6 +701,7 @@ def reassess(authoring, actor, pid, form):
         return review_status(authoring, actor, pid, form)
     run = ReviewRun(form.operation_id or uuid4())
     run.scope = scope(form)
+    run.queue_only = queue_only
     # Persist intent before any external send. Never cache a privileged projection.
     from .service import canonical, sha
 
@@ -679,6 +714,9 @@ def reassess(authoring, actor, pid, form):
         service.require(s, actor, pid, "knowledge:edit")
         service._idempotency_lock(s, actor, pid, operation, key)
         receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
+        if queue_only and receipt:
+            view = overview(authoring.graphs, s, actor, pid, form)
+            return _replay(authoring.graphs, s, actor, pid, form, view, receipt, run)
         if form.resume_token:
             previous = receipt.response_json if receipt else {}
             run.expected = claim(receipt, form.resume_token)
@@ -690,11 +728,20 @@ def reassess(authoring, actor, pid, form):
             run.receipts = {k: GraphReviewReceipt.model_validate(row) for k, row in previous["reviews"].items()}
             run.diagnostics = previous.get("citation_diagnostics", {})
             run.blockers = dict(previous.get("gap_blockers", {}))
+            from .graph_review_resume import stale_billing
+
+            stale = stale_billing(s, pid, form.graph_key, previous, run.expected)
+            if stale == run.expected.keys():
+                raise DomainError("VKS_STATE_CONFLICT", "原断点的发送记录已变化，请核对用量", 409)
+            for item in stale:
+                run.isolate(item, "billing_advanced")
+            run.expected = {k: v for k, v in run.expected.items() if k not in stale}
             form = form.model_copy(update={"gap_ids": list(run.expected)})
         elif receipt and pending_intent(receipt.response_json):
             # Evidence commit reserved this operation. The project write lock
             # allows exactly one consumer to advance it to the pending state.
             run.evidence_binding = receipt.response_json.get("evidence_binding")
+            run.intent = receipt.response_json
             run.preparation_head = receipt.response_json.get("preparation_head")
             run.preparation_cursors = receipt.response_json.get("preparation_cursors", {})
             claim_intent(receipt)
@@ -710,13 +757,13 @@ def reassess(authoring, actor, pid, form):
                     raise DomainError("VKS_VERSION_CONFLICT", "原问题或依据已变化，请回读当前范围。", 412)
                 raise DomainError(
                     receipt.response_json.get("code", "VKS_INVALID_EVIDENCE"),
-                    "上次模型回复未通过校验，未写入核实结论。请使用新操作编号重试。",
+                    "上次模型回复未通过校验，未写入核实结论。请先检查拒绝原因与用量，不要重复提交。",
                     receipt.response_json.get("status", 422),
                     {"review_receipt": failure, "citation_issue": failure["citation_issue"],
                      **receipt.response_json.get("diagnostics", {})},
                 )
-            if not receipt.response_json.get("completed") and receipt.response_json.get("code") == "VKS_VERSION_CONFLICT":
-                raise DomainError("VKS_VERSION_CONFLICT", "核实版本已变化，请回读后使用新操作编号。", 412,
+            if receipt.response_json.get("code") == "VKS_VERSION_CONFLICT":
+                raise DomainError("VKS_VERSION_CONFLICT", "核实版本已变化，请回读原操作并核对当前依据。", 412,
                                   {"operation_status": operation_state(receipt)})
             if not receipt.response_json.get("completed"):
                 raise DomainError("VKS_STATE_CONFLICT", "核实进行中或发送结果未确认，请用 status_only 查询", 409,
@@ -724,10 +771,19 @@ def reassess(authoring, actor, pid, form):
             view = overview(authoring.graphs, s, actor, pid, form)
             return _replay(authoring.graphs, s, actor, pid, form, view, receipt, run)
         if not receipt:
-            initial = service.idem(s, actor, pid, operation, key, payload, lambda: preparing(s, pid, form))
+            from .knowledge_assessments import model_fingerprint
+
+            view = overview(authoring.graphs, s, actor, pid, form)
+            items = {g.gap_id: g for m in view.modules for g in m.gaps}
+            policy = model_fingerprint(gap_model_config(service, actor, pid, session=s))
+            initial = service.idem(s, actor, pid, operation, key, payload, lambda: preparing(s, pid, form, items, policy))
+            run.intent = initial
+            run.preparation_head = initial.get("preparation_head")
             run.preparation_cursors = initial.get("preparation_cursors", {})
     try:
         result = run.attach(_reassess(authoring, actor, pid, form, run))
+        if queue_only and run.plan:
+            return review_status(authoring, actor, pid, form)
     except Exception as error:
         exc = error if isinstance(error, DomainError) else DomainError(
             "VKS_INTERNAL_ERROR", "核实异常，请用原操作编号查询状态。", 500,
@@ -735,7 +791,7 @@ def reassess(authoring, actor, pid, form):
         with authoring.generator._write_session(pid) as s:
             receipt = service._idempotency_record(s, actor, pid, operation, key, digest)
             run.ensure_owner(receipt)
-            if not receipt.response_json.get("completed"):
+            if not receipt.response_json.get("completed") or receipt.response_json.get("rejected"):
                 outcome = {"reviews": run.public_log(), "unfinished": sorted(run.unfinished), "code": exc.code, "status": exc.status}
                 outcome.update(run.diagnostic_fields(terminal=True))
                 outcome.update(run.pause_fields())
@@ -773,7 +829,10 @@ def reassess(authoring, actor, pid, form):
             "completed": True, "reviews": run.public_log(), **run.diagnostic_fields(terminal=True), **run.pause_fields(),
             "unfinished": sorted(run.unfinished | {g.gap_id for m in result.modules for g in m.gaps if g.review_notice}),
         }
-        if run.paused or run.diagnostics or run.blockers or run.restored or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
+        if not run.receipts and not run.restored and not run.plan and not run.blockers:
+            receipt.response_json = dict(receipt.response_json, no_work=True)
+            attach_operation_status(result, receipt)
+        elif run.paused or run.diagnostics or run.blockers or run.restored or (len(run.receipts) > 1 and receipt.response_json["unfinished"]):
             attach_operation_status(result, receipt)
     return result
 
@@ -786,9 +845,9 @@ def _reassess(authoring, actor, pid, form, run):
     config = gap_model_config(service, actor, pid)
 
     from .graph_review_binding import context_digest, projection, restoration_digest, restored
-    from .graph_review_dispatch import billing_cursors
     from .graph_review_recovery import historical_decision, recoverable
     from .graph_review_resume import check_preparation, prepare_visible, stage_plan
+    from .knowledge_assessments import model_fingerprint
 
     with graphs.reading.db() as s:
         if run.preparation_head:
@@ -828,15 +887,24 @@ def _reassess(authoring, actor, pid, form, run):
                 return view
             if not matching or run.plan.keys() - run.expected.keys():
                 raise DomainError("VKS_VERSION_CONFLICT", "断点对应的原文、核实状态或配置已变化。", 412)
-        cursors = dict(run.preparation_cursors)
-        cursors.update(billing_cursors(s, pid, form.graph_key, run.plan.keys() - cursors.keys()))
+        policy = model_fingerprint(config)
+        if run.intent.get("prepared_policy", policy) != policy:
+            raise DomainError("VKS_VERSION_CONFLICT", "原核实模型配置已变化", 412)
+        cursors = run.preparation_cursors
         for identity, gap in items.items():
             if gap.key in initial[2] or gap.key in initial[-1]:
                 run.bindings.setdefault(identity, {"gap_key": gap.key, "scope_digest": projection(gap),
                                                    "input_digest": run.plan.get(identity)})
                 if identity in run.plan:
-                    cursor = (run.evidence_binding or {}).get("billing_cursor", cursors[identity])
-                    run.bindings[identity].setdefault("billing_cursor", cursor)
+                    entry = run.bindings[identity]
+                    if run.expected is None:
+                        if run.evidence_binding and "billing_cursor" in run.evidence_binding:
+                            entry["billing_cursor"] = run.evidence_binding["billing_cursor"]
+                        elif identity in cursors and run.intent.get("prepared_keys", {}).get(identity) == gap.key:
+                            entry["billing_cursor"] = cursors[identity]
+                    if "billing_cursor" not in entry:
+                        raise DomainError("VKS_STATE_CONFLICT", "缺少原发送依据，请核对历史用量", 409)
+                    entry.update(policy=policy, input_digest=run.plan[identity])
                     run.bindings[identity]["context_digest"] = context_digest(initial, gap.key)
                 if len(run.plan) > 1 and run.expected is None and identity in run.plan and recoverable(initial[1], gap.key):
                     decision = historical_decision(graphs, s, actor, pid, form, initial, gap.key)
@@ -854,6 +922,8 @@ def _reassess(authoring, actor, pid, form, run):
                     elif gap.key in initial[2] and gap.gap_id not in run.restored:
                         batch[gap.key] = gap.gap_id
     stage_plan(authoring, actor, pid, run)
+    if run.queue_only:
+        return view
     if batch is None:
         return _review_one(authoring, actor, pid, form, config, initial, run)
 
@@ -923,12 +993,8 @@ def _review_one(authoring, actor, pid, form, config, original, run):
             return overview(authoring.graphs, s, actor, pid, form)
     question, = original[2]
     identity = original[1].get("gap_ids", {}).get(question)
-    if not identity:
-        with authoring.graphs.reading.db() as s:
-            view = overview(authoring.graphs, s, actor, pid, form)
-            identity = next((g.gap_id for m in view.modules for g in m.gaps if g.key == question), None)
-            if not identity:
-                raise missing()
+    if not identity or identity not in run.plan:
+        raise DomainError("VKS_STATE_CONFLICT", "缺少可验证的核实计划", 409)
     item = original[2][question]
     with review_slot(authoring, actor, pid, form, question, identity, item, config, run) as slot_id:
         receipt = GraphReviewReceipt(
@@ -962,6 +1028,25 @@ def _review_one(authoring, actor, pid, form, config, original, run):
                 outcome = "not_sent" if exc.details.get("correction_not_sent") else receipt.outcome
                 with authoring.generator._write_session(pid) as s:
                     finish_attempt(s, slot_id, outcome)
+                    # A process exit before the HTTP response must not lose a known outcome.
+                    row = s.scalar(select(Idempotency).filter_by(
+                        project_id=pid, actor_id=actor.id, operation="graph.gaps.review", key=str(run.operation_id),
+                    ))
+                    run.ensure_owner(row)
+                    reviews = run.public_log()
+                    complete = all(reviews.get(k, {}).get("outcome") in {"rejected", "failed", "written"}
+                                   for k in run.plan)
+                    checkpoint = dict(row.response_json, reviews=reviews, completed=complete,
+                                      **run.diagnostic_fields(terminal=complete))
+                    checkpoint.update(run.pause_fields())
+                    if complete:
+                        checkpoint.pop("lease", None)
+                        checkpoint["unfinished"] = sorted(run.unfinished | {identity})
+                        if receipt.outcome == "failed":
+                            checkpoint.update(code=exc.code, status=exc.status)
+                        if isinstance(exc, ReplyRejected) and len(reviews) == 1:
+                            checkpoint.update(rejected=reviews[identity], code=exc.code, status=exc.status)
+                    row.response_json = checkpoint
             # The caller may have lost access since preflight.
             receipt.chapter_count = receipt.focused_references = None
             exc.details["review_receipt"] = receipt.model_dump(mode="json")
@@ -1176,6 +1261,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             kind = "graph.review.restore" if recovered else "graph.gap_status"
             write_result = update_graph_workspace(
                 service, s, pid, actor.id, [record], kind=kind, judged_keys=() if recovered else (key,),
+                review_policy=run.bindings[identity]["policy"],
             )
             if not write_result:
                 raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未写入核实结果", 412)
@@ -1231,6 +1317,13 @@ def install_review(app, authoring, envelope, actor):
                 result.review_notice = f"证据已保存，本次核实未完成。{error.message}"
             result.review_operation_id = UUID(operation_id)
         return envelope(request, result)
+
+    @app.post(prefix + "plan", response_model=PrototypeEnvelope[GraphGapOverview])
+    def plan_review(pid: UUID, form: GapReview, request: Request, a: Principal):
+        if not form.operation_id or form.resume_token or form.status_only:
+            raise DomainError("VKS_INVALID_INPUT", "创建计划需要独立操作编号", 422)
+        with studio_plan(authoring.graphs.links.service, request, a, str(pid)):
+            return envelope(request, reassess(authoring, a, str(pid), form, queue_only=True))
 
     @app.post(prefix + "reassess", response_model=PrototypeEnvelope[GraphGapOverview])
     def review(pid: UUID, form: GapReview, request: Request, a: Principal):

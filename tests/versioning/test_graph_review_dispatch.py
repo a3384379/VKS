@@ -216,7 +216,7 @@ def test_expired_initial_planning_intent_is_head_bound(x, monkeypatch, changed):
     monkeypatch.setattr(graph_review_resume, "datetime", SimpleNamespace(
         fromisoformat=datetime.fromisoformat, now=lambda tz: datetime.now(UTC) + timedelta(hours=2)))
     status = data(x.review(**args, status_only=True))["operation_status"]
-    assert status["next_action"] == "resume_unsent" and not status["model_request_sent"]
+    assert status["next_action"] == ("reload_scope" if changed else "resume_unsent") and not status["model_request_sent"]
     assert x.review(**args).status_code == (412 if changed else 200)
     assert len(x.calls) == (0 if changed else 1)
 

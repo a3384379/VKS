@@ -403,6 +403,13 @@ class MaintenanceExecutor:
                 ):
                     raise DomainError("VKS_EVIDENCE_STALE", "维护范围已变化", 412)
                 eligible = self._approved(s, actor, pid, settings, supporting, pack["items"])
+                # Display precedence must not hide an already-paid model evaluation.
+                # Resolve only the latest authorized receipt for this exact subject.
+                from .knowledge_assessments import latest_assessments
+
+                candidate = latest_assessments(self.service, s, actor, pid, [subject], active={subject}).get(subject)
+                if candidate is not None:
+                    current = candidate
                 reusable = (eligible and current and current["origin"] in config.conditions.assessment_origin
                             and matches_model_inputs(self.service, s, actor, pid, current, checked_gap,
                                                      supporting, eligible, settings))
@@ -457,6 +464,7 @@ class MaintenanceExecutor:
                 ],
                 preflight=preflight,
                 expected_config=settings,
+                dispatch_context=("maintenance", [aid, graph_key, gap.key], fingerprint),
                 structured=True,
             )[question_key]
             # Resolution already disambiguated identical passages. A single
@@ -848,7 +856,7 @@ class MaintenanceExecutor:
                 save_prototypes(self.service, s, actor, run, checkpoint, expected, _step)
             # A timeout or a dropped response does not prove non-submission.
             if (self.last_claim and error.retryable and job.attempt <= 3
-                    and (isinstance(error, ModelNotSent) or error.details.get("upstream_status") == 429)):
+                    and isinstance(error, ModelNotSent)):
                 checkpoint["retry_item"] = self.last_claim
                 checkpoint["retry_input_sha256"] = checkpoint["evaluation_input_sha256"]
                 checkpoint["retry_attempt_number"] = job.attempt

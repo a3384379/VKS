@@ -138,10 +138,26 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
     for key in stale:
         by_document[str(aligned[key].original.document_revision_id)].append(key)
     owners = {}
+    indirect = {str(r.document_id) for r in refs if r.graph_key != graph_key}
+    if indirect:
+        from .graph_review_sources import write_equivalence
+
+        equivalent = write_equivalence(service.graphs, s, actor, pid, target.choices)
+        # A different graph can supply a destination release, never ownership
+        # of a question, permission to withdraw a leaf, or a replacement claim.
+        for key in stale:
+            item = aligned[key]
+            source = s.get(Revision, str(item.original.document_revision_id))
+            if source.entity_id in indirect:
+                if not item.current or not equivalent(item.original, item.current):
+                    return None
+                owners[key] = None
     for ref in refs:
         rid = str(ref.document_revision_id)
         if target.choices.get(str(ref.document_id)) != rid:
             return None
+        if ref.graph_key != graph_key:
+            continue
         doc = s.get(Revision, rid)
         identity = ref.graph_key, ref.release_id, ref.page_ref, ref.gap_key
         current = blocks(rid, True).get(identity)
@@ -159,6 +175,8 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
                 if str(item.original.section_revision_id) in prior[0]:
                     if item.current and str(item.current.section_revision_id) not in current[0]:
                         return None
+                    if k in owners and owners[k] != ref.gap_key:
+                        return None
                     owners[k] = ref.gap_key
     if owners.keys() != stale:
         return None
@@ -174,7 +192,7 @@ def _plan(service, s, actor, pid, selection, record, refs, stale):
     cleaned, _, _ = apply_repairs(base, repairs, aligned, rules) if repairs else (base, [], rules)
     graph, _ = evolution._reanchor(s, actor, pid, cleaned, origin, target, aligned)
     evolution.authoring._validate_links(s, actor, pid, target, graph, selection=selection)
-    return Migration(target, graph, set(owners.values()))
+    return Migration(target, graph, set(owners.values()) - {None})
 
 
 def migration_plans(service, s, actor, pid, selection, live, references):
@@ -187,23 +205,30 @@ def migration_plans(service, s, actor, pid, selection, live, references):
         if live.get(str(ref.document_id)) == str(ref.document_revision_id):
             grouped[ref.graph_key].append(ref)
     plans, unresolved = [], set()
-    for graph_key, refs in grouped.items():
-        pointer = tree.find(pid, root, "graphs", graph_key)
-        if not pointer:
-            continue
+    by_doc = defaultdict(list)
+    for group in grouped.values():
+        for ref in group:
+            by_doc[str(ref.document_id)].append(ref)
+    if not by_doc:
+        return plans, unresolved
+
+    @cache
+    def document(rid):
+        row = s.get(Revision, rid)
+        return row.entity_id if row and row.project_id == pid else None
+
+    for graph_key, pointer in tree.items(pid, root, "graphs"):
         record = tree.record(pointer)
         base = graph_revision(service.service, s, pid, record).graph
-        docs = {str(r.document_id) for r in refs}
-        stale = {
-            e.key
-            for e in base.evidence
-            if str(e.document_revision_id) not in selected
-            and s.get(Revision, str(e.document_revision_id)).entity_id in docs
-        }
-        if not stale:
+        affected = {e.key: document(str(e.document_revision_id)) for e in base.evidence
+                    if str(e.document_revision_id) not in selected and document(str(e.document_revision_id)) in by_doc}
+        if not affected:
             continue
-        affected = {s.get(Revision, str(e.document_revision_id)).entity_id for e in base.evidence if e.key in stale}
-        refs = [r for r in refs if str(r.document_id) in affected]
+        stale = set(affected)
+        refs = []
+        for doc in sorted(set(affected.values())):
+            local = [r for r in by_doc[doc] if r.graph_key == graph_key]
+            refs.extend(local or by_doc[doc])
         try:
             plan = _plan(service, s, actor, pid, selection, record, refs, stale)
         except DomainError as error:
@@ -217,5 +242,5 @@ def migration_plans(service, s, actor, pid, selection, live, references):
         if plan:
             plans.append(plan)
         else:
-            unresolved.update(r.gap_key for r in refs)
+            unresolved.update(r.gap_key for r in refs if r.graph_key == graph_key)
     return plans, unresolved

@@ -23,9 +23,18 @@ def archive(record, key, judgment, change):
 
 def carry_history(before, after):
     """Follow the permanent question identity across edits, never the row position."""
-    previous = {identity: key for key, identity in before.get("gap_ids", {}).items()}
+    from collections import Counter
+
+    old = before.get("gap_ids", {})
+    prior_count = Counter(old.values())
+    incoming = Counter(after["gap_ids"].values())
+    previous = {identity: key for key, identity in old.items()}
     for key, identity in after["gap_ids"].items():
-        prior = previous.get(identity, key)
+        if not identity or incoming[identity] != 1 or prior_count[identity] > 1:
+            continue
+        prior = previous.get(identity)
+        if prior is None:
+            continue
         if history := before.get("review_history", {}).get(prior):
             after.setdefault("review_history", {})[key] = list(history)
         old = before.get("gap_judgments", {}).get(prior)
