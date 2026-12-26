@@ -4194,6 +4194,20 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "verdict_comparisons": {
+                "items": {
+                  "$ref": "#/$defs/VerdictComparison"
+                },
+                "title": "Verdict Comparisons",
+                "type": "array"
+              },
+              "recovery_checks": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Recovery Checks",
+                "type": "array"
+              },
               "recovery_reason": {
                 "anyOf": [
                   {
@@ -5102,6 +5116,105 @@
               "recorded_at"
             ],
             "title": "ReviewEvent",
+            "type": "object"
+          },
+          "VerdictComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "order": {
+                "enum": [
+                  "before",
+                  "later_receipt",
+                  "order_unproven"
+                ],
+                "title": "Order",
+                "type": "string"
+              },
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "validity": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "unknown",
+                  "unavailable"
+                ],
+                "title": "Validity",
+                "type": "string"
+              },
+              "comparable": {
+                "title": "Comparable",
+                "type": "boolean"
+              },
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Reasons",
+                "type": "array"
+              },
+              "receipt_inputs": {
+                "title": "Receipt Inputs",
+                "type": "integer"
+              },
+              "required_inputs": {
+                "title": "Required Inputs",
+                "type": "integer"
+              },
+              "covered_inputs": {
+                "title": "Covered Inputs",
+                "type": "integer"
+              },
+              "quote_count": {
+                "title": "Quote Count",
+                "type": "integer"
+              },
+              "missing_quotes": {
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Missing Quotes",
+                "type": "array"
+              },
+              "input_group": {
+                "default": 0,
+                "title": "Input Group",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "order",
+              "answerability",
+              "validity",
+              "comparable",
+              "reasons",
+              "receipt_inputs",
+              "required_inputs",
+              "covered_inputs",
+              "quote_count",
+              "missing_quotes"
+            ],
+            "title": "VerdictComparison",
             "type": "object"
           }
         },
@@ -7705,6 +7818,20 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "verdict_comparisons": {
+                "items": {
+                  "$ref": "#/$defs/VerdictComparison"
+                },
+                "title": "Verdict Comparisons",
+                "type": "array"
+              },
+              "recovery_checks": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Recovery Checks",
+                "type": "array"
+              },
               "recovery_reason": {
                 "anyOf": [
                   {
@@ -8306,6 +8433,105 @@
               "recorded_at"
             ],
             "title": "ReviewEvent",
+            "type": "object"
+          },
+          "VerdictComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "order": {
+                "enum": [
+                  "before",
+                  "later_receipt",
+                  "order_unproven"
+                ],
+                "title": "Order",
+                "type": "string"
+              },
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "validity": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "unknown",
+                  "unavailable"
+                ],
+                "title": "Validity",
+                "type": "string"
+              },
+              "comparable": {
+                "title": "Comparable",
+                "type": "boolean"
+              },
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Reasons",
+                "type": "array"
+              },
+              "receipt_inputs": {
+                "title": "Receipt Inputs",
+                "type": "integer"
+              },
+              "required_inputs": {
+                "title": "Required Inputs",
+                "type": "integer"
+              },
+              "covered_inputs": {
+                "title": "Covered Inputs",
+                "type": "integer"
+              },
+              "quote_count": {
+                "title": "Quote Count",
+                "type": "integer"
+              },
+              "missing_quotes": {
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Missing Quotes",
+                "type": "array"
+              },
+              "input_group": {
+                "default": 0,
+                "title": "Input Group",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "order",
+              "answerability",
+              "validity",
+              "comparable",
+              "reasons",
+              "receipt_inputs",
+              "required_inputs",
+              "covered_inputs",
+              "quote_count",
+              "missing_quotes"
+            ],
+            "title": "VerdictComparison",
             "type": "object"
           }
         },
@@ -8927,6 +9153,20 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "verdict_comparisons": {
+                "items": {
+                  "$ref": "#/$defs/VerdictComparison"
+                },
+                "title": "Verdict Comparisons",
+                "type": "array"
+              },
+              "recovery_checks": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Recovery Checks",
+                "type": "array"
+              },
               "recovery_reason": {
                 "anyOf": [
                   {
@@ -9528,6 +9768,105 @@
               "recorded_at"
             ],
             "title": "ReviewEvent",
+            "type": "object"
+          },
+          "VerdictComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "order": {
+                "enum": [
+                  "before",
+                  "later_receipt",
+                  "order_unproven"
+                ],
+                "title": "Order",
+                "type": "string"
+              },
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "validity": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "unknown",
+                  "unavailable"
+                ],
+                "title": "Validity",
+                "type": "string"
+              },
+              "comparable": {
+                "title": "Comparable",
+                "type": "boolean"
+              },
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Reasons",
+                "type": "array"
+              },
+              "receipt_inputs": {
+                "title": "Receipt Inputs",
+                "type": "integer"
+              },
+              "required_inputs": {
+                "title": "Required Inputs",
+                "type": "integer"
+              },
+              "covered_inputs": {
+                "title": "Covered Inputs",
+                "type": "integer"
+              },
+              "quote_count": {
+                "title": "Quote Count",
+                "type": "integer"
+              },
+              "missing_quotes": {
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Missing Quotes",
+                "type": "array"
+              },
+              "input_group": {
+                "default": 0,
+                "title": "Input Group",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "order",
+              "answerability",
+              "validity",
+              "comparable",
+              "reasons",
+              "receipt_inputs",
+              "required_inputs",
+              "covered_inputs",
+              "quote_count",
+              "missing_quotes"
+            ],
+            "title": "VerdictComparison",
             "type": "object"
           }
         },
@@ -10207,6 +10546,20 @@
                 ],
                 "default": null,
                 "title": "Auto Updated"
+              },
+              "verdict_comparisons": {
+                "items": {
+                  "$ref": "#/$defs/VerdictComparison"
+                },
+                "title": "Verdict Comparisons",
+                "type": "array"
+              },
+              "recovery_checks": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Recovery Checks",
+                "type": "array"
               },
               "recovery_reason": {
                 "anyOf": [
@@ -11116,6 +11469,105 @@
               "recorded_at"
             ],
             "title": "ReviewEvent",
+            "type": "object"
+          },
+          "VerdictComparison": {
+            "additionalProperties": false,
+            "properties": {
+              "assessment_id": {
+                "format": "uuid",
+                "title": "Assessment Id",
+                "type": "string"
+              },
+              "graph_release_id": {
+                "format": "uuid",
+                "title": "Graph Release Id",
+                "type": "string"
+              },
+              "order": {
+                "enum": [
+                  "before",
+                  "later_receipt",
+                  "order_unproven"
+                ],
+                "title": "Order",
+                "type": "string"
+              },
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "validity": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "unknown",
+                  "unavailable"
+                ],
+                "title": "Validity",
+                "type": "string"
+              },
+              "comparable": {
+                "title": "Comparable",
+                "type": "boolean"
+              },
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Reasons",
+                "type": "array"
+              },
+              "receipt_inputs": {
+                "title": "Receipt Inputs",
+                "type": "integer"
+              },
+              "required_inputs": {
+                "title": "Required Inputs",
+                "type": "integer"
+              },
+              "covered_inputs": {
+                "title": "Covered Inputs",
+                "type": "integer"
+              },
+              "quote_count": {
+                "title": "Quote Count",
+                "type": "integer"
+              },
+              "missing_quotes": {
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Missing Quotes",
+                "type": "array"
+              },
+              "input_group": {
+                "default": 0,
+                "title": "Input Group",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "assessment_id",
+              "graph_release_id",
+              "order",
+              "answerability",
+              "validity",
+              "comparable",
+              "reasons",
+              "receipt_inputs",
+              "required_inputs",
+              "covered_inputs",
+              "quote_count",
+              "missing_quotes"
+            ],
+            "title": "VerdictComparison",
             "type": "object"
           }
         },

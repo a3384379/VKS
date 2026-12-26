@@ -37,18 +37,15 @@ def _owner(service, s, pid):
 
 
 def _busy(s, pid, record):
-    slots = s.execute(select(Idempotency.operation, Idempotency.key, Idempotency.payload_hash).where(
-        Idempotency.project_id == pid, Idempotency.operation.in_(("graph.gaps.inflight", "graph.gaps.uncertain"))))
-    blocked = {}
-    for operation, slot, payload in slots:
-        if operation == "graph.gaps.uncertain":
-            blocked[payload] = "uncertain_send"
-        else:
-            blocked.setdefault(slot, "inflight")
+    from .graph_review_dispatch import pending_slots
+
+    graph = record["graph_key"]
+    blocked = pending_slots(s, pid, graph)
     if not blocked:
         return {}
     return {gap: reason for gap, identity in record.get("gap_ids", {}).items()
-            for value in (identity, gap) if (reason := blocked.get(sha(canonical([record["graph_key"], value]))))}
+            for value in (identity, gap)
+            if (reason := blocked.get(None) or blocked.get(sha(canonical([graph, value]))))}
 
 
 def _business_error(exc, counts, n=1):
@@ -58,17 +55,25 @@ def _business_error(exc, counts, n=1):
     counts[exc.code] += n
 
 
-def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy):
+def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy, *, audit=None):
     service = graphs.links.service
     graph = record["graph_key"]
     approved = {}
     if not keys:
         return approved
+    def unavailable(key, code):
+        if audit is not None:
+            _summarize(audit, counts, record, key, [code], [])
+            counts["comparison_unavailable"] += 1
+            counts["incomplete"] += 1
+
     try:
         config = gap_model_config(service, actor, pid, session=s)
     except DomainError as exc:
         if exc.code != "VKS_MODEL_NOT_CONFIGURED":
             raise
+        for key in keys:
+            unavailable(key, exc.code)
         counts["model_policy_unavailable"] += len(keys)
         counts["deferred"] += len(keys)
         return approved
@@ -78,8 +83,10 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy):
     for key in keys:
         identity = identities[key]
         if frequency[identity] != 1:
+            unavailable(key, "ambiguous_identity")
             counts["ambiguous_identity"] += 1
         elif key in busy:
+            unavailable(key, busy[key])
             counts[busy[key]] += 1
             counts["deferred"] += 1
         else:
@@ -97,19 +104,33 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy):
                 for key in group:
                     batch([key])
             else:
-                _business_error(exc, counts)
+                unavailable(group[0], exc.code)
+                if audit is None or exc.status not in (403, 404, 409, 412, 422):
+                    _business_error(exc, counts)
             return
         if prepared[1] != record:
+            for key in group:
+                unavailable(key, "selection_changed")
             counts["changed"] += len(group)
             counts["deferred"] += len(group)
             return
         for key in group:
             if key not in prepared[2]:
+                unavailable(key, "unavailable")
                 counts["unavailable"] += 1
                 continue
             try:
-                decision = historical_decision(graphs, s, actor, pid, form, prepared, key, diagnostics=counts)
+                comparisons = [] if audit is not None else None
+                reasons = Counter()
+                decision = historical_decision(graphs, s, actor, pid, form, prepared, key,
+                                               diagnostics=reasons, comparisons=comparisons)
+                counts.update(reasons)
+                if audit is not None:
+                    _summarize(audit, counts, record, key, reasons, comparisons)
             except DomainError as exc:
+                if audit is not None and exc.status in (403, 404, 409, 412, 422):
+                    unavailable(key, exc.code)
+                    continue
                 _business_error(exc, counts)
                 continue
             if decision:
@@ -120,6 +141,63 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy):
     for group in batched(pending, 120):
         batch(group)
     return approved
+
+
+def _summarize(audit, counts, record, key, reasons, comparisons):
+    counts["receipts_checked"] += len(comparisons)
+    counts["not_comparable"] += sum(not r.comparable for r in comparisons)
+    counts["repeated_input_sets"] += sum(n > 1 for n in Counter(r.input_group for r in comparisons).values())
+    counts["receipts_missing_quotes"] += sum(bool(r.missing_quotes) for r in comparisons)
+    audit.append({"project_id": record["project_id"], "graph_key": record["graph_key"],
+                  "gap_id": record["gap_ids"][key], "checks": list(reasons),
+                  "receipts": [r.model_dump(mode="json") for r in comparisons]})
+
+
+def _audit_active(graphs, s, actor, pid, aid, record, keys, counts, audit):
+    from .graph_gap_review import overview
+    from .graph_review_comparison import active_checks, visible_judgment
+
+    selection = graphs._selected_graphs(s, actor, pid, None, aid)
+    if not selection:
+        raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化", 412)
+    tree, root = selection
+    graph = record["graph_key"]
+    ref = tree.find(pid, root, "graphs", graph)
+    if not ref or tree.record(ref) != record:
+        raise DomainError("VKS_VERSION_CONFLICT", "图谱已变化", 412)
+    record = review_selection(graphs.links.service, s, pid, record)
+    config = gap_model_config(graphs.links.service, actor, pid, session=s)
+    groups = list(batched(keys, 120))
+    while groups:
+        group = groups.pop()
+        form = GapReview(analysis_set_id=aid, graph_key=graph, gap_ids=[record["gap_ids"][k] for k in group])
+        try:
+            view = overview(graphs, s, actor, pid, form)
+            visible = {g.key for m in view.modules if m.graph_key == graph for g in m.gaps if visible_judgment(g)}
+            prepared = prepare(graphs, s, actor, pid, form, config, view=view)
+        except DomainError as error:
+            if len(group) > 1:
+                groups.extend((k,) for k in reversed(group))
+                continue
+            _summarize(audit, counts, record, group[0], [error.code], [])
+            counts["comparison_unavailable"] += 1
+            counts["incomplete"] += 1
+            continue
+        for key in group:
+            try:
+                if key not in visible:
+                    raise DomainError("VKS_TARGET_UNAVAILABLE", "原核实依据不可完整读取", 404)
+                _, reasons, comparisons = active_checks(
+                    graphs, s, actor, pid, aid, selection, record, key, ref, prepared, config)
+                counts["active_checked"] += 1
+                if reasons:
+                    counts["active_disputed"] += 1
+                _summarize(audit, counts, record, key, reasons, comparisons)
+            except (DomainError, KeyError, ValueError) as error:
+                code = getattr(error, "code", "invalid_binding")
+                _summarize(audit, counts, record, key, [code], [])
+                counts["comparison_unavailable"] += 1
+                counts["incomplete"] += 1
 
 
 def _apply(graphs, pid, aid, record, approved, links, backfill=None):
@@ -261,10 +339,13 @@ def _fault(counts, exc):
     counts["incomplete"] += 1
 
 
-def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None, expected_analysis_set_id=None, repair_identities=False):
+def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None, expected_analysis_set_id=None, repair_identities=False, compare=False):
     """Rebuild each plan from authorized live selections. Do not dispatch a model."""
     from .knowledge_assessments import ASSESSMENT_KIND
 
+    if compare and (apply or repair_identities):
+        raise ValueError("Receipt comparison is a separate read-only scan")
+    audit = [] if compare else None
     graphs = BusinessGraphService(service)
     counts = Counter(scanned=0, questions_checked=0, anomalies=0, candidates=0, eligible=0, restored=0,
                      errors=0, changed=0, history_eligible=0, history_linked=0, deferred=0, incomplete=0)
@@ -349,8 +430,10 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                     probe = record.get("previous_graph_ref") and any(
                         (graph, k) in subjects and k not in pins and k not in record.get("gap_judgments", {})
                         for k in record.get("gap_ids", {}))
-                    if keys or probe:
-                        pending.append((record, keys, probe, anomalies))
+                    active = [k for k, d in record.get("gap_judgments", {}).items()
+                              if compare and d.get("answerability") == "answerable" and d.get("members") and d.get("quotes")]
+                    if keys or probe or active:
+                        pending.append((record, keys, probe, anomalies, active))
         except DomainError as exc:
             _fault(counts, exc)
             continue
@@ -360,7 +443,7 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
             continue
         finally:
             capture(pid, baseline)
-        for record, keys, probe, anomalies in pending:
+        for record, keys, probe, anomalies, active in pending:
             baseline = counts.copy()
             try:
                 with graphs.reading.db() as s:
@@ -369,7 +452,9 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                     for key, reason in busy.items():
                         if reason == "inflight" and (key in keys or probe):
                             waiting_slots[pid].add(sha(canonical([record["graph_key"], record["gap_ids"][key]])))
-                    approved = _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy)
+                    if active:
+                        _audit_active(graphs, s, actor, pid, aid, record, active, counts, audit)
+                    approved = _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy, audit=audit)
                     links = history_links(service, s, actor, pid, record, index, exclude=approved) if probe else {}
                     counts["anomalies"] += len(links.keys() - anomalies)
                     for gap in links.keys() & busy.keys():
@@ -430,7 +515,7 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
     counts["graphs_scanned"] = counts["scanned"]
     counts["decision_eligible"] = counts["eligible"]
     counts["failed"] = counts["errors"]
-    return {**counts, "plan_digest": digest}
+    return {**counts, "plan_digest": digest, **({"comparisons": audit} if compare else {})}
 
 
 def startup_recovery(service):

@@ -525,23 +525,38 @@ def collect_evidence(service, actor, pid, request, *, control=None, edit_hits=()
         }
         if guard:
             pack["_view_guard"] = guard
-        fingerprint = sha(canonical(pack))
-        pack_id = str(uuid5(NAMESPACE_URL, f"vks-evidence:{pid}:{actor.id}:{fingerprint}"))
-        pack.update(pack_id=pack_id, fingerprint=fingerprint)
         control.check()
-        service._idempotency_lock(s, actor, pid, "evidence.collect", pack_id)
-        if not s.get(KnowledgeEvidencePack, pack_id):
-            key = service._put_object(canonical(pack).encode())
-            s.add(
-                KnowledgeEvidencePack(
-                    id=pack_id,
-                    project_id=pid,
-                    actor_id=actor.id,
-                    fingerprint=fingerprint,
-                    object_key=key,
-                )
-            )
+        persist_pack(service, s, actor, pid, pack)
         return _page(service, pack)
+
+
+def persist_pack(service, s, actor, pid, pack):
+    """Store a fresh, validated set of ordered items and its original view guard."""
+    pack.pop("fingerprint", None)
+    pack.pop("pack_id", None)
+    fingerprint = sha(canonical(pack))
+    pack_id = str(uuid5(NAMESPACE_URL, f"vks-evidence:{pid}:{actor.id}:{fingerprint}"))
+    pack.update(pack_id=pack_id, fingerprint=fingerprint)
+    # Validate every real page before storage and any paid evaluation. A
+    # character budget alone cannot bound the UTF-8 payload with nested quotes.
+    if "page_size" in pack:
+        cursor = None
+        while True:
+            page = _page(service, pack, cursor)
+            if not (cursor := page["next_cursor"]):
+                break
+    service._idempotency_lock(s, actor, pid, "evidence.collect", pack_id)
+    if not s.get(KnowledgeEvidencePack, pack_id):
+        key = service._put_object(canonical(pack).encode())
+        s.add(
+            KnowledgeEvidencePack(
+                id=pack_id,
+                project_id=pid,
+                actor_id=actor.id,
+                fingerprint=fingerprint,
+                object_key=key,
+            )
+        )
 
 
 def install_knowledge_evidence_routes(app, service, actor, envelope):

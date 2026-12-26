@@ -6,6 +6,34 @@ const labels = {
   quote_ambiguous: "原文中有多处匹配", context_changed: "可以定位，但上下文变化", scope_changed: "适用范围或题块需核对",
   chapter_changed: "章节变化", unavailable: "当前版本不可核验", revalidation_required: "已定位候选，需重新核实",
 };
+const checks: Record<string, string> = {
+  ordered_inputs_changed: "原文输入或顺序不一致", evidence_changed: "原文依据有变化",
+  assessment_input_changed: "判断依据有变化", missing_server_validation: "缺少服务端校验依据",
+  missing_requirement: "缺少业务要求的依据", missing_recovery: "缺少异常处理依据",
+  missing_specification: "缺少明确的细节依据", missing_non_business: "引文包含无关内容",
+  missing_unsupported_quote: "引文不足", quote_unresolved: "引文无法唯一定位",
+  inputs_changed: "原判断输入有变化", supplement: "补充材料需单独核实", quote_binding: "引文归属有变化",
+  before: "早于原判断", later_receipt: "晚于原判断", order_unproven: "先后待核对",
+  model_changed: "模型策略已变化", model_unavailable: "模型设置不可用", context_unproven: "目标上下文未证实",
+  quotes_missing: "未覆盖全部原引文", inputs_incomplete: "未覆盖全部输入", graph_inputs_changed: "图谱输入有变化",
+  scope_changed: "问题范围变化", binding_unproven: "回执绑定待核对", sources_unproven: "来源待核对",
+  different_evaluator: "核实方式不同", answerable: "可回答", insufficient: "依据不足",
+  conflicting: "存在冲突", unknown: "未知", current: "当前有效", stale: "需重新核对",
+  missing_scope_requirement: "原引文未逐项证明所问范围内的要求",
+  invalidated: "原判断已明确失效", proof_mismatch: "历史判断与原证明不一致", proof_changed: "原证明已变化",
+  scope_requirement: "引文未逐项覆盖指定范围", requirement: "业务要求未得到证明", recovery: "缺少异常回查依据",
+  server_validation: "缺少服务端校验依据", specification: "对象或细节未覆盖", non_business: "包含非业务内容",
+  unsupported_quote: "缺少有效且一致的引文", ambiguous_identity: "问题编号无法唯一确定", missing_input: "原输入不完整",
+  history_limit: "已达历史回溯上限", identity_changed: "问题身份已变化", source_changed: "原文来源已变化",
+  broken_chain: "历史版本链不连续", pinned_receipt: "已有绑定的独立回执", history: "历史判断不满足恢复条件",
+  question_changed: "问题或关联依据已变化", history_only: "仅保留历史关联", review_inputs_expanded: "复核输入已增加",
+  coverage: "原判断未通过覆盖校验", conflict: "发现冲突", unavailable: "不可用",
+};
+type Verdict = {
+  assessment_id: string; graph_release_id: string; order: string; answerability: string; validity: string;
+  comparable: boolean; reasons: string[]; receipt_inputs: number; required_inputs: number; covered_inputs: number;
+  quote_count: number; missing_quotes: number[]; input_group: number;
+};
 type Comparison = {
   assessment_id: string; graph_release_id: string; original_question: string; original_missing_evidence: string;
   question_changed: boolean; missing_evidence_changed: boolean; original_fingerprint_matches: boolean;
@@ -15,33 +43,62 @@ type Comparison = {
     original_section_revision_id?: string; current_section_revision_id?: string }[];
 };
 
-export function ReceiptComparison({ project, analysis, graph, id, receipt }: {
-  project: string; analysis: string; graph: string; id: string; receipt?: string;
-}) {
-  const [blocked, setBlocked] = useState<"later_receipt" | "order_unproven">();
+type ComparisonScope = {
+  project: string; analysis: string; graph: string; id: string; gapKey: string; verified: boolean; receipt?: string;
+};
+type Detail = {
+  gap_id: string; key: string; verdict_comparisons?: Verdict[]; recovery_checks?: string[];
+  receipt_comparison?: Comparison; recovery_reason?: "later_receipt" | "order_unproven";
+};
+
+export function ReceiptComparison(props: ComparisonScope) {
   const [open, setOpen] = useState(false);
-  const [result, setResult] = useState<Comparison | null>();
+  // A closed disclosure retains no historical text or outstanding request.
+  return <details open={open}>
+    <summary onClick={event => { event.preventDefault(); setOpen(value => !value); }}>
+      {props.verified ? "已核实 · 对照核实回执" : props.receipt ? "对照历史核实回执" : "核对历史判断"}
+    </summary>
+    {open && <ReceiptDetails {...props} />}
+  </details>;
+}
+
+function ReceiptDetails({ project, analysis, graph, id, gapKey, verified, receipt }: ComparisonScope) {
+  const [detail, setDetail] = useState<Detail | null>();
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     const path = `/api/v3/projects/${encodeURIComponent(project)}/business-graphs/gaps/detail`;
-    api<{ receipt_comparison?: Comparison; recovery_reason?: "later_receipt" | "order_unproven" }>(path, {
+    api<Detail>(path, {
       ...mutation("POST", { analysis_set_id: analysis, graph_key: graph, gap_id: id }), signal: controller.signal,
-    }).then(({ receipt_comparison: data, recovery_reason }) => {
-      if (!controller.signal.aborted) {
-        setBlocked(recovery_reason);
-        setResult(receipt && data?.assessment_id === receipt ? data : null);
-      }
-    }).catch(() => { if (!controller.signal.aborted) setResult(null); });
+    }).then(data => {
+      if (!controller.signal.aborted) setDetail(data.gap_id === id && data.key === gapKey ? data : null);
+    }).catch(() => { if (!controller.signal.aborted) setDetail(null); });
     return () => controller.abort();
-  }, [open, project, analysis, graph, id, receipt]);
-  return <details onToggle={e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) { setResult(undefined); setBlocked(undefined); } }}>
-    <summary>{receipt ? "对照历史核实回执" : "核对历史判断"}</summary>
-    {open && blocked && <p>{blocked === "later_receipt"
-      ? "原判断之后已有其他核实回执，已阻止自动恢复。请核对后续判断及其依据。"
-      : "无法证明历史判断与其他回执的先后顺序，已阻止自动恢复。"}</p>}
-    {open && (result === undefined ? <p role="status">正在核对原文…</p> : !result ?
-      blocked ? null : <p>当前缺少可核对的历史依据，请检查原判断与现有材料。</p> : <>
+  }, [project, analysis, graph, id, gapKey]);
+  if (detail === undefined) return <p role="status">正在核对原文…</p>;
+  if (!detail) return <p role="status">当前无法读取对照，请刷新后重试。</p>;
+  const blocked = detail.recovery_reason;
+  const recovery = (detail.recovery_checks ?? []).filter(check => check !== blocked);
+  const verdicts = detail.verdict_comparisons ?? [];
+  const result = receipt && detail.receipt_comparison?.assessment_id === receipt ? detail.receipt_comparison : null;
+  return <>
+    {blocked && <p>{blocked === "later_receipt"
+      ? "原判断之后已有其他核实回执，请核对后续判断及其依据。"
+      : "无法证明历史判断与其他回执的先后顺序。"}{!verified && "已阻止自动恢复。"}</p>}
+    {recovery.length > 0 && <p>{recovery.map(key => checks[key] ?? key).join(" · ")}</p>}
+    {verdicts.length > 0 && <>
+      <p>共 {verdicts.length} 份独立回执。相同输入组表示问题指纹、模型配置与片段文本一致，不能据此认定重复扣费。</p>
+      <ol>{verdicts.map(v => <li key={v.assessment_id}>
+        <strong>{checks[v.order]} · {checks[v.answerability]} · {checks[v.validity]} · {v.comparable ? "可对比" : "未证明可比"}</strong>
+        <div>核实编号 {v.assessment_id} · 输入组 {v.input_group}（{v.receipt_inputs} 段）</div>
+        <div>原图谱版 {v.graph_release_id}</div>
+        <div>完整输入覆盖 {v.covered_inputs}/{v.required_inputs} · 原引文覆盖 {v.quote_count - v.missing_quotes.length}/{v.quote_count}</div>
+        {v.missing_quotes.length > 0 && <div>未覆盖的原引文序号 {v.missing_quotes.join("、")}</div>}
+        <small>{v.reasons.map(key => checks[key] ?? key).join(" · ")}</small>
+      </li>)}</ol>
+    </>}
+    {!result && !blocked && !verdicts.length && !recovery.length &&
+      <p>当前缺少可核对的历史依据，请检查原判断与现有材料。</p>}
+    {result && <>
         <p>核实编号 {result.assessment_id} · 原图谱版 {result.graph_release_id}</p>
         <p>原问题（{result.question_changed ? "有变化" : "未变"}）{result.original_question}</p>
         <p>原缺项（{result.missing_evidence_changed ? "有变化" : "未变"}）{result.original_missing_evidence}</p>
@@ -57,6 +114,6 @@ export function ReceiptComparison({ project, analysis, graph, id, receipt }: {
           {row.current_section_revision_id && row.current_section_revision_id !== row.original_section_revision_id &&
             <small> · 当前章节 {row.current_section_revision_id}</small>}
         </li>)}</ol>
-      </>)}
-  </details>;
+      </>}
+  </>;
 }

@@ -251,28 +251,47 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
         record = tree.record(ref)
         if gap.key in record.get("gap_judgments", {}) and record.get("gap_ids", {}).get(gap.key) == gap.gap_id:
             from .graph_review_authority import authority_block
+            from .graph_review_comparison import active_checks, visible_judgment
 
-            records = _receipts(s, pid, form.graph_key, gap.key)
-            if not records:
+            if not visible_judgment(gap):
                 return None
+            records = _receipts(s, pid, form.graph_key, gap.key)
             for receipt_id, _ in records:
                 authorize_history_id(service, s, actor, pid, receipt_id)
-            return authority_block(s, tree, root, pid, str(form.analysis_set_id), record, gap.key, ref)
+            aid = str(form.analysis_set_id)
+            proof = record["gap_judgments"][gap.key]
+            if proof.get("members") and proof.get("quotes"):
+                config = gap_model_config(service, actor, pid, session=s)
+                query = GapReview(analysis_set_id=aid, graph_key=form.graph_key, gap_ids=[form.gap_id])
+                prepared = prepare(graphs, s, actor, pid, query, config)
+                blocked, reasons, comparisons = active_checks(
+                    graphs, s, actor, pid, aid, selection, record, gap.key, ref, prepared, config)
+                gap.verdict_comparisons = comparisons
+                gap.recovery_checks = reasons
+            else:
+                blocked = authority_block(s, tree, root, pid, aid, record, gap.key, ref)
+            return blocked
         if not archived or not recoverable(record, gap.key):
             return None
+        from .assessment_inheritance import review_index, review_pins
+
+        pin = review_pins(review_index(tree, pid, root), record).get("assessment_pins", {}).get(gap.key)
+        if pin:
+            authorize_history_id(service, s, actor, pid, pin["assessment_id"])
         config = gap_model_config(service, actor, pid, session=s)
         query = GapReview(analysis_set_id=form.analysis_set_id, graph_key=form.graph_key, gap_ids=[form.gap_id])
         prepared = prepare(graphs, s, actor, pid, query, config)
         if gap.key not in prepared[2]:
             return None
         reasons = Counter()
-        historical_decision(graphs, s, actor, pid, query, prepared, gap.key, diagnostics=reasons)
-        if "later_receipt" in reasons or "order_unproven" in reasons:
-            records = _receipts(s, pid, form.graph_key, gap.key)
-            if not records:
-                return None
-            for receipt_id, _ in records:
-                authorize_history_id(service, s, actor, pid, receipt_id)
+        comparisons = []
+        historical_decision(graphs, s, actor, pid, query, prepared, gap.key, diagnostics=reasons,
+                            comparisons=comparisons)
+        for result in comparisons:
+            authorize_history_id(service, s, actor, pid, str(result.assessment_id))
+        gap.verdict_comparisons = comparisons
+        gap.recovery_checks = list(reasons)
+        if comparisons and ("later_receipt" in reasons or "order_unproven" in reasons):
             return "later_receipt" if "later_receipt" in reasons else "order_unproven"
     except DomainError as exc:
         if exc.status not in (403, 404, 409, 412, 422) and exc.code not in {"VKS_CONTENT_PRUNED", "VKS_MODEL_NOT_CONFIGURED"}:

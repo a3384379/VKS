@@ -33,11 +33,13 @@ def record_origins(s, pid, analysis_id, record, judged_keys, sequence, policy=No
     A replay or recovery must never advance this frontier.
     """
     graph = record["graph_key"]
+    observed = {key: _receipts(s, pid, graph, key) for key in judged_keys}
     return {graph: {key: {
         "analysis_set_id": analysis_id, "sequence": sequence, "binding": _binding(record, key),
-        "frontier": sha(canonical(_receipts(s, pid, graph, key))),
+        "frontier": sha(canonical(observed[key])),
+        "observed": [sha(canonical(pair)) for pair in observed[key]],
         **({"policy": policy} if policy else {}),
-    } for key in judged_keys}}
+    } for key in observed}}
 
 
 def _legacy_origin(s, tree, pid, aid, record, key, source_ref, *, observed=None):
@@ -132,27 +134,58 @@ def _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts):
     return "order_unproven"
 
 
-def authority_block(s, tree, root, pid, aid, record, key, source_ref):
-    """Legacy decisions remain recoverable if there is no competing receipt."""
-    from .versioning.models import CommitChange
+def review_origin(marker, graph, key):
+    """Only an absent origin is legacy. A malformed marker cannot establish order."""
+    origins = marker.get("review_origins", {})
+    if not isinstance(origins, dict):
+        return {}
+    group = origins.get(graph, {})
+    if not isinstance(group, dict):
+        return {}
+    if key not in group:
+        return None
+    return group[key] if isinstance(group[key], dict) else {}
+
+
+def authority_block(s, tree, root, pid, aid, record, key, source_ref, *, receipts=None):
+    """Bind the marker to the original commit, not just an equal graph payload."""
+    from .versioning.models import CommitChange, ProjectCommit
 
     graph = record["graph_key"]
-    receipts = _receipts(s, pid, graph, key)
+    if receipts is None:
+        receipts = _receipts(s, pid, graph, key)
     marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
-    origin = marker.get("review_origins", {}).get(graph, {}).get(key)
-    if not origin:
+    origin = review_origin(marker, graph, key)
+    if origin is None:
         return _legacy_block(s, tree, pid, aid, record, key, source_ref, receipts) if receipts else None
-    if origin["analysis_set_id"] != aid or origin["binding"] != _binding(record, key):
+    if (origin.get("analysis_set_id") != aid or origin.get("binding") != _binding(record, key)
+            or type(origin.get("sequence")) is not int or not 0 < origin["sequence"] < 2**63
+            or not origin.get("frontier")):
         return "order_unproven"
-    if origin["frontier"] != sha(canonical(receipts)):
-        return "later_receipt" if receipts else "order_unproven"
-    # A surviving marker alone cannot attest to a pruned or unrelated commit.
-    ref = s.scalar(select(CommitChange.after_ref).filter_by(
-        project_id=pid, collection="graphs", stable_id=graph, sequence=origin["sequence"],
-    ))
-    if not ref:
+    row = s.execute(select(CommitChange.after_ref, ProjectCommit.root_hash).join(
+        ProjectCommit, ProjectCommit.id == CommitChange.commit_id,
+    ).where(
+        CommitChange.project_id == pid, CommitChange.collection == "graphs", CommitChange.stable_id == graph,
+        CommitChange.sequence == origin["sequence"], ProjectCommit.sequence == CommitChange.sequence,
+        ProjectCommit.analysis_set_id == aid, ProjectCommit.project_id == pid,
+        ProjectCommit.kind == "graph.gap_status", ProjectCommit.restore_source_id.is_(None),
+    )).one_or_none()
+    if not row or not row.after_ref or tree.find(pid, row.root_hash, "graphs", graph) != row.after_ref:
         return "order_unproven"
-    source = tree.record(ref)
+    original_marker = tree.find(pid, row.root_hash, "workspace", GRAPH_WORKSPACE)
+    if not original_marker or review_origin(tree.record(original_marker), graph, key) != origin:
+        return "order_unproven"
+    source = tree.record(row.after_ref)
     if key not in source.get("gap_judgments", {}) or _binding(source, key) != origin["binding"]:
         return "order_unproven"
+    if "observed" in origin:
+        observed = origin["observed"]
+        if not isinstance(observed, list) or not all(isinstance(d, str) for d in observed):
+            return "order_unproven"
+        seen = set(observed)
+        original = [r for r in receipts if sha(canonical(r)) in seen]
+        if ([sha(canonical(r)) for r in original] != observed or sha(canonical(original)) != origin["frontier"]):
+            return "order_unproven"
+    if origin["frontier"] != sha(canonical(receipts)):
+        return "later_receipt" if receipts else "order_unproven"
     return None

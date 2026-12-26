@@ -76,7 +76,7 @@ def restoration_digest(prepared, config, key, decision):
 
 def restored(graphs, s, actor, pid, form, binding, prepared, config, gap):
     from .graph_proofs import compact, proof_map
-    from .graph_review_authority import authority_block
+    from .graph_review_comparison import assess_authority
 
     key = gap.key
     expected = binding.get("restore_digest")
@@ -94,7 +94,8 @@ def restored(graphs, s, actor, pid, form, binding, prepared, config, gap):
         return False
     tree, root = selected
     ref = tree.find(pid, root, "graphs", record["graph_key"])
-    return bool(ref and tree.record(ref) == record and not authority_block(s, tree, root, pid, aid, record, key, ref))
+    return bool(ref and tree.record(ref) == record and not assess_authority(
+        graphs, s, actor, pid, aid, selected, record, key, ref, prepared))
 
 
 def context_digest(prepared, key):
@@ -110,7 +111,7 @@ def context_digest(prepared, key):
     ])))
 
 
-def authorized_bindings(graphs, s, actor, pid, form, view, data, prepare):
+def authorized_bindings(graphs, s, actor, pid, form, view, data, prepare, *, prepared=None):
     """Rebuild rejected and written references under current visibility, without sending."""
     from .business_graph_gap_ai import gap_model_config
     from .service import DomainError
@@ -134,6 +135,8 @@ def authorized_bindings(graphs, s, actor, pid, form, view, data, prepare):
         if exc.status < 500 or exc.code == "VKS_MODEL_NOT_CONFIGURED":
             return allowed
         raise
+    if prepared is not None:
+        prepared.update(dict.fromkeys(selected, current))
     for identity in selected:
         binding = bindings[identity]
         key = binding["gap_key"]
@@ -142,9 +145,9 @@ def authorized_bindings(graphs, s, actor, pid, form, view, data, prepare):
     return allowed
 
 
-def current_authority(graphs, s, actor, pid, form, data, bindings):
-    """The original transport receipt survives a newer independent assessment."""
-    from .graph_review_authority import authority_block
+def current_authority(graphs, s, actor, pid, form, data, bindings, prepared):
+    """Apply the same proof rules to recovery, resume and status-only reads."""
+    from .graph_review_comparison import assess_authority
 
     aid = str(form.analysis_set_id)
     selected = graphs._selected_graphs(s, actor, pid, None, aid)
@@ -159,7 +162,9 @@ def current_authority(graphs, s, actor, pid, form, data, bindings):
     decisions.update(data.get("restored", ()))
     for identity in decisions:
         key = bindings[identity]["gap_key"]
-        if (record.get("gap_ids", {}).get(key) != identity or key not in record.get("gap_judgments", {})
-                or authority_block(s, tree, root, pid, aid, record, key, ref)):
+        current = prepared.get(identity)
+        if (not current or current[1] != record or key not in current[2]
+                or record.get("gap_ids", {}).get(key) != identity or key not in record.get("gap_judgments", {})
+                or assess_authority(graphs, s, actor, pid, aid, selected, record, key, ref, current)):
             return False
     return bool(decisions)

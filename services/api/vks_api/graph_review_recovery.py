@@ -84,7 +84,7 @@ def recoverable(record, key):
             and key not in record.get("gap_judgments", {}) and key not in proof_map(record))
 
 
-def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnostics=None):
+def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnostics=None, comparisons=None):
     """Follow only the uninterrupted archived decision. Never search past a newer verdict."""
     from .business_graph_generation import retained_gap_proofs, review_contexts
     from .graph_gap_rules import rejection
@@ -114,7 +114,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
         raise DomainError("VKS_VERSION_CONFLICT", "工作区图谱已变化，请重新读取", 412)
     tree, root = selected
     from .assessment_inheritance import review_index, review_pins
-    from .graph_review_authority import authority_block
+    from .graph_review_comparison import assess_authority
 
     if key in review_pins(review_index(tree, pid, root), record).get("assessment_pins", {}):
         return skip("pinned_receipt")
@@ -155,14 +155,18 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
             or decision["inputs"] != event["inputs"] or not decision.get("members")
             or compact(decision["members"]) != proof or not decision.get("quotes")):
         return skip("proof_mismatch")
-    if reason := authority_block(s, tree, root, pid, aid, prior, key, record["previous_graph_ref"]):
-        return skip(reason)
+    source_ref = record["previous_graph_ref"]
+    blocked = assess_authority(graphs, s, actor, pid, aid, selected, prior, key, source_ref, prepared,
+                               comparisons=comparisons)
     from .business_graph_gap_ai import gap_model_config
+    from .graph_review_authority import review_origin
     from .knowledge_assessments import model_fingerprint
     from .versioning.graphs import GRAPH_WORKSPACE
 
     marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
-    origin = marker.get("review_origins", {}).get(form.graph_key, {}).get(key, {})
+    origin = review_origin(marker, form.graph_key, key) or {}
+    if blocked:
+        skip(blocked)
     if origin.get("policy") and origin["policy"] != model_fingerprint(gap_model_config(service, actor, pid, session=s)):
         return skip("model_changed")
     if any(key not in retained_gap_proofs(g, current, {key: proof}, session=s, equivalent=equivalent)
@@ -174,8 +178,11 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
             return skip("quote_binding")
     except ReplyRejected:
         return skip("quote_unresolved")
+    details = {}
     issue = rejection(item["question"], decision["quotes"], target={**item["target"], "menu": current.menu.label},
-                      passages=index.excerpts)
+                      passages=index.excerpts, missing=item["missing"], diagnostics=details)
     if issue:
+        if details.get("coverage_issue"):
+            skip("missing_" + details["coverage_issue"])
         return skip("conflict" if issue == "conflict" else "coverage")
-    return dict(decision)
+    return None if blocked else dict(decision)

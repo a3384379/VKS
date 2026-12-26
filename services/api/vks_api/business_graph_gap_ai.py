@@ -215,7 +215,7 @@ def _judgments(protocol, response, items):
             sum(c.isalnum() for c in quote) < 8
             or not informative(quote)
             or quote in (item["question"].strip(), item["missing"].strip())
-            or rejection(item["question"], [quote], target=item.get("target"), passages=item["excerpts"])
+            or rejection(item["question"], [quote], target=item.get("target"), missing=item["missing"], passages=item["excerpts"])
             or not any(quote in excerpt for excerpt in item["excerpts"])
         ):
             raise DomainError("VKS_INVALID_EVIDENCE", "模型未引用对应缺口的补充原文", 422)
@@ -279,12 +279,18 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         if gap_model_config(service, actor, pid) != initial:
             raise DomainError("VKS_VERSION_CONFLICT", "分析期间 AI 设置已变化，请重试", 412)
 
+    original_dispatch = None
+
     def send(items, body, *, correction=None):
+        nonlocal original_dispatch
         guard = None
         if dispatch_context:
             from .evaluation_dispatch import EvaluationDispatch
 
-            guard = EvaluationDispatch(service, pid, dispatch_context, body, items, config, correction)
+            guard = EvaluationDispatch(service, pid, dispatch_context, body, items, config, correction,
+                                       original=original_dispatch if correction else None)
+            if correction is None:
+                original_dispatch = guard
             check_policy()
             if preflight:
                 preflight()

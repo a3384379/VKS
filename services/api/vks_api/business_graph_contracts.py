@@ -370,7 +370,25 @@ class ReceiptComparison(GraphRecord):
     evidence: list[ReceiptEvidenceCheck]
 
 
+class VerdictComparison(GraphRecord):
+    assessment_id: UUID
+    graph_release_id: UUID
+    order: Literal["before", "later_receipt", "order_unproven"]
+    answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]
+    validity: Literal["current", "stale", "unknown", "unavailable"]
+    comparable: bool
+    reasons: list[str]
+    receipt_inputs: int
+    required_inputs: int
+    covered_inputs: int
+    quote_count: int
+    missing_quotes: list[int]
+    input_group: int = 0
+
+
 class GraphGapOverviewItem(GraphGapReview):
+    verdict_comparisons: list[VerdictComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
+    recovery_checks: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     recovery_reason: Literal["later_receipt", "order_unproven"] | None = Field(default=None, exclude_if=lambda v: v is None)
     review_operation_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
     receipt_comparison: ReceiptComparison | None = Field(default=None, exclude_if=lambda value: value is None)

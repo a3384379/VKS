@@ -435,6 +435,7 @@ def same_question(before, after, key):
 
 
 _COVERAGE_MESSAGES = {
+    "scope_requirement": "需逐项引用所问适用范围内的直接依据",
     "unsupported_quote": "每条引文均须提供有效且一致的业务依据",
     "specification": "引文需覆盖问题列出的全部对象和要求的细节",
     "server_validation": "引文需明确服务端对所问业务对象执行的校验",
@@ -655,7 +656,8 @@ def _replay(graphs, s, actor, pid, form, view, row, run):
     from .graph_review_binding import authorized_bindings
 
     data = row.response_json
-    run.bindings = authorized_bindings(graphs, s, actor, pid, form, view, data, prepare)
+    prepared = {}
+    run.bindings = authorized_bindings(graphs, s, actor, pid, form, view, data, prepare, prepared=prepared)
     run.unfinished = set(data.get("unfinished", []))
     run.receipts = {k: GraphReviewReceipt.model_validate(v) for k, v in review_log(data).items()}
     attach_operation_status(view, row, bindings=run.bindings)
@@ -665,7 +667,7 @@ def _replay(graphs, s, actor, pid, form, view, row, run):
     if status["effective_now"]:
         from .graph_review_binding import current_authority
 
-        if not current_authority(graphs, s, actor, pid, form, data, run.bindings):
+        if not current_authority(graphs, s, actor, pid, form, data, run.bindings, prepared):
             status.update(effective_now=False, safe_to_retry=False)
             if status["next_action"] == "none":
                 status["next_action"] = "inspect_history"
@@ -1192,7 +1194,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             if decision["answerability"] == "answerable":
                 diagnostics = {}
                 issue = rejection(item["question"], quotes, target={**item["target"], "menu": original[0][key][1].label},
-                                  passages=index.excerpts,
+                                  missing=item["missing"], passages=index.excerpts,
                                   conflicts=pair, diagnostics=diagnostics)
                 if issue == "conflict":
                     decision["answerability"] = "conflicting"
