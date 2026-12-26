@@ -126,6 +126,113 @@ def _latest_pin(s, pid, graph, gap, pin, *, exclude_release=None):
     return bool(latest and latest.id == pin.get("assessment_id") and latest.snapshot_id != exclude_release)
 
 
+def _context_reference(graphs, s, actor, pid, choices, old, new, used):
+    """Non-cited context may explain a stale negative. Never treat this as proof equivalence."""
+    from .graph_material import graph_evidence
+    from .graph_review_sources import same_scope
+
+    if not old.claim.strip() or old.claim != new.claim:
+        return False
+    refs = (old, new)
+    ids = [(str(e.document_revision_id), str(e.section_revision_id)) for e in refs]
+    rows = [s.get(Revision, rid) for pair in ids for rid in pair]
+    if any(not r or r.project_id != pid for r in rows):
+        return False
+    doc, section, target, current = rows
+    if (not same_scope(doc, target, section, current)
+            or choices.get(target.entity_id) != target.id or choices.get(current.entity_id) != current.id
+            or section.content.count(old.claim) != 1 or current.content.count(new.claim) != 1):
+        return False
+    # Even an older physical version of a cited chapter excludes this path.
+    if any(ref["document_id"] == doc.entity_id for ref in used):
+        return False
+    visible = graphs.links._visible_rows(
+        s, actor, pid, [(r.entity_id, r.id) for r in rows], types={"document", "section"}, metadata_only=True,
+    )
+    if not all(graphs._project_evidence(s, visible, [ref]) for ref in refs):
+        return False
+    if graph_evidence(doc) or graph_evidence(target):
+        from .business_graph_supplements import parse_gap, parse_manifest
+
+        # Only the exact directory header of the same material qualifies.
+        # Never use a question or one of its children as a navigation link.
+        return bool(graph_evidence(doc) and graph_evidence(target) and section.content == current.content
+                    and doc.metadata_json.get("section_revision_ids", [])[:1] == [section.id]
+                    and target.metadata_json.get("section_revision_ids", [])[:1] == [current.id]
+                    and parse_manifest(section.content) and not parse_gap(section.content))
+    return True
+
+
+def _stale_reference(graphs, s, actor, pid, choices, before, after, prior, record, key, pin, equivalent):
+    """Link an already stale insufficient receipt on the exact parent, without accepting any proof."""
+    from .assessment_diagnostics import _selected_quotes
+    from .business_graph_generation import review_contexts
+    from .business_graphs import graph_gap_key
+    from .graph_review_sources import same_review_input
+    from .knowledge_assessments import (
+        _authorize_receipt_inputs,
+        _question_fingerprint,
+        _receipt_question,
+        _stored_receipt,
+    )
+
+    if (pin.get("validity") != "stale" or pin.get("expanded_inputs") or pin.get("history_only")
+            or not pin.get("assessment_id") or before.menu != after.menu or before.title != after.title
+            or before.default_scenario_key != after.default_scenario_key or before.graph_key != after.graph_key
+            or any(key in proof_map(r) or key in r.get("gap_judgments", {}) or key in r.get("gap_invalidations", {})
+                   or r.get("gap_reviews", {}).get(key) != "proof_changed" for r in (prior, record))):
+        return False
+    graph = before.graph_key
+    previous = [g for g in before.gaps if graph_gap_key(graph, g) == key]
+    active = [g for g in after.gaps if graph_gap_key(graph, g) == key]
+    if len(previous) != 1 or previous != active or not previous[0].evidence_keys:
+        return False
+    scope = review_contexts(before).get(key)
+    if not scope or scope != review_contexts(after).get(key):
+        return False
+    service = graphs.links.service
+    saved = _stored_receipt(service, s, actor, pid, pin["assessment_id"])
+    receipt = saved["receipt"]
+    selected = _selected_quotes(saved)
+    if (receipt["answerability"] != "insufficient" or selected is None
+            or receipt["subject"] != {"graph_key": graph, "gap_key": key}
+            or saved["graph_release_id"] != prior["release_id"] or not saved["used_evidence"]):
+        return False
+    _authorize_receipt_inputs(service, s, actor, pid, saved)
+    # Negative assessments may cite partial facts. Verify the exact original
+    # input span even when its current revision has changed.
+    for ref, quotes in zip(saved["used_evidence"], selected, strict=True):
+        if not quotes:
+            continue
+        span = ref.get("source_span") or {}
+        rid = ref.get("section_revision_id")
+        section = s.get(Revision, rid) if rid else None
+        start, end = span.get("start"), span.get("end")
+        if (not section or not isinstance(start, int) or not isinstance(end, int)
+                or not section.content or not 0 <= start < end <= len(section.content)
+                or section.semantic_content_sha256 != ref["content_sha256"]
+                or section.content[start:end] != ref["quote"]
+                or any(section.content.count(q) != 1 for q in quotes)):
+            return False
+    original, supporting = _receipt_question(service, s, actor, pid, saved)
+    if (original.gap_id != prior["gap_ids"][key] or saved["question"] != _question_fingerprint(original, supporting)
+            or original.question != previous[0].question or original.missing_evidence != previous[0].missing_evidence):
+        return False
+    left, right = ({e.key: e for e in graph.evidence} for graph in (before, after))
+    changed = False
+    for name in set(scope[1]) | set(previous[0].evidence_keys):
+        if name not in left or name not in right:
+            return False
+        if same_review_input(s, key, name, left[name], right[name], {}, equivalent=equivalent):
+            continue
+        if name in previous[0].evidence_keys or not _context_reference(
+            graphs, s, actor, pid, choices, left[name], right[name], saved["used_evidence"],
+        ):
+            return False
+        changed = True
+    return changed
+
+
 def predecessor_pins(service, s, actor, pid, record, graph=None):
     """Recover only from the exact parent in the named source snapshot, for live reads."""
     from .versioning.graphs import graph_read_root, graph_revision
@@ -162,13 +269,25 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
 
         graphs = BusinessGraphService(service)
         _, _, choices = graph_origin(graphs, s, actor, pid, rid)
-        pins = carry_receipts(s, before, after, prior, record, index,
-                              equivalent=write_equivalence(graphs, s, actor, pid, choices)) or {}
+        equivalent = write_equivalence(graphs, s, actor, pid, choices)
+        pins = carry_receipts(s, before, after, prior, record, index, equivalent=equivalent) or {}
         if prior.get("gap_ids"):
             # Only bridge an exact, continuous identity. A hidden newer receipt
             # is still a barrier to falling back to a readable older verdict.
             previous = Counter(prior["gap_ids"].values())
             active = Counter(record["gap_ids"].values())
+            for k, pin in review_pins(index, prior).get("assessment_pins", {}).items():
+                identity = prior["gap_ids"].get(k)
+                if (k in pins or pin.get("validity") != "stale" or not identity or identity != record["gap_ids"].get(k)
+                        or previous[identity] != 1 or active[identity] != 1
+                        or not _latest_pin(s, pid, key, k, pin, exclude_release=rid)):
+                    continue
+                try:
+                    if _stale_reference(graphs, s, actor, pid, choices, before, after, prior, record, k, pin, equivalent):
+                        pins[k] = pin
+                except DomainError as error:
+                    if error.status not in (403, 404) and error.code != "VKS_CONTENT_PRUNED":
+                        raise
             pins = {k: pin for k, pin in pins.items()
                     if prior["gap_ids"].get(k) == record["gap_ids"].get(k)
                     and previous[prior["gap_ids"][k]] == active[record["gap_ids"][k]] == 1

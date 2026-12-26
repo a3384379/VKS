@@ -177,6 +177,8 @@ def original_context(service, s, actor, pid, sources, passages, positions):
         return passages, None
     originals = list(passages)
     offsets = {}
+    # Reuse authorized selections only within this invocation.
+    scopes = {}
     for chapter, _ in positions:
         if chapter in offsets:
             continue
@@ -185,7 +187,7 @@ def original_context(service, s, actor, pid, sources, passages, positions):
         if not span:
             # An unanchored legacy excerpt cannot disambiguate other occurrences.
             return passages, None
-        doc, section = validate_evidence_ref(service, s, actor, pid, source)
+        doc, section = validate_evidence_ref(service, s, actor, pid, source, scopes=scopes)
         content = (section or doc).content
         if not passages[chapter] or content[span["start"]:span["end"]] != passages[chapter]:
             raise _missing()
@@ -243,11 +245,88 @@ def latest_for_reuse(service, s, actor, pid, aid, graph, gap):
     return current
 
 
+def _answer_covered(service, s, actor, pid, question, saved, sources, target, texts, restricted):
+    """Validate the selected quotations against their authorized original occurrences."""
+    from .assessment_diagnostics import _selected_quotes
+    from .graph_gap_rules import rejection
+
+    selected = _selected_quotes(saved)
+    if (selected is None or len(selected) != len(sources)
+            or any(quotes and f"C{i}" in restricted for i, quotes in enumerate(selected, 1))):
+        return False
+    passages = proof_passages({"excerpts": texts, "context_only": restricted})
+    positions = receipt_positions(saved, passages)
+    if positions is None:
+        return False
+    passages, positions = original_context(service, s, actor, pid, sources, passages, positions)
+    return not rejection(question.question, [q["quote"] for q in saved["receipt"]["quotes"]],
+                         missing=question.missing_evidence, target=target, passages=passages,
+                         quote_positions=positions)
+
+
+def _receipt_pairs(service, s, sources, required=()):
+    """Hydrate authorized chapter content as a batch, without opening the sender's evidence pack."""
+    from .reading import ReadingService
+
+    pairs = [(r["document_revision_id"], r.get("section_revision_id")) for r in sources]
+    pairs.extend((str(ref.document_revision_id), str(ref.section_revision_id)) for ref in required)
+    reading = ReadingService(service)
+    reading.revision_rows(s, {doc for doc, _ in pairs}, metadata_only=True)
+    chapters = reading.revision_rows(s, {sid for _, sid in pairs if sid})
+    reading.preload_document_bodies(s, chapters)
+    return pairs
+
+
+def validate_prepared_answer(service, s, actor, pid, question, saved, sources, prepared):
+    """The prefix was bound to every current input by the write-authority check."""
+    key = question.key
+    item, index = prepared[2][key], prepared[3][key]
+    authorized = {pair for k, pair in index.revisions.items()
+                  if f"C{index.inputs[k] + 1}" not in item.get("context_only", ())}
+    pairs = _receipt_pairs(service, s, sources)
+    restricted = set(context_chapters(s, pairs, authorized)).union(item.get("context_only", ()))
+    target = {**item["target"], "menu": prepared[0][key][1].label}
+    return _answer_covered(service, s, actor, pid, question, saved, sources, target,
+                           [r["quote"] for r in sources], restricted)
+
+
+def validate_named_answer(service, s, actor, pid, question, saved, sources, data):
+    """Use only the named graph and authorized sources, never another principal's private pack."""
+    from .graph_material import graph_evidence
+
+    key = question.key
+    if not data or key not in data[3]:
+        return False
+    _, menu, _, scopes, visible = data
+    context, required = scopes[key]
+    if any(k not in visible for k in required):
+        return False
+    pairs = _receipt_pairs(service, s, sources, (visible[k] for k in required))
+    # Graph material must belong to this question's authorized subtree.
+    linked = set()
+    if any(graph_evidence(s.get(Revision, r["document_revision_id"])) for r in sources):
+        graph = saved["receipt"]["subject"]["graph_key"]
+        graphs = BusinessGraphService(service)
+        loaded = graphs._load(s, actor, pid, saved["graph_release_id"], graph, include_impacts=True)
+        if not loaded:
+            return False
+        links, blocked, unresolved = linked_materials(
+            graphs, s, actor, pid, loaded[4].graph, {key}, loaded[2], {"allow_source": False}, {}, visible,
+        )
+        if blocked or unresolved:
+            return False
+        linked = {(str(c.document_revision_id), str(c.section_revision_id)) for c, _ in links.get(key, ())}
+    restricted = context_chapters(s, pairs, linked)
+    texts = [r["quote"] for r in sources]
+    texts.extend(s.get(Revision, str(visible[k].section_revision_id)).content for k in required)
+    return _answer_covered(service, s, actor, pid, question, saved, sources, {**context, "menu": menu.label},
+                           texts, restricted)
+
+
 def validate_document_receipt(service, s, actor, pid, aid, subject, gap, receipt, view, autonomous):
     """Revalidate a document-only maintenance rule without searching or evaluating again."""
     from .assessment_diagnostics import _selected_quotes
     from .graph_gap_review import gap_model_config
-    from .graph_gap_rules import rejection
     from .knowledge_assessments import _stored_receipt, graph_question, matches_model_inputs
     from .knowledge_evidence import require_current_evidence_pack
 
@@ -273,55 +352,17 @@ def validate_document_receipt(service, s, actor, pid, aid, subject, gap, receipt
                 or not matches_model_inputs(
                     service, s, actor, pid, receipt, question, supporting, built.items, config)):
             return False
-        passages = proof_passages(built.material)
-        target = {**built.material["target"], "menu": built.menu}
-    else:
-        # An external receipt belongs to its submitting actor. Do not open their
-        # private pack. Validate every authorized source and the named graph.
-        graphs = BusinessGraphService(service)
-        data = GraphSupplements(graphs)._graph(s, actor, pid, release, graph, contexts=True)
-        if not data or key not in data[3]:
+        return _answer_covered(
+            service, s, actor, pid, question, saved, [i["source"] for i in built.items],
+            {**built.material["target"], "menu": built.menu}, built.material["excerpts"],
+            built.material.get("context_only", ()),
+        )
+    sources = saved["used_evidence"]
+    if view:
+        _, docs, sections, _ = resolve_view_selection(service, s, actor, pid, {"analysis_set_id": aid, **view})
+        if any(r["document_revision_id"] not in docs or r.get("section_revision_id") not in sections
+               for r in [*sources, *supporting]):
             return False
-        _, menu, _, scopes, visible = data
-        context, required = scopes[key]
-        if any(k not in visible for k in required):
-            return False
-        target = {**context, "menu": menu.label}
-        sources = saved["used_evidence"]
-        if view:
-            _, docs, sections, _ = resolve_view_selection(service, s, actor, pid, {"analysis_set_id": aid, **view})
-            if any(r["document_revision_id"] not in docs or r.get("section_revision_id") not in sections
-                   for r in [*sources, *supporting]):
-                return False
-        # A named historical graph can authorize only its own linked supplements.
-        # Do not open the external actor's private retrieval package.
-        selected = _selected_quotes(saved)
-        # A graph-material quote needs an authorized question subtree, not just
-        # a direct supporting pointer. Derive it from the same named graph.
-        from .graph_material import graph_evidence
-
-        linked = set()
-        if any(graph_evidence(s.get(Revision, r["document_revision_id"])) for r in sources):
-            loaded = graphs._load(s, actor, pid, release, graph, include_impacts=True)
-            if not loaded:
-                return False
-            links, blocked, unresolved = linked_materials(
-                graphs, s, actor, pid, loaded[4].graph, {key}, loaded[2], {"allow_source": False}, {}, visible,
-            )
-            if blocked or unresolved:
-                return False
-            linked = {(str(c.document_revision_id), str(c.section_revision_id)) for c, _ in links.get(key, ())}
-        pairs = [(r["document_revision_id"], r.get("section_revision_id")) for r in sources]
-        pairs.extend((str(visible[k].document_revision_id), str(visible[k].section_revision_id)) for k in required)
-        restricted = context_chapters(s, pairs, linked)
-        if any(quotes and f"C{i}" in restricted for i, quotes in enumerate(selected, 1)):
-            return False
-        texts = [r["quote"] for r in sources]
-        texts.extend(s.get(Revision, str(visible[k].section_revision_id)).content for k in required)
-        passages = proof_passages({"excerpts": texts, "context_only": restricted})
-    passages, positions = original_context(
-        service, s, actor, pid, saved["used_evidence"], passages, receipt_positions(saved, passages),
-    )
-    return not rejection(question.question, [q["quote"] for q in receipt["quotes"]],
-                         missing=question.missing_evidence, target=target, passages=passages,
-                         quote_positions=positions)
+    graphs = BusinessGraphService(service)
+    data = GraphSupplements(graphs)._graph(s, actor, pid, release, graph, contexts=True)
+    return validate_named_answer(service, s, actor, pid, question, saved, sources, data)

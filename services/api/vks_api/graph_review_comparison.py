@@ -227,6 +227,8 @@ def _compare(service, s, actor, pid, aid, item, index, proof, identity, rid, ord
 
 
 def context_hash(item, identity, business_scope):
+    from .graph_review_candidates import scope_instruction
+
     # A step alone does not identify the page, package, or default scenario.
     # Avoid selection counters and unrelated document IDs in the reuse key.
     title, menu, default_scenario = business_scope
@@ -234,6 +236,10 @@ def context_hash(item, identity, business_scope):
               item["question"], item["missing"], item["target"], item["focus"]]
     if item.get("context_only"):
         values.append({"context_only": item["context_only"]})
+    # Prompt changes that alter the business scope must fence old receipts
+    # without changing the policy fingerprint of unrelated questions.
+    if scope := scope_instruction(item):
+        values.append({"scope_instruction": sha(scope)})
     return sha(canonical(values))
 
 
@@ -414,9 +420,9 @@ def visible_judgment(gap):
 
 def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepared, config, *, diagnosis=None):
     """Use identical checks for an active question in detail and offline scans."""
-    from .graph_gap_rules import rejection
     from .graph_proofs import compact, proof_map
-    from .graph_review_citations import ReplyRejected, bound_quotes, proof_passages, quote_positions
+    from .graph_review_citations import ReplyRejected, bound_quotes
+    from .graph_review_validation import validate_answer
     from .knowledge_assessments import model_fingerprint
 
     if key not in prepared[2]:
@@ -437,11 +443,11 @@ def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepa
     if unproven or proof["inputs"] != list(index.inputs):
         reasons.append("graph_inputs_changed")
     details = {}
-    positions = None
+    located = None
     try:
         resolved = bound_quotes(item, index, proof)
         if not unproven.intersection(proof["members"]) and "proof_mismatch" not in reasons:
-            positions = quote_positions(item, resolved)
+            located = resolved
             details["located_quotes"] = len(resolved)
     except ReplyRejected as exc:
         reasons.append("quote_binding" if exc.details["citation_issue"] == "quote_binding" else "quote_unresolved")
@@ -454,13 +460,11 @@ def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepa
                                   display=(index, proof, unproven))
     if blocked:
         reasons.append(blocked)
-    if proof["answerability"] == "answerable" and (issue := rejection(
-        item["question"], proof["quotes"], missing=item["missing"],
-        target={**item["target"], "menu": prepared[0][key][1].label},
-        passages=proof_passages(item), diagnostics=details, quote_positions=positions,
+    if proof["answerability"] == "answerable" and (issue := validate_answer(
+        item, proof["quotes"], prepared[0][key][1].label, located, diagnostics=details,
     )):
         reasons.append(details.get("coverage_issue", issue))
-    if reasons and positions is not None:
+    if reasons and located is not None:
         reasons.append("original_quotes_located")
     if diagnosis is not None and reasons:
         diagnosis["recovery_diagnosis"] = recovery_diagnosis(reasons, proof, index, details)

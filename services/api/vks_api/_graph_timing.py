@@ -9,7 +9,7 @@ from .graph_gap_rules import _VERBS
 WHEN = re.compile(r"什么时(?:间|点|候|刻|机)|何时|几时")
 TIME_NAME = re.compile(r"(.{2,})(?:时间|时点|时机|时刻)$")
 _VERB = re.compile(_VERBS + r"|回写|刷新|发布|生效|入库|出库|触发|开通|完成|到账|执行|展示|显示|出现|可见|可用")
-_VISIBLE = re.compile(r"看到|看见|查看|查到|可见|显示|展示|出现")
+_VISIBLE = re.compile(r"看到|看见|见到|查看|查到|可见|显示|展示|出现")
 _EVENT = re.compile(r"(?P<name>[\w]{2,40}?)(?:之|以)?(?P<order>[前后]|(?<![小即同定实])时)(?![间点候刻机])")
 _NUMBER = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)"
 _HOUR = r"(?:[01]?\d|2[0-3])"
@@ -49,7 +49,7 @@ def timing_questions(part, context):
     if not ask:
         return
     before = part[:ask.start()].removeprefix("请问")
-    after = re.sub(r"^(?:才|就|将|可以|能够|能|会|可|开始)+", "", part[ask.end():])
+    after = re.sub(r"^(?:才|就|将|可以|能够|能|会|可(?!见|用)|开始)+", "", part[ask.end():])
     trigger = ""
     if event := _EVENT.match(before):
         trigger = event[0]
@@ -57,10 +57,12 @@ def timing_questions(part, context):
     elif _EVENT.fullmatch(context):
         trigger = context
     body = (before + after).replace("的", "")
-    if location := re.fullmatch(r"在?(.+?)(?:中|里|上)(?:看到|看见|查看|查到|可见|显示|展示)(?:结果|记录|数据)?", body):
+    if location := re.fullmatch(r"在?(.+?)(?:中|里|上)(?:" + _VISIBLE.pattern + r")(?:结果|记录|数据)?", body):
         subject, action = location[1], "可见"
     elif visible := _VISIBLE.match(body):
         subject, action = body[visible.end():], "可见"
+    elif visible := re.fullmatch(r"(.+?)(?:" + _VISIBLE.pattern + r")(?:结果|记录|数据)?", body):
+        subject, action = visible[1], "可见"
     else:
         subject, action = split_event(body)
     for item in re.split(r"以及|和|与|及", subject):
@@ -150,29 +152,79 @@ def time_binding(timing, part):
     return None
 
 
-# Common lexical contractions require an explicit subject in the rule label.
-# Never derive a contraction from a shared final character or a proper name.
-_SHORT_OUTCOMES = {("票据", "出票")}
+# A contraction has to name the exact business object specified by the
+# question and its rule. Never infer an alias from a shared final character.
+_SHORT_OUTCOMES = {("票据", "出票"): "生成"}
+_OUTCOME = re.compile(r"生成|显示|展示|发布|出具|开具|提供|可查看|可查询|可见|可用|生效")
+_RULE_LABEL = re.compile(r"(?:触发|生成|生效)(?:规则|条件|策略)(?:为|是|要求|:|=)?")
+_RULE_MODIFIER = re.compile(r"立即|即时|马上|即刻|自动|即可|才|就")
 
 
-def rule_binding(timing, part):
-    """A named trigger rule must assert an outcome for the requested event."""
-    if _UNCERTAIN.search(part):
-        return None
-    name = re.escape(timing.subject)
-    match = re.fullmatch(
-        rf"{name}(?:触发|生成|生效)(?:规则|条件|策略)(?:为|是|要求|:|=)?(?:在|于)?"
-        rf"(?P<event>{_EVENT.pattern})(?:立即|即时|自动|即可|才|就)?\w{{2,}}",
-        part,
-    )
-    if match and (not timing.trigger or _same_trigger(match["event"], timing.trigger)):
-        outcome = re.sub(r"^(?:立即|即时|自动|即可|才|就)+", "", part[match.end("event"):])
-        # Bind a positive predicate to the entire object. A cancellation or
-        # a different object's name containing this one cannot prove visibility.
-        if not name:
+def _consequence(name, text, *, subject_first):
+    """Read only a complete positive action on the requested object."""
+    if not subject_first and text.startswith(name):
+        subject_first = True
+        text = text[len(name):]
+    if not subject_first and text.startswith("系统") and not text[2:].startswith(name):
+        text = text[2:]
+    text = text.removeprefix("会")
+    # Keep an asserted delay distinct from an immediate result.
+    if match := _RULE_MODIFIER.match(text):
+        delay = "立即" if match[0] in ("立即", "即时", "马上", "即刻", "即可") else ""
+        # 即可查看 carries both immediate availability and the modal 可.
+        text = text[match.end() - 1:] if match[0] == "即可" else text[match.end():]
+        text = text.removeprefix("自动")
+    elif match := _VALUE.match(text):
+        delay = match[0]
+        if not _value(delay, ""):
             return None
-        if (re.fullmatch(rf"(?:生成|显示|展示|发布|出具|开具|提供|可查看|可查询|可见){name}", outcome)
-                or re.fullmatch(rf"{name}(?:生成|可见|显示|可用|生效|可查看|可查询)", outcome)
-                or (timing.subject, outcome) in _SHORT_OUTCOMES):
-            return match["event"], outcome
+        text = text[match.end():]
+    else:
+        delay = ""
+    if subject_first:
+        action = text
+    elif (name, text) in _SHORT_OUTCOMES:
+        action = _SHORT_OUTCOMES[name, text]
+    elif text.endswith(name):
+        action = text[:-len(name)]
+    elif text.startswith(name):
+        action = text[len(name):]
+    else:
+        return None
+    if _OUTCOME.fullmatch(action):
+        return action, delay
+    return None
+
+
+def rule_binding(timing, part, previous=""):
+    """Bind an event, its order and a positive outcome in the same statement.
+
+    A rule heading is optional. When a clause is elliptical, only an event
+    immediately preceding it in the same scope can supply the trigger.
+    """
+    name = timing.subject
+    if not name or _UNCERTAIN.search(part):
+        return None
+    subject_first = False
+    event = _EVENT.fullmatch(previous)
+    if part.startswith(name):
+        tail = part[len(name):]
+        if label := _RULE_LABEL.match(tail):
+            part = tail[label.end():]
+        elif event or tail.startswith(("在", "于")):
+            part, subject_first = tail, True
+    candidate = part.removeprefix("在").removeprefix("于")
+    if event:
+        if _UNCERTAIN.search(previous):
+            return None
+    else:
+        event = _EVENT.match(candidate)
+        if not event:
+            return None
+        candidate = candidate[event.end():]
+    if timing.trigger and not _same_trigger(event[0], timing.trigger):
+        return None
+    outcome = _consequence(name, candidate, subject_first=subject_first)
+    if outcome is not None:
+        return event[0], outcome
     return None

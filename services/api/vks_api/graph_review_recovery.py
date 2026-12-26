@@ -121,9 +121,9 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
                         diagnosis=None):
     """Follow only the uninterrupted archived decision. Never search past a newer verdict."""
     from .business_graph_generation import retained_gap_proofs, review_contexts
-    from .graph_gap_rules import rejection
-    from .graph_review_citations import ReplyRejected, bound_quotes, proof_passages, quote_positions
+    from .graph_review_citations import ReplyRejected, bound_quotes
     from .graph_review_history import HISTORY_LIMIT
+    from .graph_review_validation import validate_answer
     from .versioning.graphs import graph_revision
 
     def skip(reason):
@@ -227,9 +227,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
         skip("quote_binding" if exc.details["citation_issue"] == "quote_binding" else "quote_unresolved")
     else:
         details["located_quotes"] = len(resolved)
-        issue = rejection(item["question"], decision["quotes"], target={**item["target"], "menu": current.menu.label},
-                          passages=proof_passages(item), missing=item["missing"], diagnostics=details,
-                          quote_positions=quote_positions(item, resolved))
+        issue = validate_answer(item, decision["quotes"], current.menu.label, resolved, diagnostics=details)
         if not (issue or blocked or extended or policy_changed):
             return dict(decision)
         if comparisons is not None:

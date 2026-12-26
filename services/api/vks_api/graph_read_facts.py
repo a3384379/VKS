@@ -11,6 +11,9 @@ from sqlalchemy.exc import OperationalError
 from .service import canonical, sha
 
 LOG = logging.getLogger(__name__)
+# Workspaces can retain the same graph root across an upgrade. Never
+# deserialize a prior policy's inspection, status or comparison as current.
+_REVIEW_POLICY_VERSION = 2
 _STATE = "vks_graph_read_facts"
 _TOKEN = "SELECT token FROM graph_read_fact_epoch WHERE id=1"
 
@@ -90,7 +93,7 @@ def workspace_key(graphs, s, actor, pid, aid):
         return None
     root = graph_read_root(s, pid, None, aid)
     if root:
-        return actor.id, actor.scopes, pid, aid, analysis.selection_version, root, facts.stamp, sidecar
+        return actor.id, actor.scopes, pid, aid, analysis.selection_version, root, facts.stamp, sidecar, _REVIEW_POLICY_VERSION
     return None
 
 

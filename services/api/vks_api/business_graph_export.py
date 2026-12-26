@@ -334,7 +334,7 @@ def project_business_graphs(
         gaps = {gap.key: gap for scene in scenarios for gap in scene.gaps}
         record = getattr(frozen_graphs, "selections", {}).get((saved.id, graph.graph_key))
         if record:
-            from .business_graphs import selected_gap_status, supplement_refs
+            from .business_graphs import selected_gap_status, stale_gap_inputs, supplement_refs
             from .graph_review_sources import needs_recheck, resolve_review_refs
 
             changed = set()
@@ -342,13 +342,25 @@ def project_business_graphs(
                 graphs, s, actor, pid, choices, supplement_refs(record),
                 changed=changed, allowed_pairs=document_sections,
             )
+            from .graph_review_validation import live_checks
+
+            failures = live_checks(
+                graphs, s, actor, pid, graph, record, choices, readable, gaps.values(), allowed_pairs=document_sections,
+            ) if not frozen_graphs.named_snapshot else {}
+            selected_ids = set(choices.values()) if not frozen_graphs.named_snapshot else None
+            pending = GraphSupplements(graphs).pending_reviews(
+                s, actor, pid, graph, record, choices,
+            ) if selected_ids is not None else set()
             for gap in gaps.values():
-                if needs_recheck(record.get("gap_judgments", {}).get(gap.key), readable, changed):
+                if (gap.key in pending or needs_recheck(record.get("gap_judgments", {}).get(gap.key), readable, changed)
+                        or (selected_ids is not None and stale_gap_inputs(record, gap, readable, selected_ids))):
                     gap.status = "待验证"
                     continue
                 gap.status = selected_gap_status(
                     record, gap, readable, frozen=frozen_graphs.named_snapshot,
                 )
+                if gap.key in failures:
+                    gap.status = "未补资料" if failures[gap.key] == "source_unproven" else "待验证"
         rendered.append((saved, source_page, graph, scenarios, gaps))
         if gaps:
             # Coverage was assessed against the saved graph's original evidence,
@@ -356,6 +368,7 @@ def project_business_graphs(
             original_evidence = evidence(saved.id, graph.evidence, remap=False)
             gap_targets.append(GraphSupplementTarget(
                 saved, graph.graph_key, graph.menu.page_ref, list(gaps.values()), projection.gap_evidence(original_evidence),
+                projection=projection,
             ))
 
     if gap_targets and frozen_graphs is None:

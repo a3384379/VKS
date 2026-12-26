@@ -325,7 +325,7 @@ def test_inspection_preserves_prefix_matches_without_plan_hints():
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
-def test_comparison_reads_both_authorized_scopes_and_keeps_identity(auto):
+def test_comparison_reads_both_authorized_scopes_and_keeps_identity(auto, monkeypatch):
     from uuid import uuid4
 
     from sqlalchemy import event
@@ -367,6 +367,11 @@ def test_comparison_reads_both_authorized_scopes_and_keeps_identity(auto):
             return workspace_key(reader, s, fixture["owner"], pid, aid)
 
     cached, _ = service._graph_comparison_source
+    assert fresh_key() == cached
+    # An upgrade without a document edit must still invalidate persisted graph projections.
+    with monkeypatch.context() as patch:
+        patch.setattr("vks_api.graph_read_facts._REVIEW_POLICY_VERSION", 1)
+        assert fresh_key() != cached
     assert fresh_key() == cached
     # A rolled-back write must not invalidate the previous committed read.
     with service.Session() as s:

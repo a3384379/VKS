@@ -212,7 +212,7 @@ def compare_statuses(saved, current):
 @stage("gap_overview")
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
                  summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
-                 invalidation_sink=None, citation_sink=None, assessment_sink=None,
+                 invalidation_sink=None, citation_sink=None, assessment_sink=None, coverage_sink=None,
                  include_checklist=True, include_assessments=True, expand_evidence=True):
     if directory and (not summary or construction):
         from .service import DomainError
@@ -366,10 +366,17 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def files(rid, key):
             if managed:
                 record = pinned.get(key)
+                # A progress outline omits actions and branch predicates. If a
+                # live proof needs validation, project the complete archive,
+                # including its original fallback under the same permissions.
+                review = record and aid and not directory and (proof_map(record) or any(
+                    row["answerability"] == "answerable" for row in record.get("gap_judgments", {}).values()
+                ))
                 return (
                     graph_revision(graphs.links.service, s, pid, record,
                                    catalog_row=archived_graphs.get(record["payload_hash"]),
-                                   outline=outlines.get(record["payload_hash"]), collect_outline=summary)
+                                   outline=None if review else outlines.get(record["payload_hash"]),
+                                   collect_outline=summary and not review)
                     if record and record["release_id"] == rid else None, None,
                 )
             _, saved = saved_baseline(rid)
@@ -644,6 +651,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         modules = []
         module_gaps = {}
+        supplements = GraphSupplements(graphs)
+        lookup = supplements.review_lookup(s, actor, pid)
+        coverage_failures = []
         display_evidence = {}
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
@@ -704,7 +714,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     original_refs = evidence
                     evidence = proof_evidence(graphs, s, actor, pid, choices, record, evidence)
                     if citation_sink is not None:
-                        citation_sink[plan.key] = {
+                        # A restricted reader must not erase unrelated, unobserved
+                        # historical pins on this exact graph revision. Frozen reads
+                        # re-authorize both ends against their immutable selection.
+                        unseen = {k: pin for k, pin in record.get("citation_pins", {}).items()
+                                  if k not in original_refs}
+                        citation_sink[plan.key] = unseen | {
                             k: {"document_revision_id": str(e.document_revision_id),
                                 "section_revision_id": str(e.section_revision_id),
                                 "content_sha256": s.get(Revision, str(e.section_revision_id)).content_sha256}
@@ -723,9 +738,15 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         evidence.update(resolve_review_refs(
                             graphs, s, actor, pid, choices, refs, changed=changed, selection=selection,
                         ))
-                pending = GraphSupplements(graphs).pending_reviews(
-                    s, actor, pid, projection.graph, record, choices,
+                pending = supplements.pending_reviews(
+                    s, actor, pid, projection.graph, record, choices, lookup=lookup,
                 ) if aid and include_supplement_status else set()
+                from .graph_review_validation import live_checks
+
+                failures = live_checks(
+                    graphs, s, actor, pid, projection.graph, record, choices, evidence, gaps,
+                    diagnostics=coverage_sink, lookup=lookup,
+                ) if aid else {}
                 proofs = proof_map(record)
                 for gap in gaps:
                     if not summary:
@@ -766,6 +787,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                                 gap.assessment_state.validity = "stale"
                                 gap.assessment_state.stale_reasons = ["evidence_changed"]
                         continue
+                    if gap.key in failures:
+                        coverage_failures.append((gap, failures[gap.key]))
+                        continue
                     if judgment:
                         reviewed.append((gap, gap.status, judgment["reason"] if readable else None))
                         if not summary and readable:
@@ -794,7 +818,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 targets.append(GraphSupplementTarget(
                     saved, plan.key, projection.graph.menu.page_ref, gaps,
                     projection.gap_evidence() if summary else {gap.key: gap.evidence for gap in gaps},
-                    workspace_graph=(projection.graph, record, choices) if managed else None,
+                    projection=projection, workspace_graph=(projection.graph, record, choices) if managed else None,
                 ))
             baseline = checklist
             if include_checklist and managed and aid and saved and gaps and not summary and not baseline:
@@ -863,7 +887,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         if targets:
             from .knowledge_assessments import project_assessment_states
 
-            GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
+            supplements.apply_statuses(s, actor, pid, targets, lookup=lookup)
             if not summary and include_assessments:
                 project_assessment_states(graphs.previews.service, s, actor, pid, targets, assessment_sink)
         for gap, status, detail in reviewed:
@@ -896,6 +920,29 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                                 field: receipt[field] for field in ("assessment_id", "origin", "answerability", "validity")
                             })
             project_legacy_states(gap for gaps in module_gaps.values() for gap in gaps)
+        # Overlays and independent receipts may carry a historical "verified"
+        # status. They cannot grant current authority to a rejected proof.
+        for gap, reason in coverage_failures:
+            gap.status = "未补资料" if reason == "source_unproven" else "待验证"
+            if summary:
+                continue
+            gap.recovery_checks = [reason]
+            if gap.assessment_state and gap.assessment_state.validity == "current":
+                gap.assessment_state.validity = "stale"
+            if reason == "source_unproven":
+                gap.review_detail = "当前可见范围内无法完整核对原依据。"
+            else:
+                gap.review_reason = "conflicting_proofs" if reason == "conflict" else "missing_answer"
+                gap.review_detail = "历史核实依据已保留。" + {
+                    "scope_requirement": "缺少适用范围内的逐项业务依据。请核对原引文及上下文。",
+                    "requirement": "原引文未完整回答问题中的业务条件或操作。",
+                    "recovery": "请核对同一业务对象的服务端处理与异常回查依据。",
+                    "graph_inputs_changed": "业务路径或原依据版本发生变化，需核对当前来源。",
+                    "review_inputs_expanded": "原判断未覆盖当前关联的全部章节。",
+                    "quote_binding": "原引文与依据无法一一对应。",
+                    "conflict": "依据与当前业务条件存在冲突。",
+                    "insufficient_support": "原引文来自仅供参考的章节，不能单独证明本题。",
+                }.get(reason, "当前未通过完整性或业务覆盖检查。")
         open_count = closed = 0
         for module in modules:
             gaps = module_gaps[module.graph_key]

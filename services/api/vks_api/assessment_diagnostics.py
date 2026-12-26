@@ -247,7 +247,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
             return prepare(graphs, s, actor, pid, query, config)
         except DomainError as error:
             if error.code == "VKS_EVIDENCE_STALE":
-                gap.recovery_checks = ["evidence_changed"]
+                gap.recovery_checks = list(dict.fromkeys((*gap.recovery_checks, "evidence_changed")))
             raise
 
     try:
@@ -278,7 +278,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
                     graphs, s, actor, pid, aid, selection, record, gap.key, ref, prepared, config, diagnosis=diagnosis)
                 gap.recovery_diagnosis = diagnosis.get("recovery_diagnosis")
                 gap.verdict_comparisons = comparisons
-                gap.recovery_checks = reasons
+                gap.recovery_checks = list(dict.fromkeys((*reasons, *gap.recovery_checks)))
             else:
                 blocked = authority_block(s, tree, root, pid, aid, record, gap.key, ref)
             return blocked

@@ -9,8 +9,17 @@ from dataclasses import dataclass
 from datetime import date, time
 from typing import Literal
 
-from ._graph_timing import TIME_NAME, Timing, rule_binding, split_event, time_binding, timing_questions, with_condition
-from .graph_gap_rules import _ACTION, _PROCEDURE, Evidence, classify, conflicts_with_quotes, sentences
+from ._graph_timing import (
+    TIME_NAME,
+    WHEN,
+    Timing,
+    rule_binding,
+    split_event,
+    time_binding,
+    timing_questions,
+    with_condition,
+)
+from .graph_gap_rules import _ACTION, _PROCEDURE, _VERBS, Evidence, classify, conflicts_with_quotes, sentences
 
 # A quantity noun in a method question is the object of the operation. Only
 # explicit value requests (or standalone metric questions) require a number.
@@ -147,6 +156,7 @@ class Requirement:
     unit: str = ""
     scope: str = ""
     action: str = ""
+    deployment: str = ""
 
     def matches(self, text: str, fact: Evidence) -> bool:
         if self.kind == "timing":
@@ -160,14 +170,32 @@ class Requirement:
         return fact.business and _related(self.subject, text)
 
 
+def _timing_requirements(line):
+    if not WHEN.search(line):
+        return
+    deployment = context = ""
+    if request := _QUESTION_SCOPE.match(line):
+        deployment = request[1]
+        line = line[request.end():].lstrip(":")
+    # Keep enumerated objects under their shared timing predicate without
+    # joining independent questions or altering method and metric parsing.
+    if "、" in line and len(WHEN.findall(line)) == 1:
+        line = line.replace("、", "和")
+    for part in _PART.split(line):
+        for timing in timing_questions(part, context):
+            yield Requirement("timing", timing.subject, scope=timing.trigger, action=timing.action, deployment=deployment)
+        context = part
+
+
 def requirements(question):
-    parts = [_normalize(part) for line in sentences(question, include_questions=True) for part in _PART.split(line) if part]
+    parts = []
+    for line in sentences(question, include_questions=True):
+        yield from _timing_requirements(line)
+        parts.extend(_normalize(part) for part in _PART.split(line) if part)
     context = ""
     for part in parts:
         method = _PROCEDURE.search(part)
         asks = list(_ASK.finditer(part))
-        for timing in timing_questions(part, context):
-            yield Requirement("timing", timing.subject, scope=timing.trigger, action=timing.action)
         if method and method[0] != "何时":
             action = part[method.end() : asks[0].start() if asks else None]
             scope = part[: method.start()] or context
@@ -265,7 +293,12 @@ def specification_covered(question, quotes):
 # keeping the business object separate from generic system terminology.
 _FAILURE = re.compile(r"异常|失败|故障|超时|出错|报错|排障|中断")
 _VERIFY = re.compile(r"回查|回读|复查|核对|查验|重新查询|重新读取|核验|复核")
+_LOOKUP_OBJECT = re.compile(r"记录|明细|状态|结果|回执|轨迹|日志|流水|编号|原单|详情|批次|进度|凭证|余额|历史")
 _LOOKUP = re.compile(_VERIFY.pattern + r"|查询|读取|检查|检索")
+_LOOKUP_STEP = re.compile(
+    rf"(?:后|时)?(?:先|再|随后|立即)查(?:原|该|同一|本次|对应)(\w{{2,16}})(?:{_LOOKUP_OBJECT.pattern})"
+)
+_OPERATION_ONLY = re.compile(_VERBS + r"|处理|录入|编辑|删除|导入|导出|下载|审核|结转|转账|结算|入库|出库")
 _SERVER = re.compile(r"服务端|后端|服务器")
 _SERVER_ACTION = re.compile(r"提交|写入|落库|校验|回滚|更新|保存|删除|执行|查询|读取")
 _NON_ACTION = re.compile(r"禁止|不能|不得|无需|不必|不支持|无法|尚未|待补|未执行|不允许|不需要|未能|不再|不要|[未不]$")
@@ -299,7 +332,6 @@ def _server_validation(objects, propositions):
 
 _INCIDENT = re.compile(_FAILURE.pattern + r"|无法(?:发送|提交|执行|保存|写入|读取)|未(?:恢复|完成|成功)")
 _UNSAFE = re.compile(r"禁止|不得|无需|不必|不要|不能|尚未|未能|不支持|不允许|不应|未实现|待确认|改进建议|计划|不再")
-_LOOKUP_OBJECT = re.compile(r"记录|明细|状态|结果|回执|轨迹|日志|流水|编号|原单|详情|批次|进度|凭证|余额|历史")
 
 
 def _same_record(text):
@@ -394,7 +426,16 @@ def _recovery_coverage(question, propositions, quotes, topic, diagnostics):
             failure = _INCIDENT.search(clause)
             if failure:
                 failure_seen = True
+                event = clause[:failure.start()]
                 clause = clause[failure.end():]
+                # A short imperative must identify both the incident and
+                # the original record locally, including the business object.
+                if (step := _LOOKUP_STEP.fullmatch(clause)) and (
+                    not _NON_ACTION.search(event) and not _UNSAFE.search(event)
+                    and (not event or _OPERATION_ONLY.fullmatch(event) or _related(subject, event))
+                    and _related(subject, step[1])
+                ):
+                    recovery = True
             if not failure_seen:
                 continue
             for action in _LOOKUP.finditer(clause):
@@ -487,14 +528,16 @@ def coverage_issue(question, quotes, *, topic=None, diagnostics=None, missing=""
         return "non_business"
     timings = [need for need in needs if need.kind == "timing"]
     scoped = list(_scope_needs(missing, timings))
-    if scoped or timings:
+    deployment, comparisons = _question_constraints(question, needs)
+    if scoped or timings or deployment or comparisons:
         clauses = list(_clauses(quotes))
         unmet = set()
         scope_ok = _scope_covered(scoped, clauses, unmet)
         timing_ok = _timings_covered(timings, scoped, clauses, unmet)
-        if not (scope_ok and timing_ok) or (
+        answers = _scoped_facts_supported(deployment, needs, clauses) and _comparisons_supported(comparisons, clauses)
+        if not (scope_ok and timing_ok and answers) or (
             (passages or quote_positions is not None)
-            and not _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote_positions)
+            and not _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote_positions, comparisons)
         ):
             if diagnostics is not None and unmet:
                 # Only labels from the authorized gap, in the order requested.
@@ -502,9 +545,9 @@ def coverage_issue(question, quotes, *, topic=None, diagnostics=None, missing=""
                 if labels:
                     diagnostics["missing_scope_requirements"] = list(labels)
                     diagnostics["missing_scope_indexes"] = [
-                        i for i, need in enumerate(scoped, 1) if need in unmet and need.name
+                        i for i, need in _scope_positions(scoped) if need in unmet and need.name
                     ]
-            return "scope_requirement" if scoped else "requirement"
+            return "scope_requirement" if scoped or deployment else "requirement"
     return None
 
 
@@ -512,7 +555,7 @@ def scope_labels(question, missing, indexes):
     """Reconstruct labels from the authorized question, never from stored model text."""
     timings = [need for need in requirements(question) if need.kind == "timing"]
     return list(dict.fromkeys(
-        need.name for i, need in enumerate(_scope_needs(missing, timings), 1) if need.name and i in indexes
+        need.name for i, need in _scope_positions(_scope_needs(missing, timings)) if need.name and i in indexes
     ))
 
 
@@ -602,9 +645,20 @@ def fact_issue(fact, quote):
 
 
 _SCOPE_NOUN = re.compile(r"项目|租户|环境|实例|站点|部署")
-_DEPLOYMENT = re.compile(rf"(?:本|该|当前|目标|指定|实际)({_SCOPE_NOUN.pattern})(?:实际)?的?")
+_DEPLOYMENT = re.compile(rf"(?:本|该|当前|目标|指定|实际)({_SCOPE_NOUN.pattern})(?:实际)?(?:[中内](?=各|每))?的?")
+# A request for a specific deployment is a constraint. An unspecified
+# deployment in a source does not identify the one under review.
+_REQUEST_SCOPE = re.compile(rf"(?:本|该|当前|目标|指定|实际|具体|特定)({_SCOPE_NOUN.pattern})(?:实际)?(?:[中内](?=各|每))?的?")
+_QUESTION_SCOPE = re.compile(rf"^(?:请问)?(?:在|对于|针对|就)?{_REQUEST_SCOPE.pattern}")
+# Remove only the reporting wrapper of an enumerated request. A condition
+# embedded in a facet, such as an unconfirmed order, belongs to the facet.
+_UNCOVERED = re.compile(
+    r"^(?:尚未|仍未|暂未|还未|未)(?:提供|说明|给出)|"
+    r"(?:(?:尚未|仍未|暂未|还未|未)(?:(?:纳入|覆盖|收录)(?:本|当前|现有)?(?:图谱|知识库|证据|文档|资料)*"
+    r"|提供|明确|说明|给出|(?:逐项|逐一)?(?:验证|确认))|待确认|待核实|待验证)$"
+)
 _UNPROVEN = re.compile(
-    r"未(?:提供|明确|说明|确定|给出|披露|确认|知|配置|设置|定)|尚缺|缺少|待(?:补|确认|定|核实|验证)|"
+    r"未(?:提供|明确|说明|确定|给出|披露|确认|知|配置|设置|定)|尚缺|缺少|待(?:补|确认|定|核(?:实|查|验|对|$|(?=[,、]))|验证)|"
     r"无法(?:确定|确认)|不能证明|尚未|仅供参考|不详|暂无|不适用|是否|什么|如何|何时|示例|举例|"
     r"暂缺|待完善|参见|详见|另见|见附件|占位|tbd|todo|并非|并不适用|未生效|无关|不属于"
 )
@@ -623,8 +677,14 @@ _RULE_NOTE = re.compile(
     r"(?:补充|确认|明确|确定|制定|编写|完善|讨论|核实|说明|维护|核对|审批|更新)(?:中|完毕)?$"
 )
 _ASSIGNMENT = re.compile(r"^(?:[:=]|为|是|采用|使用|设为|设置为|配置为|执行|指向|包括|包含|要求)+")
+_ABSENT_VALUE = re.compile(
+    r"(?:仍|尚|还|暂|均)?(?:未能?|未曾|没有|不曾)(?:实际|现场|正式)?"
+    r"(?:执行|发生|验证|核对|检查|核实|测试|完成|进行|实施|操作|运行|验收|记录)(?:过|成功)?"
+    r"|(?:一般|通用|常规)(?:规则|说明|描述|流程|要求)"
+)
 _RULE_NAME = re.compile(r"(.{2,})(?:规则|策略|条件)$")
-_FACET_NAME = re.compile(r"(.{2,}?)(?:统计口径|口径|触发规则|生成规则|生效规则|规则|条件|范围|策略|方式)$")
+_EVENT_RULE = re.compile(r"(触发|生成|生效)(?:规则|条件|策略)$")
+_FACET_NAME = re.compile(r"(.{2,}?)(?:统计口径|口径|(?:触发|生成|生效)?(?:规则|条件|策略)|范围|方式)$")
 
 
 _EDGE = "。；;！？!?\n\r"
@@ -640,7 +700,7 @@ def _whole_statement(passage, start, quote):
     )
 
 
-def _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote_positions):
+def _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote_positions, comparisons):
     """The caller has already bound the quotes. Context may veto but never supply proof."""
     if quote_positions is not None:
         if not isinstance(quote_positions, (tuple, list)) or len(quote_positions) != len(quotes):
@@ -669,7 +729,7 @@ def _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote
     complete = clauses + list(_clauses(passages))
     scope_ok = _scope_covered(scoped, complete, unmet)
     timing_ok = _timings_covered(timings, scoped, complete, unmet)
-    return scope_ok and timing_ok
+    return scope_ok and timing_ok and _comparisons_supported(comparisons, complete)
 
 
 def _clauses(quotes):
@@ -683,9 +743,12 @@ def _clauses(quotes):
             if (fragment.topic or non_fact(fragment.original) or _OBSERVATION.search(fragment.normalized)
                     or _UNPROVEN.search(fragment.normalized) or _QUALIFICATION.search(fragment.normalized)):
                 continue
+            parts = re.split(r"[,、]", fragment.normalized)
+            if any(_ABSENT_VALUE.fullmatch(part) for part in parts):
+                continue
             scope = ""
             previous = ""
-            for part in re.split(r"[,、]", fragment.normalized):
+            for part in parts:
                 if _SCOPE_NOUN.search(part):
                     label = _DEPLOYMENT.search(part)
                     previous = ""
@@ -706,6 +769,68 @@ def _clauses(quotes):
                     previous = part
                 else:
                     previous = ""
+
+
+_COMPARE_QUESTION = re.compile(
+    r"(?:(?:是否|是不是)(?:保持|完全)?(?:一致|相同|相符|相等|不同)|"
+    r"(?:一致|相同|相符|相等|不同)吗|(?:是否存在|有无|是否有)差异)$"
+)
+_COMPARE_RESULT = re.compile(
+    r"(?:(?:完全|保持)?(?:一致|相同|相符|相等)|无差异|没有差异|"
+    r"(?P<negative>不(?:完全)?(?:一致|相同|相符|相等)|不同|有差异|存在差异))$"
+)
+
+
+def _pair(text):
+    sides = re.split(r"以及|与|和|跟|及", text.replace("的", ""))
+    if len(sides) == 2 and all(sides):
+        # A shared trailing attribute may also be repeated on both sides.
+        for facet in ("统计口径", "查询范围", "统计范围", "范围", "口径", "结果", "数量", "状态", "金额"):
+            if all(word.endswith(facet) and len(word) > len(facet) for word in sides):
+                sides[0] = sides[0][:-len(facet)]
+                break
+        return tuple(sides)
+
+
+def _question_constraints(question, needs):
+    # A procedure can be documented independently of the deployment.
+    # Facts and measurements about a named deployment cannot.
+    deployment, comparisons = "", []
+    factual = any(n.kind in {"business", "measure"} for n in needs)
+    for line in sentences(question, include_questions=True):
+        scope = ""
+        if request := _QUESTION_SCOPE.match(line):
+            scope = request[1]
+            line = line[request.end():].lstrip(",:")
+            if factual:
+                deployment = scope
+        if match := _COMPARE_QUESTION.search(line):
+            subject = line[:match.start()]
+            if not _PROCEDURE.search(subject) and (pair := _pair(subject)):
+                comparisons.append((scope, pair))
+    return deployment, comparisons
+
+
+def _scoped_facts_supported(deployment, needs, clauses):
+    if not deployment:
+        return True
+    facts = [(part, classify(part)) for scope, part, _ in clauses if scope == deployment]
+    return all(requirement_supported(need, facts) for need in needs if need.kind in {"business", "measure"})
+
+
+def _comparisons_supported(comparisons, clauses):
+    # Neither advice to compare nor a possible discrepancy is an outcome.
+    # Require one definite answer about the same two objects in one clause.
+    for deployment, pair in comparisons:
+        answers = set()
+        for scope, part, _ in clauses:
+            if deployment and scope != deployment:
+                continue
+            if (match := _COMPARE_RESULT.search(part)) and _pair(part[:match.start()]) in (pair, pair[::-1]):
+                answers.add(bool(match["negative"]))
+        if len(answers) != 1:
+            return False
+    return True
 
 
 def _scoped_clauses(quotes):
@@ -748,14 +873,26 @@ def _scope_value(need, part):
         if need not in part:
             # A rule can be expressed as a constraint without the word "rule".
             return part.startswith(rule[1]) and bool(_RULE_ACTION.search(part))
+    if "与" in need:
+        # Conjunction variants do not change either endpoint or the direction.
+        left, _, right = need.partition("与")
+        if part.startswith(left + "和" + right):
+            part = need + part[len(need):]
     if not part.startswith(need):
         return False
     tail = part[len(need):]
     value = _ASSIGNMENT.sub("", tail)
-    if (not value or value == need
+    if (not value or value == need or _ABSENT_VALUE.fullmatch(value)
             or re.fullmatch(r"无|空|无值|空白|错误|暂无|缺失|未定|未知|无数据|无内容|null|none|n/?a", value)
             or re.match(r"^(?:说明|示例|文档|标题|附件|如下|待|见|参考|详情|目录|[^\w/])", value)):
         return False
+    if "与" in need:
+        # A status or a generic claim that a mapping exists cannot supply
+        # the key or the actual relationship between two fields.
+        return not re.search(r"未|不|无|禁止|取消|失败|错误|待补", value) and bool(re.fullmatch(
+            r"(?:按|根据|通过|以).{2,48}(?:关联|映射|绑定|匹配|对照|对应)|"
+            r".{2,32}(?:对应|映射至|映射到|取自|绑定到|=|→).{2,32}", value
+        ))
     if rule and need.endswith("规则"):
         # Naming the editor or the document status is not an operative rule.
         return bool(_RULE_ACTION.search(tail) or _ACTION.match(value))
@@ -768,26 +905,59 @@ class _ScopeNeed:
     name: str
     subject: str = ""
     action: str = ""
+    trigger: str = ""
+    slots: int = 1
+
+
+def _scope_positions(scoped):
+    # Persisted diagnostics address the original list positions. When two
+    # operands form one relation, either old position denotes that relation.
+    index = 0
+    for need in scoped:
+        for _ in range(need.slots):
+            index += 1
+            yield index, need
+
+
+_RELATION = re.compile(r".+的(?:映射|对应关系|关联关系|绑定关系|对照关系)$")
+
+
+def _scope_items(text):
+    """Keep the endpoints of an explicit relation together, not two independent attributes."""
+    items = re.split(r"([、，,。；;]|以及|和|与|及)", text)
+    i = 0
+    while i < len(items):
+        left = items[i]
+        if (left and i + 2 < len(items) and items[i + 1] in {"与", "和"}
+                and not (_FACET_NAME.fullmatch(left) or TIME_NAME.fullmatch(left))
+                and not _REQUEST_SCOPE.search(items[i + 2])
+                and _RELATION.fullmatch(_UNCOVERED.sub("", items[i + 2]))):
+            yield left + "与" + items[i + 2], 2
+            i += 3
+        else:
+            yield left, 1
+            i += 1
 
 
 def _scope_needs(missing, timings):
     missing = re.sub(r"\s+", "", missing.casefold())
-    label = _DEPLOYMENT.search(missing)
+    label = _REQUEST_SCOPE.search(missing)
     if not label:
         return
     scope, owner = label[1], ""
     checked = False
     last_facet = ""
-    for item in re.split(r"([、，,。；;]|以及|和|与|及)", missing[label.end():]):
+    for item, slots in _scope_items(missing[label.end():]):
         if item in {"。", "；", ";"}:
             owner = last_facet = ""
             continue
         if re.fullmatch(r"[、，,]|以及|和|与|及", item):
             continue
-        if next_label := _DEPLOYMENT.search(item):
+        if next_label := _REQUEST_SCOPE.search(item):
             scope, owner, last_facet = next_label[1], "", ""
             item = item[next_label.end():]
-        name = re.sub(r"对应|具体|实际|明确|相关|的", "", item.strip("：:？?"))
+        item = _UNCOVERED.sub("", item)
+        name = re.sub(r"对应(?!关系)|具体|实际|明确|相关|的", "", item.strip("：:？?"))
         if not name:
             continue
         checked = True
@@ -806,7 +976,9 @@ def _scope_needs(missing, timings):
             suffix = name[len(subject):]
             owner = subject if suffix != last_facet else ""
             last_facet = suffix
-            yield _ScopeNeed(scope, name, subject)
+            triggers = {t.scope for t in timings if t.subject == subject and t.scope}
+            yield _ScopeNeed(scope, name, subject, slots=slots,
+                             trigger=next(iter(triggers)) if len(triggers) == 1 else "")
     if not checked:
         yield _ScopeNeed(scope, "")
 
@@ -823,33 +995,51 @@ def _binding(timing, part, previous):
     return None
 
 
-_DENIAL = re.compile(r"不允许|禁止|不得|不能|不会|不再|不应|不")
+_DENIAL = re.compile(r"不允许|禁止|不得|不能|不会|不再|不应|不|未能|未|没有")
 
 
 def _unique_binding(timing, deployment, clauses, *, rule=False):
     """An explicit denial is a veto only for the same bound event and outcome."""
     affirmed, denied = set(), set()
+    bind = rule_binding if rule else _binding
     for scope, part, previous in clauses:
         if deployment and scope != deployment:
             continue
-        value = rule_binding(timing, part) if rule else _binding(timing, part, previous)
+        value = bind(timing, part, previous)
         if value is not None:
             affirmed.add(value)
         elif negative := _DENIAL.search(part):
             # Removing a negation is only used to compare a counterclaim,
             # never to derive supporting evidence. Keep the trigger intact.
             positive = part[:negative.start()] + part[negative.end():]
-            value = rule_binding(timing, positive) if rule else _binding(timing, positive, previous)
+            value = bind(timing, positive, previous)
             if value and (not value[0] or value[0] in part or value[0] == previous):
                 denied.add(value)
-    if len(affirmed) == 1 and not affirmed.intersection(denied):
-        return next(iter(affirmed))
-    return None
+    if len(affirmed) != 1 or affirmed.intersection(denied):
+        return None
+    result = next(iter(affirmed))
+    if rule:
+        # A denial of the action itself also denies its immediate variant.
+        # Preserve the event and the object. A different trigger is unrelated.
+        for event, (action, delay) in denied:
+            if ((timing.trigger or event == result[0]) and action == result[1][0]
+                    and (not delay or delay == result[1][1])):
+                return None
+    return result
 
 
 def _scope_supported(need, clauses):
     if not need.name:
         return False
+    if rule := _EVENT_RULE.search(need.name):
+        result = _unique_binding(Timing(need.subject, "可见", need.trigger), need.scope, clauses, rule=True)
+        if result is not None:
+            _, (outcome, _) = result
+            return rule[1] == "触发" or outcome == rule[1]
+        # With no timing request, the named rule may instead establish
+        # a procedural constraint, such as a required validation step.
+        if need.trigger:
+            return False
     if need.action:
         return _unique_binding(Timing(need.subject, need.action), need.scope, clauses) is not None
     parts = (part for scope, part, _ in clauses if scope == need.scope)
@@ -883,14 +1073,17 @@ def _timings_covered(timings, scoped, clauses, unmet=None):
     for need in timings:
         related = [s for s in scoped if s.subject == need.subject]
         scopes = {s.scope for s in related}
-        if scoped and len(scopes) != 1:
+        if scoped and (len(scopes) != 1 or (need.deployment and need.deployment not in scopes)):
             covered = False
+            if unmet is not None:
+                unmet.update(related)
             continue
-        deployment = next(iter(scopes), "")
+        deployment = need.deployment or next(iter(scopes), "")
         if need.scope:
             required.add((deployment, need.scope))
         actions = {s.action for s in related if s.action} if need.action == "可见" else set()
-        use_rule = need.action == "可见" and any(s.name.endswith("规则") for s in related)
+        rules = {s for s in related if s.name.endswith("规则") or _EVENT_RULE.search(s.name)}
+        use_rule = need.action == "可见" and bool(rules)
         for action in actions or {need.action}:
             timing = Timing(need.subject, action, need.scope)
             rule = use_rule and not actions
@@ -898,7 +1091,7 @@ def _timings_covered(timings, scoped, clauses, unmet=None):
             if value is None:
                 covered = False
                 if unmet is not None:
-                    unmet.update(s for s in related if s.action == action or (rule and s.name.endswith("规则")))
+                    unmet.update(s for s in related if s.action == action or (rule and s in rules))
             elif value[0]:
                 established.add((deployment, need.scope))
     return covered and required <= established

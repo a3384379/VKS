@@ -125,3 +125,42 @@ def inheritance_view(before, after):
     if steps == after.steps:
         return after
     return after.model_copy(update={"steps": steps})
+
+
+def inherited_observations(graph, gap, context, extra, evidence):
+    """Reapply the writer's observation checks to the stored decision's input boundary.
+
+    Only fully visible, attached step measurements can be left out of an earlier
+    decision. Keep the actual graph for permission, proof and contradiction checks.
+    """
+    from .graph_review_policy import annotations
+
+    if not extra:
+        return True
+    attached = {entry.get("evidence_key") for entry in annotations(context)}
+    if not extra <= attached or not extra <= evidence.keys():
+        return False
+    for ref in graph.evidence:
+        if ref.key in extra and (ref.claim != evidence[ref.key].claim
+                                 or ref.section_revision_id != evidence[ref.key].section_revision_id):
+            return False
+    steps = []
+    for step in graph.steps:
+        if extra.isdisjoint(step.evidence_keys):
+            steps.append(step)
+            continue
+        keys = [k for k in step.evidence_keys if k not in extra]
+        if not keys:
+            return False
+        steps.append(step.model_copy(update={
+            "knowledge": [entry for entry in step.knowledge if entry.evidence_key not in extra],
+            "evidence_keys": keys,
+        }))
+    boundary = graph.model_copy(update={
+        "steps": steps, "evidence": [r for r in graph.evidence if r.key not in extra],
+    })
+    checked = inheritance_view(boundary, graph)
+    if checked is graph:
+        return False
+    _, inputs = ReviewContext(checked).scope(gap)
+    return extra.isdisjoint(inputs)

@@ -55,12 +55,13 @@ def _stale():
     return DomainError("VKS_EVIDENCE_STALE", "图谱问题、引文或评估配置已有变化，请重新判断", 412)
 
 
-def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key):
+def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key, validate=None):
+    """Validate writes with the same visible named graph used to authorize the question."""
     cache = s.info.setdefault("vks_maintenance_graphs", {}) if s.info.get("vks_read_only") else {}
-    key = (actor, pid, graph_release_id, graph_key)
+    key = (actor, pid, graph_release_id, graph_key, validate is not None)
     if key not in cache:
         graphs = BusinessGraphService(service)
-        result = GraphSupplements(graphs)._graph(s, actor, pid, graph_release_id, graph_key)
+        result = GraphSupplements(graphs)._graph(s, actor, pid, graph_release_id, graph_key, contexts=validate is not None)
         if result and (selection := graphs._selected_graphs(s, actor, pid, str(graph_release_id), None)):
             # project_gaps only knows the text-derived fallback. Edited and newly
             # created questions can have a different permanent ID in this snapshot.
@@ -127,6 +128,8 @@ def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key)
         )
     if not supporting:
         raise _missing()
+    if validate is not None:
+        validate(gap, data)
     return gap, sorted(supporting, key=canonical)
 
 
@@ -478,7 +481,7 @@ def _receipt_revisions(record):
     }
 
 
-def _receipt_question(service, s, actor, pid, record):
+def _receipt_question(service, s, actor, pid, record, validate=None):
     receipt = record["receipt"]
     try:
         return graph_question(
@@ -489,6 +492,7 @@ def _receipt_question(service, s, actor, pid, record):
             record["graph_release_id"],
             receipt["subject"]["graph_key"],
             receipt["subject"]["gap_key"],
+            validate,
         )
     except DomainError as error:
         if error.code in {"VKS_NOT_FOUND", "VKS_TARGET_UNAVAILABLE", "VKS_SAVED_SCOPE_REQUIRED", "VKS_FORBIDDEN"}:
@@ -518,21 +522,34 @@ def input_revisions(service, s, actor, pid, assessment_id):
     return _authorize_receipt_inputs(service, s, actor, pid, record)
 
 
-def _project_receipt(service, s, actor, pid, assessment_id, *, mapped=None, reasons=None):
+def _project_receipt(service, s, actor, pid, assessment_id, *, mapped=None, reasons=None, for_write=False):
     from .business_graph_gap_ai import gap_model_config
 
     record = _stored_receipt(service, s, actor, pid, assessment_id)
     receipt = record["receipt"]
     _authorize_receipt_inputs(service, s, actor, pid, record)
-    gap, supporting = _receipt_question(service, s, actor, pid, record)
+    if for_write:
+        if (receipt["validity"] != "current" or receipt["origin"] not in {"service_model", "external_agent"}
+                or receipt["answerability"] != "answerable"):
+            raise _stale()
+        effective = []
+        replacements = _current_refs(service, s, actor, pid, record["used_evidence"], effective=effective)
+
+        def authorize(gap, named):
+            _check_write_authority(service, s, actor, pid, record, gap, named, effective)
+
+        gap, supporting = _receipt_question(service, s, actor, pid, record, authorize)
+    else:
+        gap, supporting = _receipt_question(service, s, actor, pid, record)
     # An assessment can fail several independent guards. Preserve the original
     # receipt and report only coarse causes, never model settings or source IDs.
     failures = []
     if _question_fingerprint(gap, supporting) != record["question"]:
         failures.append("assessment_input_changed")
-    replacements = _current_refs(
-        service, s, actor, pid, record["used_evidence"], failures=failures, collect_all=mapped is not None,
-    )
+    if not for_write:
+        replacements = _current_refs(
+            service, s, actor, pid, record["used_evidence"], failures=failures, collect_all=mapped is not None,
+        )
     if mapped is not None:
         mapped.extend(replacements)
     if receipt["origin"] == "service_model":
@@ -559,30 +576,30 @@ def read_assessment(service, actor, pid, assessment_id):
         return _project_receipt(service, s, actor, pid, assessment_id)
 
 
-def _check_write_authority(service, s, actor, pid, receipt):
+def _check_write_authority(service, s, actor, pid, saved, gap, named, effective):
     """Recheck at document planning and apply, including after another batch item."""
     from .assessment_inheritance import _latest_pin, review_index, review_pins
+    from .maintenance_evidence import validate_named_answer, validate_prepared_answer
 
+    receipt = saved["receipt"]
     rid = receipt["assessment_id"]
     graph, key = (receipt["subject"][field] for field in ("graph_key", "gap_key"))
     if not _latest_pin(s, pid, graph, key, {"assessment_id": rid}):
         raise _stale()
-    saved = _stored_receipt(service, s, actor, pid, rid)
     aid = saved["input_scope"].get("analysis_set_id")
-    if not aid:
-        return
     if receipt["origin"] == "service_model" and receipt["actor_id"] != actor.id:
         raise _stale()
     graphs = BusinessGraphService(service)
-    selected = graphs._selected_graphs(s, actor, pid, None, aid)
+    selected = graphs._selected_graphs(s, actor, pid, None, aid) if aid else None
     if not selected:
+        if not validate_named_answer(service, s, actor, pid, gap, saved, effective, named):
+            raise _stale()
         return
     tree, root = selected
     ref = tree.find(pid, root, "graphs", graph)
     if not ref:
         raise _stale()
     record = tree.record(ref)
-    gap, _ = _receipt_question(service, s, actor, pid, saved)
     pin = review_pins(review_index(tree, pid, root), record).get("assessment_pins", {}).get(key)
     if (not gap.gap_id or record.get("gap_ids", {}).get(key) != gap.gap_id
             or key in record.get("gap_judgments", {}) or key in record.get("gap_invalidations", {})
@@ -598,8 +615,6 @@ def _check_write_authority(service, s, actor, pid, receipt):
         item = prepared[2].get(key)
         if not item or saved.get("review_context") != context_hash(item, gap.gap_id, prepared[0][key][:3]):
             raise _stale()
-        effective = []
-        _current_refs(service, s, actor, pid, saved["used_evidence"], effective=effective)
         index = prepared[3][key]
         for name, pos in index.inputs.items():
             if pos >= len(effective):
@@ -609,18 +624,16 @@ def _check_write_authority(service, s, actor, pid, receipt):
                     or (source["document_revision_id"], source.get("section_revision_id")) != index.revisions[name]
                     or source.get("quote") != index.excerpts[pos]):
                 raise _stale()
+        if not validate_prepared_answer(service, s, actor, pid, gap, saved, effective, prepared):
+            raise _stale()
+    elif not validate_named_answer(service, s, actor, pid, gap, saved, effective, named):
+        raise _stale()
 
 
 def require_current_assessment(service, s, actor, pid, assessment_id, *, target=None, current=True):
-    receipt = _project_receipt(service, s, actor, pid, assessment_id)
-    if current and (
-        receipt["validity"] != "current"
-        or receipt["origin"] not in {"service_model", "external_agent"}
-        or receipt["answerability"] != "answerable"
-    ):
+    receipt = _project_receipt(service, s, actor, pid, assessment_id, for_write=current)
+    if current and receipt["validity"] != "current":
         raise _stale()
-    if current:
-        _check_write_authority(service, s, actor, pid, receipt)
     if target is not None:
         keys = ("document_revision_id", "section_revision_id", "content_sha256", "composite_content_fingerprint")
         if not any(all(ref.get(field) == target.get(field) for field in keys) for ref in receipt["evidence_refs"]):

@@ -499,6 +499,8 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
         pins = dict(review_pins(index, record).get("assessment_pins", {}))
         aligned = citations.get(module.graph_key, {})
         for gap in module.gaps:
+            if "source_unproven" in gap.recovery_checks:
+                continue
             state = gap.assessment_state
             if state and state.assessment_id:
                 rid = str(state.assessment_id)
@@ -512,7 +514,9 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
             elif gap.key in record.get("gap_judgments", {}):
                 pins.pop(gap.key, None)
         for gap in module.gaps:
-            if gap.status == "未补资料" and gap.key in record.get("gap_judgments", {}):
+            if "source_unproven" in gap.recovery_checks or (
+                gap.status == "未补资料" and gap.key in record.get("gap_judgments", {})
+            ):
                 continue
             statuses[gap.key] = gap.status
             invalidations.pop(gap.key, None)

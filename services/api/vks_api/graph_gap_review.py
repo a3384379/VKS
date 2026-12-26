@@ -24,15 +24,15 @@ from .business_graph_contracts import (
 )
 from .business_graph_gap_ai import evaluate_gap_materials, gap_model_config
 from .business_graph_overview import gap_overview
-from .business_graph_supplements import GraphSupplements
 from .business_graphs import graph_gap_key, missing, review_evidence
 from .chatgpt_plan import studio_plan
-from .graph_gap_rules import Rule, Witness, branch_conflicts, find_conflict, rejection
+from .graph_gap_rules import Rule, Witness, branch_conflicts, find_conflict
 from .graph_proofs import compact, proof_keys, proof_map
-from .graph_review_citations import CitationIndex, ReplyRejected, bound_quotes, proof_passages, quote_positions, resolve
+from .graph_review_citations import CitationIndex, ReplyRejected, bound_quotes, resolve
 from .graph_review_resume import claim, pause, plan, recovery_status
 from .graph_review_sources import aligned_sources, anchor_key
-from .graph_review_supplements import context_chapters, linked_materials
+from .graph_review_supplements import linked_materials
+from .graph_review_validation import cited_item, validate_answer
 from .models import Entity, Idempotency, Revision
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError
@@ -239,7 +239,7 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         raise missing()
     targets = {
         g.key for g in items.values()
-        if g.gap_id in form.gap_ids or not form.gap_ids and g.status != "已核实" and not (
+        if g.gap_id in form.gap_ids or not form.gap_ids and g.status != "已核实" and not g.recovery_checks and not (
             g.status == "待补资料" and record.get("gap_judgments", {}).get(g.key, {}).get("answerability") == "insufficient"
         )
     }
@@ -254,20 +254,41 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
     moved = aligned_sources(graphs, s, actor, pid, choices, candidates) if candidates else {}
     current.update(moved)
     target_kinds = {g.key: g.target_kind for g in items.values()}
+    source_context, source_problems, blockers = {}, {}, {}
     linked, blocked, unresolved = linked_materials(
         graphs, s, actor, pid, graph, targets, choices, config, record, current,
+        source_context=source_context, source_problems=source_problems,
     ) if targets else ({}, set(), set())
+    if not form.gap_ids:
+        # A declined historical proof can be skipped without a new charge.
+        # An unreadable proof must still produce a permission failure when
+        # there is no independent work; never report a successful empty batch.
+        blocked.update(g.key for g in items.values() if "source_unproven" in g.recovery_checks)
     for key in unresolved:
         stale.add(key)
-        problems[key] = "无法完整核对补充资料的问题、页面及子章节，请检查原关联和当前适用范围。"
+        blockers[key] = "unresolved_association"
+        problems[key] = source_problems.get(key) or "无法完整核对补充资料的问题、页面及子章节，请检查原关联和当前适用范围。"
     blocked.update(unresolved)
     changed = set()
     readable = review_evidence(graphs, s, actor, pid, choices, record, current, changed=changed)
     selected_ids = set(choices.values())
+    # A note can prove continuity for one question only. Never add these
+    # aliases to the graph-wide moved set or a sibling could use the note.
+    notes_by_key = {}
+    if candidates.keys() - moved.keys():
+        from .graph_review_notes import review_note_inputs
+
+        for gap in graph.gaps:
+            key = graph_gap_key(form.graph_key, gap)
+            if key not in targets or key in blocked:
+                continue
+            missing_refs = {n: candidates[n] for n in scopes[key][1] if n in candidates and n not in moved}
+            if missing_refs:
+                notes_by_key[key] = review_note_inputs(graphs, s, actor, pid, aid, choices, graph, gap, missing_refs)
     for key in targets:
         prior = record.get("gap_judgments", {}).get(key, {})
         linked_keys = {citation.key for citation, _ in linked.get(key, ())}
-        anchors = {anchor_key(key, k) for k in current}
+        anchors = {anchor_key(key, k) for k in current.keys() | notes_by_key.get(key, {}).keys()}
         linked_keys.update(anchors)
         for ref in prior.get("supplements", ()):
             # A newer readable graph input must not bypass a hidden review anchor.
@@ -290,16 +311,23 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         if any(k not in loaded[4].evidence for k in keys):
             blocked.add(key)
             continue
-        outdated = [k for k in keys if k not in current]
+        notes = notes_by_key.get(key, {})
+        outdated = [k for k in keys if k not in current and k not in notes]
         if outdated:
             stale.add(key)
+            blockers[key] = "outdated_reference"
             problems[key] = "需核对当前版本的引用 " + "、".join(outdated[:6]) + "，请在编辑稿检查旧引文与章节。"
             continue
         conflict = next((edge.key for edge in paths.paths.get(gap.target_key, ()) if edge.key in conflicts), None)
         if conflict:
             problems[key] = f"请先处理核实路径上的条件分支冲突 {conflict}。"
             continue
-        from .graph_review_policy import contains_excluded, noisy_annotation, optional_annotations, prune_annotations
+        from .graph_review_policy import (
+            annotation_exclusion,
+            contains_excluded,
+            optional_annotations,
+            prune_annotations,
+        )
 
         required = set(gap.evidence_keys) | set(proof_keys(proofs.get(key)))
         required.update(record.get("gap_judgments", {}).get(key, {}).get("members", ()))
@@ -308,22 +336,23 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         restricted = []
         index = CitationIndex()
         for k in keys:
-            ref = current[k]
+            ref = notes.get(k) or current[k]
             doc, section = (s.get(Revision, str(rid)) for rid in (ref.document_revision_id, ref.section_revision_id))
-            optional_note = k in optional and optional[k] == ref.claim
-            if not all(GraphSupplements._may_send(s, pid, row, config["allow_source"]) for row in (doc, section)):
-                if optional_note and (gap.evidence_keys or linked.get(key)):
-                    excluded[k] = ref.claim
-                    restricted.append(ref.claim)
-                    continue
-                problems[key] = f"当前模型策略禁止发送依据 {k}（{doc.name[:80]}），请核对资料策略。"
+            exclusion = annotation_exclusion(
+                s, pid, doc, section, ref, optional, context, allow_source=config["allow_source"],
+                independent=gap.evidence_keys or linked.get(key),
+            )
+            if exclusion == "blocked":
+                problems[key] = f"当前模型策略禁止发送依据 {k}，请核对资料策略。"
                 blocked.add(key)
                 break
-            if optional_note and noisy_annotation(ref.claim, context):
+            if exclusion:
                 excluded[k] = ref.claim
+                if exclusion == "restricted":
+                    restricted.append(ref.claim)
                 continue
             claim = ref.claim if k in gap.evidence_keys else None
-            if k in moved:
+            if k in moved or k in notes:
                 alias = anchor_key(key, k)
                 if alias in graph_keys:
                     raise DomainError("VKS_INVALID_EVIDENCE", "核实引用与图谱证据键重复", 422)
@@ -353,28 +382,26 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         )):
             blocked.add(key)
             continue
-        associated = {(str(c.document_revision_id), str(c.section_revision_id)) for c, _ in linked.get(key, ())}
-        pairs = dict.fromkeys(index.revisions.values())
-        if len(pairs) != len(index.excerpts):
+        context["target_kind"] = target_kinds[key]
+        item = cited_item(s, gap, context, index, linked.get(key, ()), source_context.get(key, ()))
+        if item is None:
             blocked.add(key)
             continue
-        restricted_ids = context_chapters(s, pairs, associated)
-        context["target_kind"] = target_kinds[key]
+        if notes:
+            held = {f"C{index.inputs[k] + 1}" for k in notes}
+            item["context_only"] = sorted(held.union(item.get("context_only", ())), key=lambda c: int(c[1:]))
+        if (key in source_context or notes) and len(item.get("context_only", ())) == len(index.excerpts):
+            stale.add(key)
+            blockers[key] = "note_only" if notes else "context_only"
+            problems[key] = ("当前可定位的章节仅供参考，其中的维护笔记不能代替独立的原始依据。" if notes else
+                             "原关联可定位，但业务范围已扩大，旧资料仅供参考，请补充当前范围的依据。")
+            continue
         citations[key] = index
-        requests[key] = {
-            "key": key,
-            "question": gap.question,
-            "target": context,
-            "missing": gap.missing_evidence,
-            "excerpts": index.excerpts,
-            "focus": index.focus,
-        }
-        if restricted_ids:
-            requests[key]["context_only"] = restricted_ids
+        requests[key] = dict(key=key, **item)
     if len(targets) == 1 and problems:
         key, message = next(iter(problems.items()))
         if key in stale:
-            raise DomainError("VKS_EVIDENCE_STALE", message, 412)
+            raise DomainError("VKS_EVIDENCE_STALE", message, 412, {"source_issue": blockers[key]})
         if key in blocked:
             raise DomainError("VKS_FORBIDDEN", message, 403)
         raise DomainError("VKS_STATE_CONFLICT", message, 409)
@@ -398,6 +425,7 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
     by_key = {gap.key: gap for gap in items.values()}
     for key in requests:
         refs = {k: current[k] for k in citations[key].inputs if k in current}
+        refs.update({k: ref for k, ref in notes_by_key.get(key, {}).items() if k in citations[key].inputs})
         dependencies[key] = (graph.title, graph.menu, graph.default_scenario_key, documents, refs,
                              semantic_prior(record, key, by_key[key]))
     return PreparedReview(dependencies, record, requests, citations, supplements, skipped)
@@ -1195,9 +1223,8 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             model_conflict = decision["answerability"] == "conflicting"
             if decision["answerability"] == "answerable":
                 diagnostics = {}
-                issue = rejection(item["question"], quotes, target={**item["target"], "menu": original[0][key][1].label},
-                                  missing=item["missing"], passages=proof_passages(item),
-                                  conflicts=pair, diagnostics=diagnostics, quote_positions=quote_positions(item, resolved))
+                issue = validate_answer(item, quotes, original[0][key][1].label, resolved,
+                                        conflicts=pair, diagnostics=diagnostics)
                 if issue == "conflict":
                     decision["answerability"] = "conflicting"
                     decision["reason"] = "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。"
