@@ -171,6 +171,48 @@ def eligible_citations(saved, built):
     return all(not quotes or f"C{i}" not in restricted for i, quotes in enumerate(selected, 1))
 
 
+def original_context(service, s, actor, pid, sources, passages, positions):
+    """Check the enclosing statements locally. Never send the expanded text to the model."""
+    if positions is None:
+        return passages, None
+    originals = list(passages)
+    offsets = {}
+    for chapter, _ in positions:
+        if chapter in offsets:
+            continue
+        source = sources[chapter]
+        span = source.get("source_span")
+        if not span:
+            # An unanchored legacy excerpt cannot disambiguate other occurrences.
+            return passages, None
+        doc, section = validate_evidence_ref(service, s, actor, pid, source)
+        content = (section or doc).content
+        if not passages[chapter] or content[span["start"]:span["end"]] != passages[chapter]:
+            raise _missing()
+        originals[chapter] = content
+        offsets[chapter] = span["start"]
+    return originals, [(chapter, offsets[chapter] + start) for chapter, start in positions]
+
+
+def receipt_positions(saved, passages):
+    """Use only a unique, previously validated item binding and exact occurrence."""
+    from .assessment_diagnostics import _selected_quotes
+
+    selected = _selected_quotes(saved)
+    if selected is None or len(selected) > len(passages):
+        return None
+    positions = {}
+    for chapter, group in enumerate(selected):
+        for quote in group:
+            passage = passages[chapter]
+            start = passage.find(quote)
+            if (saved["used_evidence"][chapter]["quote"] != passage or quote in positions
+                    or start < 0 or passage.find(quote, start + 1) >= 0):
+                return None
+            positions[quote] = (chapter, start)
+    return [positions[q["quote"]] for q in saved["receipt"]["quotes"]]
+
+
 def latest_for_reuse(service, s, actor, pid, aid, graph, gap):
     """Consult the newest receipt only. Never fall back through a tie or an unreadable result."""
     from sqlalchemy import select
@@ -277,5 +319,9 @@ def validate_document_receipt(service, s, actor, pid, aid, subject, gap, receipt
         texts = [r["quote"] for r in sources]
         texts.extend(s.get(Revision, str(visible[k].section_revision_id)).content for k in required)
         passages = proof_passages({"excerpts": texts, "context_only": restricted})
+    passages, positions = original_context(
+        service, s, actor, pid, saved["used_evidence"], passages, receipt_positions(saved, passages),
+    )
     return not rejection(question.question, [q["quote"] for q in receipt["quotes"]],
-                         missing=question.missing_evidence, target=target, passages=passages)
+                         missing=question.missing_evidence, target=target, passages=passages,
+                         quote_positions=positions)

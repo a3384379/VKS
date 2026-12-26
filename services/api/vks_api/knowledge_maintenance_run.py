@@ -13,7 +13,7 @@ from .document_change_sets import ChangeSetService
 from .document_embeds import document_embeds, may_have_embeds
 from .document_references import _index_data, _visible_endpoints, _visible_reference, body_hash
 from .documents import DocumentService
-from .graph_review_citations import ReplyRejected, proof_passages
+from .graph_review_citations import ReplyRejected, proof_passages, quote_positions
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
@@ -404,7 +404,7 @@ class MaintenanceExecutor:
             from .graph_gap_rules import rejection
             from .knowledge_assessments import _stored_receipt, same_model_material
             from .knowledge_evidence import persist_pack
-            from .maintenance_evidence import assemble, latest_for_reuse
+            from .maintenance_evidence import assemble, latest_for_reuse, original_context, receipt_positions
 
             search_id = pack_id
 
@@ -451,10 +451,18 @@ class MaintenanceExecutor:
                 self._record_step(_step("reevaluate", "skipped", code="GRAPH_RECOVERY_AVAILABLE"))
                 return None
 
-            def validate(verdict, quotes):
-                if verdict == "answerable" and rejection(
+            def validate(verdict, quotes, positions):
+                if verdict != "answerable":
+                    return
+                with self.reader.db() as session:
+                    passages, positions = original_context(
+                        self.service, session, actor, pid, [i["source"] for i in eligible],
+                        proof_passages(material), positions,
+                    )
+                if rejection(
                     material["question"], quotes, missing=material["missing"],
-                    target={**material["target"], "menu": menu}, passages=proof_passages(material),
+                    target={**material["target"], "menu": menu}, passages=passages,
+                    quote_positions=positions,
                 ):
                     raise ReplyRejected("insufficient_support", "引文未完整覆盖问题或与业务条件冲突")
 
@@ -475,7 +483,8 @@ class MaintenanceExecutor:
                         previous.get("validity") != "current" or previous.get("assessment_id") != current["assessment_id"]))):
                     self._record_step(_step("reevaluate", "waiting_input", code="ASSESSMENT_NOT_AUTHORITATIVE"))
                     return None
-                validate(current["answerability"], [q["quote"] for q in current["quotes"]])
+                validate(current["answerability"], [q["quote"] for q in current["quotes"]],
+                         receipt_positions(saved, proof_passages(material)))
                 rid = current["assessment_id"]
                 self._record_step(_step("assessment", assessment_id=rid), assessment_id=rid)
                 return current
@@ -516,7 +525,8 @@ class MaintenanceExecutor:
                                   sha(canonical([graph_key, identity_key])), checked_gap.gap_id, cursor),
                 structured=True,
             )[material["key"]]
-            validate(decision["answerability"], [q for _, _, q in decision["_resolved"]])
+            resolved = decision["_resolved"]
+            validate(decision["answerability"], [q for _, _, q in resolved], quote_positions(material, resolved))
             # Resolution already disambiguated identical passages. A single
             # source can support several distinct, non-overlapping facts.
             quotes = []

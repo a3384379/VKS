@@ -370,6 +370,23 @@ class ReceiptComparison(GraphRecord):
     evidence: list[ReceiptEvidenceCheck]
 
 
+class ChapterCoverage(GraphRecord):
+    full: int = 0
+    partial: int = 0
+    absent: int = 0
+    unproven: int = 0
+
+
+class RecoveryDiagnosis(GraphRecord):
+    primary_blocker: str | None
+    independent_blockers: list[str]
+    original_inputs: int
+    current_inputs: int
+    original_quotes: int
+    located_quotes: int | None
+    missing_scope_requirements: list[str]
+
+
 class VerdictComparison(GraphRecord):
     assessment_id: UUID
     graph_release_id: UUID
@@ -383,10 +400,13 @@ class VerdictComparison(GraphRecord):
     covered_inputs: int
     quote_count: int
     missing_quotes: list[int]
+    chapter_coverage: ChapterCoverage
+    quote_checks: list[Literal["located", "absent_chapter", "missing_span", "unproven"]]
     input_group: int = 0
 
 
 class GraphGapOverviewItem(GraphGapReview):
+    recovery_diagnosis: RecoveryDiagnosis | None = Field(default=None, exclude_if=lambda v: v is None)
     verdict_comparisons: list[VerdictComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
     recovery_checks: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     recovery_reason: Literal["later_receipt", "order_unproven"] | None = Field(default=None, exclude_if=lambda v: v is None)

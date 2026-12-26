@@ -29,7 +29,7 @@ from .business_graphs import graph_gap_key, missing, review_evidence
 from .chatgpt_plan import studio_plan
 from .graph_gap_rules import Rule, Witness, branch_conflicts, find_conflict, rejection
 from .graph_proofs import compact, proof_keys, proof_map
-from .graph_review_citations import CitationIndex, ReplyRejected, proof_passages, resolve
+from .graph_review_citations import CitationIndex, ReplyRejected, bound_quotes, proof_passages, quote_positions, resolve
 from .graph_review_resume import claim, pause, plan, recovery_status
 from .graph_review_sources import aligned_sources, anchor_key
 from .graph_review_supplements import context_chapters, linked_materials
@@ -480,7 +480,7 @@ class ReviewRun:
 
     def locate(self, identity, exc):
         # Only protocol IDs and server-controlled values may survive a replay.
-        fields = ("citation_issue", "selected_references", *_DIAGNOSTIC_FIELDS)
+        fields = ("citation_issue", "selected_references", "missing_scope_indexes", *_DIAGNOSTIC_FIELDS)
         self.diagnostics[identity] = {k: exc.details[k] for k in fields if k in exc.details}
 
     def diagnostic_fields(self, *, terminal=False):
@@ -626,6 +626,15 @@ def attach_operation_status(view, row, *, bindings=None):
             status.update(next_action="reload_scope", safe_to_retry=False)
     for field in ("citation_diagnostics", "gap_blockers"):
         values = {k: v for k, v in data.get(field, {}).items() if k in visible}
+        if field == "citation_diagnostics" and values:
+            from .graph_answer_coverage import scope_labels
+
+            questions = {g.gap_id: g for module in view.modules for g in module.gaps}
+            for identity, diagnostic in values.items():
+                gap = questions.get(identity)
+                if gap and (indexes := diagnostic.get("missing_scope_indexes")):
+                    labels = scope_labels(gap.question, gap.missing_evidence, indexes)
+                    values[identity] = {**diagnostic, "missing_scope_requirements": labels}
         if values:
             status[field] = values
 
@@ -1180,7 +1189,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
             item = requests[key]
             resolved = decision.pop("_resolved", None)
             if resolved is None:
-                resolved = resolve(item, quotes)
+                resolved = bound_quotes(item, index, decision) if recovered else resolve(item, quotes)
             members = index.members(resolved)
             pair = []
             model_conflict = decision["answerability"] == "conflicting"
@@ -1188,7 +1197,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
                 diagnostics = {}
                 issue = rejection(item["question"], quotes, target={**item["target"], "menu": original[0][key][1].label},
                                   missing=item["missing"], passages=proof_passages(item),
-                                  conflicts=pair, diagnostics=diagnostics)
+                                  conflicts=pair, diagnostics=diagnostics, quote_positions=quote_positions(item, resolved))
                 if issue == "conflict":
                     decision["answerability"] = "conflicting"
                     decision["reason"] = "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。"
@@ -1213,7 +1222,9 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
                     reason = diagnostics["coverage_issue"]
                     missing = [need.scope + need.subject for need in requirements(item["question"])
                                if reason == "requirement" and not requirement_supported(need, facts)]
-                    error.details["missing_requirements"] = missing or [_COVERAGE_MESSAGES[reason]]
+                    error.details["missing_requirements"] = (
+                        diagnostics.get("missing_scope_requirements") or missing or [_COVERAGE_MESSAGES[reason]]
+                    )
                     # When all focused originals are present, a failed coverage check
                     # describes the material set. Do not infer this from an unrelated
                     # model selection, a mismatched measurement or a prior proof.

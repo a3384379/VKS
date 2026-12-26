@@ -117,11 +117,12 @@ def recoverable(record, key):
             and key not in record.get("gap_judgments", {}) and key not in proof_map(record))
 
 
-def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnostics=None, comparisons=None):
+def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnostics=None, comparisons=None,
+                        diagnosis=None):
     """Follow only the uninterrupted archived decision. Never search past a newer verdict."""
     from .business_graph_generation import retained_gap_proofs, review_contexts
     from .graph_gap_rules import rejection
-    from .graph_review_citations import ReplyRejected, proof_passages, resolve
+    from .graph_review_citations import ReplyRejected, bound_quotes, proof_passages, quote_positions
     from .graph_review_history import HISTORY_LIMIT
     from .versioning.graphs import graph_revision
 
@@ -155,7 +156,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
         raise DomainError("VKS_VERSION_CONFLICT", "工作区图谱已变化，请重新读取", 412)
     tree, root = selected
     from .assessment_inheritance import review_index, review_pins
-    from .graph_review_comparison import assess_authority
+    from .graph_review_comparison import assess_authority, recovery_diagnosis
 
     if key in review_pins(review_index(tree, pid, root), record).get("assessment_pins", {}):
         return skip("pinned_receipt")
@@ -219,18 +220,24 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
            for g in chain[1:]):
         return skip("proof_changed")
     item = requests[key]
-    try:
-        if index.members(resolve(item, decision["quotes"])) != decision["members"]:
-            return skip("quote_binding")
-    except ReplyRejected:
-        return skip("quote_unresolved")
     details = {}
-    issue = rejection(item["question"], decision["quotes"], target={**item["target"], "menu": current.menu.label},
-                      passages=proof_passages(item), missing=item["missing"], diagnostics=details)
-    if comparisons is not None and (issue or blocked or extended or policy_changed):
-        skip("original_quotes_located")
-    if issue:
-        if details.get("coverage_issue"):
-            skip("missing_" + details["coverage_issue"])
-        return skip("conflict" if issue == "conflict" else "coverage")
-    return None if blocked or extended or policy_changed else dict(decision)
+    try:
+        resolved = bound_quotes(item, index, decision)
+    except ReplyRejected as exc:
+        skip("quote_binding" if exc.details["citation_issue"] == "quote_binding" else "quote_unresolved")
+    else:
+        details["located_quotes"] = len(resolved)
+        issue = rejection(item["question"], decision["quotes"], target={**item["target"], "menu": current.menu.label},
+                          passages=proof_passages(item), missing=item["missing"], diagnostics=details,
+                          quote_positions=quote_positions(item, resolved))
+        if not (issue or blocked or extended or policy_changed):
+            return dict(decision)
+        if comparisons is not None:
+            skip("original_quotes_located")
+        if issue:
+            if details.get("coverage_issue"):
+                skip("missing_" + details["coverage_issue"])
+            skip("conflict" if issue == "conflict" else "coverage")
+    if diagnosis is not None and diagnostics is not None:
+        diagnosis["recovery_diagnosis"] = recovery_diagnosis(diagnostics, decision, index, details)
+    return None

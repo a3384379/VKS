@@ -68,6 +68,7 @@ def test_independent_receipts_visible_only_after_authorization(x, monkeypatch):
 
     monkeypatch.setattr(comparison, "_stored_receipt", restricted)
     restricted_view = detail()
+    assert "recovery_diagnosis" not in restricted_view
     assert "verdict_comparisons" not in restricted_view and "recovery_reason" not in restricted_view
     assert not reconcile_reviews(x.s, project_id=x.pid, apply=True)["restored"]
 
@@ -169,12 +170,18 @@ def test_new_child_keeps_authorized_history_diagnostics_without_restoring(x, mon
     for _ in range(2):
         detail = data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": g["gap_id"]}))
         assert {"supplement", "original_quotes_located"} <= set(detail["recovery_checks"])
+        diagnosis = detail["recovery_diagnosis"]
+        assert diagnosis["primary_blocker"] == "supplement"
+        assert diagnosis["independent_blockers"] == ["supplement"]
+        assert diagnosis["original_inputs"] + 1 == diagnosis["current_inputs"]
+        assert diagnosis["original_quotes"] == diagnosis["located_quotes"] == 1
         assert (detail.get("recovery_reason") == "later_receipt") is later
         assert detail["status"] == "待验证"
     report = reconcile_reviews(x.s, compare=True)
     row = next(r for r in report["comparisons"] if r["gap_id"] == g["gap_id"])
     assert row["checks"] == detail["recovery_checks"]
     assert row["receipts"] == detail.get("verdict_comparisons", [])
+    assert row["recovery_diagnosis"] == diagnosis
     if later:
         result, = row["receipts"]
         assert not result["comparable"] and result["order"] == "later_receipt"

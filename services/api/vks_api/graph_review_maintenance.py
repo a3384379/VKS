@@ -117,17 +117,23 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy, *, audit=No
             return
         for key in group:
             if key not in prepared[2]:
+                # A mixed batch suppresses errors for skipped questions. Recover
+                # their precise, authorized error in a read-only single check.
+                if audit is not None and len(group) > 1:
+                    batch([key])
+                    continue
                 unavailable(key, "unavailable")
                 counts["unavailable"] += 1
                 continue
             try:
                 comparisons = [] if audit is not None else None
                 reasons = Counter()
+                diagnosis = {} if audit is not None else None
                 decision = historical_decision(graphs, s, actor, pid, form, prepared, key,
-                                               diagnostics=reasons, comparisons=comparisons)
+                                               diagnostics=reasons, comparisons=comparisons, diagnosis=diagnosis)
                 counts.update(reasons)
                 if audit is not None:
-                    _summarize(audit, counts, record, key, reasons, comparisons)
+                    _summarize(audit, counts, record, key, reasons, comparisons, **diagnosis)
             except DomainError as exc:
                 if audit is not None and exc.status in (403, 404, 409, 412, 422) and exc.code not in _STORAGE_ERRORS:
                     unavailable(key, exc.code)
@@ -144,13 +150,14 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy, *, audit=No
     return approved
 
 
-def _summarize(audit, counts, record, key, reasons, comparisons):
+def _summarize(audit, counts, record, key, reasons, comparisons, *, recovery_diagnosis=None):
     counts["receipts_checked"] += len(comparisons)
     counts["not_comparable"] += sum(not r.comparable for r in comparisons)
     counts["repeated_input_sets"] += sum(n > 1 for n in Counter(r.input_group for r in comparisons).values())
     counts["receipts_missing_quotes"] += sum(bool(r.missing_quotes) for r in comparisons)
     audit.append({"project_id": record["project_id"], "graph_key": record["graph_key"],
                   "gap_id": record["gap_ids"][key], "checks": list(reasons),
+                  **({"recovery_diagnosis": recovery_diagnosis.model_dump(mode="json")} if recovery_diagnosis else {}),
                   "receipts": [r.model_dump(mode="json") for r in comparisons]})
 
 
@@ -190,12 +197,16 @@ def _audit_active(graphs, s, actor, pid, aid, record, keys, counts, audit):
             try:
                 if key not in visible:
                     raise DomainError("VKS_TARGET_UNAVAILABLE", "原核实依据不可完整读取", 404)
+                if key not in prepared[2] and len(group) > 1:
+                    groups.append((key,))
+                    continue
+                diagnosis = {}
                 _, reasons, comparisons = active_checks(
-                    graphs, s, actor, pid, aid, selection, record, key, ref, prepared, config)
+                    graphs, s, actor, pid, aid, selection, record, key, ref, prepared, config, diagnosis=diagnosis)
                 counts["active_checked"] += 1
                 if reasons:
                     counts["active_disputed"] += 1
-                _summarize(audit, counts, record, key, reasons, comparisons)
+                _summarize(audit, counts, record, key, reasons, comparisons, **diagnosis)
             except (DomainError, KeyError, ValueError) as error:
                 code = getattr(error, "code", "invalid_binding")
                 if code in _STORAGE_ERRORS:

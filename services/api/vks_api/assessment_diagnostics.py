@@ -236,6 +236,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
     from .graph_review_recovery import historical_decision, recoverable
     from .knowledge_assessments import authorize_history_id
 
+    diagnosis = {}
     archived = gap.review_reason == "proof_changed" and gap.review_history
     service = graphs.links.service
     if not service._can(s, actor, pid, "knowledge:edit"):
@@ -274,7 +275,8 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
                 query = GapReview(analysis_set_id=aid, graph_key=form.graph_key, gap_ids=[form.gap_id])
                 prepared = prepare_visible(query, config)
                 blocked, reasons, comparisons = active_checks(
-                    graphs, s, actor, pid, aid, selection, record, gap.key, ref, prepared, config)
+                    graphs, s, actor, pid, aid, selection, record, gap.key, ref, prepared, config, diagnosis=diagnosis)
+                gap.recovery_diagnosis = diagnosis.get("recovery_diagnosis")
                 gap.verdict_comparisons = comparisons
                 gap.recovery_checks = reasons
             else:
@@ -295,11 +297,12 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
         reasons = Counter()
         comparisons = []
         historical_decision(graphs, s, actor, pid, query, prepared, gap.key, diagnostics=reasons,
-                            comparisons=comparisons)
+                            comparisons=comparisons, diagnosis=diagnosis)
         for result in comparisons:
             authorize_history_id(service, s, actor, pid, str(result.assessment_id))
         gap.verdict_comparisons = comparisons
         gap.recovery_checks = list(reasons)
+        gap.recovery_diagnosis = diagnosis.get("recovery_diagnosis")
         if comparisons and ("later_receipt" in reasons or "order_unproven" in reasons):
             return "later_receipt" if "later_receipt" in reasons else "order_unproven"
     except DomainError as exc:

@@ -9910,6 +9910,33 @@
         ],
         "title": "CaptionPreview"
       },
+      "ChapterCoverage": {
+        "properties": {
+          "full": {
+            "type": "integer",
+            "title": "Full",
+            "default": 0
+          },
+          "partial": {
+            "type": "integer",
+            "title": "Partial",
+            "default": 0
+          },
+          "absent": {
+            "type": "integer",
+            "title": "Absent",
+            "default": 0
+          },
+          "unproven": {
+            "type": "integer",
+            "title": "Unproven",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChapterCoverage"
+      },
       "ConflictSource": {
         "properties": {
           "text": {
@@ -13854,6 +13881,16 @@
               }
             ],
             "title": "Auto Updated"
+          },
+          "recovery_diagnosis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryDiagnosis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "verdict_comparisons": {
             "items": {
@@ -22865,6 +22902,70 @@
         ],
         "title": "ReceiptEvidenceCheck"
       },
+      "RecoveryDiagnosis": {
+        "properties": {
+          "primary_blocker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Blocker"
+          },
+          "independent_blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Independent Blockers"
+          },
+          "original_inputs": {
+            "type": "integer",
+            "title": "Original Inputs"
+          },
+          "current_inputs": {
+            "type": "integer",
+            "title": "Current Inputs"
+          },
+          "original_quotes": {
+            "type": "integer",
+            "title": "Original Quotes"
+          },
+          "located_quotes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Located Quotes"
+          },
+          "missing_scope_requirements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missing Scope Requirements"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "primary_blocker",
+          "independent_blockers",
+          "original_inputs",
+          "current_inputs",
+          "original_quotes",
+          "located_quotes",
+          "missing_scope_requirements"
+        ],
+        "title": "RecoveryDiagnosis"
+      },
       "Reference": {
         "properties": {
           "document_revision_id": {
@@ -24841,6 +24942,22 @@
             "type": "array",
             "title": "Missing Quotes"
           },
+          "chapter_coverage": {
+            "$ref": "#/components/schemas/ChapterCoverage"
+          },
+          "quote_checks": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "located",
+                "absent_chapter",
+                "missing_span",
+                "unproven"
+              ]
+            },
+            "type": "array",
+            "title": "Quote Checks"
+          },
           "input_group": {
             "type": "integer",
             "title": "Input Group",
@@ -24861,7 +24978,9 @@
           "required_inputs",
           "covered_inputs",
           "quote_count",
-          "missing_quotes"
+          "missing_quotes",
+          "chapter_coverage",
+          "quote_checks"
         ],
         "title": "VerdictComparison"
       },

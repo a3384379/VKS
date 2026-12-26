@@ -453,7 +453,7 @@ def _english_statement(subject, quotes):
     return False
 
 
-def coverage_issue(question, quotes, *, topic=None, diagnostics=None, missing="", passages=()):
+def coverage_issue(question, quotes, *, topic=None, diagnostics=None, missing="", passages=(), quote_positions=None):
     if not specification_covered(question, quotes):
         return "specification"
     needs = list(requirements(question))
@@ -489,12 +489,31 @@ def coverage_issue(question, quotes, *, topic=None, diagnostics=None, missing=""
     scoped = list(_scope_needs(missing, timings))
     if scoped or timings:
         clauses = list(_clauses(quotes))
-        issue = "scope_requirement" if scoped else "requirement"
-        if not _scope_covered(scoped, clauses) or not _timings_covered(timings, scoped, clauses):
-            return issue
-        if passages and not _context_consistent(quotes, passages, scoped, timings, clauses):
-            return issue
+        unmet = set()
+        scope_ok = _scope_covered(scoped, clauses, unmet)
+        timing_ok = _timings_covered(timings, scoped, clauses, unmet)
+        if not (scope_ok and timing_ok) or (
+            (passages or quote_positions is not None)
+            and not _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote_positions)
+        ):
+            if diagnostics is not None and unmet:
+                # Only labels from the authorized gap, in the order requested.
+                labels = dict.fromkeys(s.name for s in scoped if s in unmet and s.name)
+                if labels:
+                    diagnostics["missing_scope_requirements"] = list(labels)
+                    diagnostics["missing_scope_indexes"] = [
+                        i for i, need in enumerate(scoped, 1) if need in unmet and need.name
+                    ]
+            return "scope_requirement" if scoped else "requirement"
     return None
+
+
+def scope_labels(question, missing, indexes):
+    """Reconstruct labels from the authorized question, never from stored model text."""
+    timings = [need for need in requirements(question) if need.kind == "timing"]
+    return list(dict.fromkeys(
+        need.name for i, need in enumerate(_scope_needs(missing, timings), 1) if need.name and i in indexes
+    ))
 
 
 def covers(question, quotes):
@@ -613,33 +632,44 @@ _TRAILING = re.compile(r"[ \t*\x60]*(?:[。；;\n\r]|$)")
 _LEADING = re.compile(r"\s*(?:>\s*)*(?:(?:[-*+] |\d+[.)、])\s*)?[*\x60 ]*")
 
 
-def _context_consistent(quotes, passages, scoped, timings, clauses):
+def _whole_statement(passage, start, quote):
+    # A matching substring can omit negation, a condition or a caveat.
+    left = max(passage.rfind(c, 0, start) for c in _EDGE) + 1
+    return _LEADING.fullmatch(passage, left, start) and (
+        quote[-1] in _EDGE or _TRAILING.match(passage, start + len(quote))
+    )
+
+
+def _context_consistent(quotes, passages, scoped, timings, clauses, unmet, quote_positions):
     """The caller has already bound the quotes. Context may veto but never supply proof."""
-    sources = []
-    for passage in passages:
-        cited = False
-        for quote in quotes:
-            start = passage.find(quote) if quote else -1
-            while start != -1:
-                cited = True
-                end = start + len(quote)
-                # A matching substring can omit negation, a condition or a
-                # caveat. Require complete propositions, allowing list markers,
-                # spaces and omitted final full stops. A question is not proof.
-                left = max(passage.rfind(c, 0, start) for c in _EDGE) + 1
-                if not _LEADING.fullmatch(passage, left, start):
-                    return False
-                if quote[-1] not in _EDGE and not _TRAILING.match(passage, end):
-                    return False
-                start = passage.find(quote, start + 1)
-        if cited:
-            sources.append(passage)
-    # A second assertion about the same event may specify a different time.
-    # The quoted subset was checked independently before considering context.
-    if sources and (timings or any(need.action for need in scoped)):
-        complete = clauses + list(_clauses(sources))
-        return _scope_covered(scoped, complete) and _timings_covered(timings, scoped, complete)
-    return True
+    if quote_positions is not None:
+        if not isinstance(quote_positions, (tuple, list)) or len(quote_positions) != len(quotes):
+            return False
+        for quote, position in zip(quotes, quote_positions, strict=True):
+            if not isinstance(position, (tuple, list)) or len(position) != 2:
+                return False
+            chapter, start = position
+            if (type(chapter) is not int or not 0 <= chapter < len(passages)
+                    or type(start) is not int or start < 0 or not quote):
+                return False
+            passage = passages[chapter]
+            if passage[start:start + len(quote)] != quote or not _whole_statement(passage, start, quote):
+                return False
+    else:
+        # A legacy quote without a binding must be safe at every occurrence.
+        for passage in passages:
+            for quote in quotes:
+                start = passage.find(quote) if quote else -1
+                while start != -1:
+                    if not _whole_statement(passage, start, quote):
+                        return False
+                    start = passage.find(quote, start + 1)
+    # An opposing assertion can be in an uncited, authorized chapter. Check
+    # it only after the quotes independently satisfy every requirement.
+    complete = clauses + list(_clauses(passages))
+    scope_ok = _scope_covered(scoped, complete, unmet)
+    timing_ok = _timings_covered(timings, scoped, complete, unmet)
+    return scope_ok and timing_ok
 
 
 def _clauses(quotes):
@@ -684,22 +714,33 @@ def _scoped_clauses(quotes):
             yield scope, part
 
 
+def _basis_claim(need, part):
+    """Read a counting predicate after the entire label, including 统计口径."""
+    subject = need.removesuffix("口径").removesuffix("统计")
+    if not part.startswith(subject) or _RULE_NOTE.search(part):
+        return None
+    tail = part[len(subject):]
+    tail = re.sub(r"^(?:统计)?口径(?:为|是|[:=]|采用|使用)*", "", tail)
+    if re.match(r"^(?:只|仅|不)?(?:统计)?口径", tail):
+        return None
+    if match := re.fullmatch(r"(?P<modifier>只|仅|不)?(?P<verb>统计|计入|包含|纳入|排除|剔除|汇总|计算)(.{2,})", tail):
+        exclude = match["verb"] in {"排除", "剔除"}
+        if exclude and match["modifier"] == "不":
+            return None
+        return match[3], exclude or match["modifier"] == "不"
+    if match := re.fullmatch(r"(?:仅限|仅含|仅计)(.{2,})", tail):
+        return match[1], False
+    if re.fullmatch(r"按.{2,}(?:统计|汇总|分组|去重|计数|计算)", tail):
+        return tail, False
+    return None
+
+
 def _scope_value(need, part):
     """An attribute name or its documentation status is not its value."""
     if timing := TIME_NAME.fullmatch(need):
         return time_binding(Timing(*split_event(timing[1])), part) is not None
     if need.endswith("口径"):
-        # Require an actual inclusion/exclusion rule or aggregation basis.
-        # A category name by itself cannot define how to count it.
-        if not part.startswith(need[:-2]) or _RULE_NOTE.search(part):
-            return False
-        tail = part[len(need) - 2:]
-        if tail.startswith("口径"):
-            tail = re.sub(r"^(?:为|是|[:=]|采用|使用)+", "", tail[2:])
-        return bool(re.fullmatch(
-            r"(?:(?:只|仅|不)?(?:统计|计入|包含|纳入|排除|剔除|汇总|计算).{2,}|"
-            r"按.{2,}(?:统计|汇总|分组|去重|计数|计算)|(?:仅限|仅含|仅计).{2,})", tail,
-        ))
+        return (not need.endswith("统计口径") or part.startswith(need)) and _basis_claim(need, part) is not None
     rule = _RULE_NAME.fullmatch(need)
     if rule:
         if _RULE_NOTE.search(part):
@@ -782,29 +823,69 @@ def _binding(timing, part, previous):
     return None
 
 
-def _scope_covered(scoped, clauses):
-    for need in scoped:
-        if not need.name:
-            return False
-        if need.action:
-            timing = Timing(need.subject, need.action)
-            bindings = {_binding(timing, part, previous) for scope, part, previous in clauses if scope == need.scope}
-            if len(bindings - {None}) != 1:
-                return False
-        elif not any(scope == need.scope and _scope_value(need.name, part) for scope, part, _ in clauses):
-            return False
-    return True
+_DENIAL = re.compile(r"不允许|禁止|不得|不能|不会|不再|不应|不")
 
 
-def _timings_covered(timings, scoped, clauses):
+def _unique_binding(timing, deployment, clauses, *, rule=False):
+    """An explicit denial is a veto only for the same bound event and outcome."""
+    affirmed, denied = set(), set()
+    for scope, part, previous in clauses:
+        if deployment and scope != deployment:
+            continue
+        value = rule_binding(timing, part) if rule else _binding(timing, part, previous)
+        if value is not None:
+            affirmed.add(value)
+        elif negative := _DENIAL.search(part):
+            # Removing a negation is only used to compare a counterclaim,
+            # never to derive supporting evidence. Keep the trigger intact.
+            positive = part[:negative.start()] + part[negative.end():]
+            value = rule_binding(timing, positive) if rule else _binding(timing, positive, previous)
+            if value and (not value[0] or value[0] in part or value[0] == previous):
+                denied.add(value)
+    if len(affirmed) == 1 and not affirmed.intersection(denied):
+        return next(iter(affirmed))
+    return None
+
+
+def _scope_supported(need, clauses):
+    if not need.name:
+        return False
+    if need.action:
+        return _unique_binding(Timing(need.subject, need.action), need.scope, clauses) is not None
+    parts = (part for scope, part, _ in clauses if scope == need.scope)
+    if need.name.endswith("口径"):
+        # A shortened label can still contradict an explicitly named basis.
+        claims = set()
+        supported = False
+        for part in parts:
+            if claim := _basis_claim(need.name, part):
+                item, excluded = claim
+                if (item, not excluded) in claims:
+                    return False
+                claims.add(claim)
+                supported |= not need.name.endswith("统计口径") or part.startswith(need.name)
+        return supported
+    return any(_scope_value(need.name, part) for part in parts)
+
+
+def _scope_covered(scoped, clauses, unmet=None):
+    failed = {need for need in scoped if not _scope_supported(need, clauses)}
+    if unmet is not None:
+        unmet.update(failed)
+    return not failed
+
+
+def _timings_covered(timings, scoped, clauses, unmet=None):
     # A shared trigger can govern multiple schedules in the same deployment.
     # An assertion must establish it, and an explicit mismatch never qualifies.
     required, established = set(), set()
+    covered = True
     for need in timings:
         related = [s for s in scoped if s.subject == need.subject]
         scopes = {s.scope for s in related}
         if scoped and len(scopes) != 1:
-            return False
+            covered = False
+            continue
         deployment = next(iter(scopes), "")
         if need.scope:
             required.add((deployment, need.scope))
@@ -812,20 +893,15 @@ def _timings_covered(timings, scoped, clauses):
         use_rule = need.action == "可见" and any(s.name.endswith("规则") for s in related)
         for action in actions or {need.action}:
             timing = Timing(need.subject, action, need.scope)
-            bindings = set()
-            for scope, part, previous in clauses:
-                if deployment and scope != deployment:
-                    continue
-                if use_rule and not actions:
-                    bindings.add(rule_binding(timing, part))
-                else:
-                    bindings.add(_binding(timing, part, previous))
-            bindings.discard(None)
-            if len(bindings) != 1:
-                return False
-            if next(iter(bindings))[0]:
+            rule = use_rule and not actions
+            value = _unique_binding(timing, deployment, clauses, rule=rule)
+            if value is None:
+                covered = False
+                if unmet is not None:
+                    unmet.update(s for s in related if s.action == action or (rule and s.name.endswith("规则")))
+            elif value[0]:
                 established.add((deployment, need.scope))
-    return required <= established
+    return covered and required <= established
 
 
 def scoped_requirements(missing, quotes):
