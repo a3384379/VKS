@@ -101,6 +101,40 @@ class CitationIndex:
         return results
 
 
+def bound_quotes(item, index, decision):
+    """Replay a validated decision within its members, never search other chapters."""
+    quotes, members = decision["quotes"], decision["members"]
+    if len(quotes) != len(members):
+        raise ReplyRejected("quote_binding", "历史引文与依据数量不一致。")
+    selected = {index.selected[f["id"]]: f for f in index.focus}
+    supports = []
+    for member, quote in zip(members, quotes, strict=True):
+        chapter = index.inputs.get(member)
+        if chapter is None or not quote.strip() or quote != quote.strip():
+            raise ReplyRejected("quote_binding", "原引文无法绑定到当前依据。")
+        ref = f"C{chapter + 1}"
+        focus = selected.get(member)
+        # A member may also have been chosen by a whole-chapter citation.
+        # Only narrow to the original focus when it actually contains the quote.
+        if focus and focus["chapter"] == ref and quote in focus["quote"]:
+            ref = focus["id"]
+        supports.append(Support(evidence_id=ref, fact=decision["reason"], quote=quote))
+    resolved = resolve(item, supports)
+    if index.members(resolved) != members:
+        raise ReplyRejected("quote_binding", "原引文的依据绑定已变化。")
+    return resolved
+
+
+def quote_positions(item, resolved):
+    """Keep the exact occurrences already disambiguated by resolve()."""
+    focuses = {f["id"]: f["quote"] for f in item.get("focus", [])}
+    positions = []
+    for ref, chapter, quote in resolved:
+        scope = focuses.get(ref, quote)
+        positions.append((chapter, item["excerpts"][chapter].index(scope) + scope.index(quote)))
+    return positions
+
+
 def proof_passages(item):
     """Leave chapter positions intact. Context is neither proof nor counterevidence."""
     restricted = item.get("context_only", ())

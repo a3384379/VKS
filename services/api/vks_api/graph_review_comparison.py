@@ -1,7 +1,9 @@
 """Compare authorized receipt inputs with the actual, bound graph proof."""
 
+from collections import Counter
+
 from .assessment_diagnostics import _selected_quotes
-from .business_graph_contracts import VerdictComparison
+from .business_graph_contracts import ChapterCoverage, RecoveryDiagnosis, VerdictComparison
 from .graph_review_authority import _receipts, authority_block, review_origin
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
@@ -45,10 +47,38 @@ def _diagnostic_sources(service, s, actor, pid, sources, reasons):
     return effective
 
 
-def _pins(proof, prepared, key):
+def _current_child(s, pin, index):
+    """Check the prepared chapter independently of its absence from the old proof."""
+    from uuid import UUID
+
+    from .business_graph_supplements import GraphSupplements
+    from .models import Revision
+
+    name = pin["key"]
+    pair = index.revisions.get(name)
+    if not pair or pair != (pin["document_revision_id"], pin["section_revision_id"]):
+        return False
+    pos = index.inputs.get(name)
+    if pos is None or index.chapters.get(pair[1]) != pos or name != "supp_" + UUID(pair[1]).hex:
+        return False
+    chapter = s.get(Revision, pair[1])
+    if not chapter or chapter.content_sha256 != pin["content_sha256"]:
+        return False
+    # A direct citation may already have registered the complete original chapter.
+    excerpt = GraphSupplements._model_excerpt(chapter)
+    return bool(excerpt) and index.excerpts[pos] in (excerpt, chapter.content)
+
+
+def _pins(s, proof, prepared, key):
     old = {p["key"]: p for p in proof.get("supplements", ())}
     pins = {p["key"]: p for p in prepared.supplements.get(key, ())}
-    return old, pins, {k for k in old.keys() | pins.keys() if old.get(k) != pins.get(k)}
+    unproven = {k for k in old.keys() | pins.keys() if old.get(k) != pins.get(k)}
+    # Only count newly bound chapters for physical coverage. The added key
+    # still fails the ordered input comparison and can never confirm the old proof.
+    for name in pins.keys() - old.keys() - set(proof["inputs"]) - set(proof["members"]):
+        if name.startswith("supp_") and _current_child(s, pins[name], prepared.citation_indexes[key]):
+            unproven.discard(name)
+    return old, pins, unproven
 
 
 def _retrieval_limits(service, s, actor, pid, aid, record):
@@ -94,6 +124,40 @@ def _same_verdict(verdict, proof, index):
                for ref, member in zip(verdict["evidence_refs"], proof["members"], strict=True))
 
 
+def _coverage(index, proof, spans, unproven, *, incomplete):
+    """Separate physical chapters from graph bindings and individual quotations."""
+    chapters = {}
+    covered = 0
+    for key, pos in index.inputs.items():
+        pair = index.revisions[key]
+        if key in unproven:
+            chapters.setdefault(pair, "unproven")
+            continue
+        fragments = spans.get(pair, ())
+        chapter = index.excerpts[pos]
+        if chapter in fragments:
+            chapters[pair] = "full"
+            covered += 1
+        elif any(text and text in chapter for text in fragments):
+            chapters[pair] = "partial"
+        else:
+            chapters[pair] = "unproven" if incomplete or fragments else "absent"
+    checks = []
+    for member, quote in zip(proof["members"], proof["quotes"], strict=True):
+        pair = index.revisions.get(member)
+        fragments = spans.get(pair, ())
+        # Never concatenate spans, or accept a quotation from a different chapter.
+        if member in unproven or pair is None:
+            checks.append("unproven")
+        elif any(quote in text for text in fragments):
+            checks.append("located")
+        elif incomplete:
+            checks.append("unproven")
+        else:
+            checks.append("missing_span" if fragments else "absent_chapter")
+    return covered, ChapterCoverage(**Counter(chapters.values())), checks
+
+
 def _compare(service, s, actor, pid, aid, item, index, proof, identity, rid, order, context, unproven):
     record = _stored_receipt(service, s, actor, pid, rid)
     _authorize_receipt_inputs(service, s, actor, pid, record)
@@ -119,28 +183,15 @@ def _compare(service, s, actor, pid, aid, item, index, proof, identity, rid, ord
         if source.get("source_scope", {}).get("analysis_set_id") == aid and source.get("scope_relation") == "root":
             pair = source["document_revision_id"], source.get("section_revision_id")
             spans.setdefault(pair, []).append(source.get("quote") or "")
-    absent = []
-    for i, (member, quote) in enumerate(zip(proof["members"], proof["quotes"], strict=True), 1):
-        # A verbatim match in a different chapter, or across split spans, is not coverage.
-        if member in unproven or not any(quote in text for text in spans.get(index.revisions.get(member), [])):
-            absent.append(i)
-    covered = 0
-    partial = False
-    for key, pos in index.inputs.items():
-        if key in unproven:
-            continue
-        fragments = spans.get(index.revisions[key], [])
-        if index.excerpts[pos] in fragments:
-            covered += 1
-        elif any(text and text in index.excerpts[pos] for text in fragments):
-            partial = True
+    covered, chapters, checks = _coverage(index, proof, spans, unproven, incomplete="sources_unproven" in reasons)
+    absent = [i for i, check in enumerate(checks, 1) if check != "located"]
     if absent:
         reasons.append("quotes_missing")
     if unproven or list(index.inputs) != proof["inputs"]:
         reasons.append("graph_inputs_changed")
     if covered != len(index.inputs):
         reasons.append("inputs_incomplete")
-        if partial:
+        if chapters.partial:
             reasons.append("partial_chapter")
         reasons.extend(_retrieval_limits(service, s, actor, pid, aid, record))
     if (receipt["origin"] != "service_model" or receipt["evaluator_version"] != EVALUATOR_VERSION):
@@ -170,7 +221,7 @@ def _compare(service, s, actor, pid, aid, item, index, proof, identity, rid, ord
         answerability=receipt["answerability"], validity=current["validity"],
         comparable=comparable, reasons=list(dict.fromkeys(reasons)),
         receipt_inputs=len(sources), required_inputs=len(index.inputs), covered_inputs=covered,
-        quote_count=len(proof["quotes"]), missing_quotes=absent,
+        quote_count=len(proof["quotes"]), missing_quotes=absent, chapter_coverage=chapters, quote_checks=checks,
     ), sha(canonical([record["question"], receipt.get("model_config_fingerprint"),
                       [r.get("quote") for r in sources]]))
 
@@ -199,7 +250,7 @@ def compare_all(graphs, s, actor, pid, aid, selected, prior, key, ref, prepared,
                                   legacy_orders=legacy_orders)
     if display is None:
         index, proof = prepared[3][key], prior["gap_judgments"][key]
-        _, _, unproven = _pins(proof, prepared, key)
+        _, _, unproven = _pins(s, proof, prepared, key)
     else:
         index, proof, unproven = display
     results, groups = [], {}
@@ -273,7 +324,7 @@ def _diagnostic_bindings(graphs, s, actor, pid, aid, record, key, prepared):
     from .versioning.graphs import graph_revision
 
     index, proof = prepared.citation_indexes[key], record["gap_judgments"][key]
-    old, pins, unproven = _pins(proof, prepared, key)
+    old, pins, unproven = _pins(s, proof, prepared, key)
     if not old and not pins:
         return index, proof, unproven
     # prepare() always inserts a generated pin directly before its graph key.
@@ -339,17 +390,33 @@ def _diagnostic_bindings(graphs, s, actor, pid, aid, record, key, prepared):
     return display, normalized, unproven - proven.keys()
 
 
+def recovery_diagnosis(reasons, proof, index, details):
+    """Keep receipt chronology separate from failures that exist even with no receipts."""
+    chronology = {"later_receipt", "order_unproven"}
+    independent = [r for r in reasons if r not in chronology and r != "original_quotes_located"]
+    if "coverage" in independent and details.get("coverage_issue"):
+        independent.remove("coverage")
+    order = next((r for r in reasons if r in chronology), None)
+    return RecoveryDiagnosis(
+        primary_blocker=independent[0] if independent else order,
+        independent_blockers=independent,
+        original_inputs=len(proof["inputs"]), current_inputs=len(index.inputs),
+        original_quotes=len(proof["quotes"]), located_quotes=details.get("located_quotes"),
+        missing_scope_requirements=details.get("missing_scope_requirements", []),
+    )
+
+
 def visible_judgment(gap):
     """Only overview can establish visibility of every source of the active judgment."""
     state = gap.assessment_state
     return bool(state and state.origin == "service_model" and state.assessment_id is None)
 
 
-def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepared, config):
+def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepared, config, *, diagnosis=None):
     """Use identical checks for an active question in detail and offline scans."""
     from .graph_gap_rules import rejection
     from .graph_proofs import compact, proof_map
-    from .graph_review_citations import ReplyRejected, proof_passages, resolve
+    from .graph_review_citations import ReplyRejected, bound_quotes, proof_passages, quote_positions
     from .knowledge_assessments import model_fingerprint
 
     if key not in prepared[2]:
@@ -369,11 +436,15 @@ def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepa
         reasons.append("proof_mismatch")
     if unproven or proof["inputs"] != list(index.inputs):
         reasons.append("graph_inputs_changed")
+    details = {}
+    positions = None
     try:
-        if index.members(resolve(item, proof["quotes"])) != proof["members"]:
-            reasons.append("quote_binding")
-    except ReplyRejected:
-        reasons.append("quote_unresolved")
+        resolved = bound_quotes(item, index, proof)
+        if not unproven.intersection(proof["members"]) and "proof_mismatch" not in reasons:
+            positions = quote_positions(item, resolved)
+            details["located_quotes"] = len(resolved)
+    except ReplyRejected as exc:
+        reasons.append("quote_binding" if exc.details["citation_issue"] == "quote_binding" else "quote_unresolved")
     # Only the original inputs may establish authority. The reduced index is display-only.
     separate = bool(unproven) or index is not prepared.citation_indexes[key]
     blocked = assess_authority(graphs, s, actor, pid, aid, selection, record, key, ref, prepared,
@@ -383,13 +454,14 @@ def active_checks(graphs, s, actor, pid, aid, selection, record, key, ref, prepa
                                   display=(index, proof, unproven))
     if blocked:
         reasons.append(blocked)
-    if proof["answerability"] == "answerable":
-        details = {}
-        if issue := rejection(item["question"], proof["quotes"], missing=item["missing"],
-                              target={**item["target"], "menu": prepared[0][key][1].label},
-                              passages=proof_passages(item), diagnostics=details):
-            reasons.append(details.get("coverage_issue", issue))
-    if (reasons and not unproven.intersection(proof["members"])
-            and not {"quote_binding", "quote_unresolved", "proof_mismatch"}.intersection(reasons)):
+    if proof["answerability"] == "answerable" and (issue := rejection(
+        item["question"], proof["quotes"], missing=item["missing"],
+        target={**item["target"], "menu": prepared[0][key][1].label},
+        passages=proof_passages(item), diagnostics=details, quote_positions=positions,
+    )):
+        reasons.append(details.get("coverage_issue", issue))
+    if reasons and positions is not None:
         reasons.append("original_quotes_located")
+    if diagnosis is not None and reasons:
+        diagnosis["recovery_diagnosis"] = recovery_diagnosis(reasons, proof, index, details)
     return blocked, reasons, comparisons
