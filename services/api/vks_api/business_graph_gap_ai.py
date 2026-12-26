@@ -262,7 +262,7 @@ def _structured_judgments(protocol, response, items):
     return decisions
 
 
-def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None, retry_check=None, on_reserved=None):
+def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -280,12 +280,30 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             raise DomainError("VKS_VERSION_CONFLICT", "分析期间 AI 设置已变化，请重试", 412)
 
     def send(items, body, *, correction=None):
+        guard = None
+        if dispatch_context:
+            from .evaluation_dispatch import EvaluationDispatch
+
+            guard = EvaluationDispatch(service, pid, dispatch_context, body, items, config, correction)
+            check_policy()
+            if preflight:
+                preflight()
+            cached = guard.lookup()
+            if cached is not None:
+                return cached
+
+        def settle(state, code="", result=None):
+            if guard:
+                guard.settle(ai, usage_id, config, tokens, state, code, result)
+            else:
+                ai.settle(usage_id, config, *tokens, state, code)
+
         usage_id = None
         tokens = (0, 0)
         sent = False
         try:
             usage_id = ai.reserve(
-                actor, pid, config, request_input_tokens(body), purpose="association", on_reserved=on_reserved,
+                actor, pid, config, request_input_tokens(body), purpose="association", on_reserved=guard.reserve if guard else on_reserved,
             )
             check_policy()
             if preflight is not None:
@@ -312,12 +330,14 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 raise ReplyRejected("invalid_response", "模型未返回完整的缺口分析结果，请重试", "VKS_INVALID_INPUT") from None
             check_policy()
         except ai_gateway.ModelNotSent as exc:
-            ai.settle(usage_id, config, 0, 0, "not_sent", exc.code)
+            tokens = (0, 0)
+            settle("not_sent", exc.code)
             raise
         except Exception as exc:
             code = exc.code if isinstance(exc, DomainError) else "VKS_INVALID_INPUT"
             if usage_id is not None:
-                ai.settle(usage_id, config, *tokens, "failed" if sent else "not_sent", code)
+                rejected = isinstance(exc, ReplyRejected) or (sent and code == "VKS_INVALID_EVIDENCE")
+                settle("failed" if sent else "not_sent", code, exc if rejected else None)
             if not sent and correction is not None and isinstance(exc, DomainError):
                 # Keep the preflight status (e.g. stale scope or lost access).
                 # The only completed call was the rejected first response.
@@ -330,7 +350,7 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             if isinstance(exc, (KeyError, IndexError, TypeError, ValidationError, ValueError, RecursionError)):
                 raise DomainError(code, "模型未返回完整的缺口分析结果，请重试", 422) from None
             raise
-        ai.settle(usage_id, config, *tokens, "succeeded")
+        settle("succeeded", result=result)
         return result
 
     def follow_up(items, body, first):

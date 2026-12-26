@@ -140,3 +140,26 @@ def authorized_bindings(graphs, s, actor, pid, form, view, data, prepare):
         if key in current[2] and context_digest(current, key) == binding.get("context_digest"):
             allowed[identity] = binding
     return allowed
+
+
+def current_authority(graphs, s, actor, pid, form, data, bindings):
+    """The original transport receipt survives a newer independent assessment."""
+    from .graph_review_authority import authority_block
+
+    aid = str(form.analysis_set_id)
+    selected = graphs._selected_graphs(s, actor, pid, None, aid)
+    if not selected:
+        return False
+    tree, root = selected
+    ref = tree.find(pid, root, "graphs", form.graph_key)
+    if not ref:
+        return False
+    record = tree.record(ref)
+    decisions = {k for k, v in data.get("reviews", {}).items() if v["outcome"] == "written"}
+    decisions.update(data.get("restored", ()))
+    for identity in decisions:
+        key = bindings[identity]["gap_key"]
+        if (record.get("gap_ids", {}).get(key) != identity or key not in record.get("gap_judgments", {})
+                or authority_block(s, tree, root, pid, aid, record, key, ref)):
+            return False
+    return bool(decisions)

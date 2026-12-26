@@ -257,6 +257,7 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
                 ],
                 preflight=preflight,
                 expected_config=settings,
+                dispatch_context=("document", [aid, part.id], fingerprint),
                 structured=True,
             )["q1"]
         except ReplyRejected:

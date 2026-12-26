@@ -236,8 +236,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
     from .graph_review_recovery import historical_decision, recoverable
     from .knowledge_assessments import authorize_history_id
 
-    if gap.review_reason != "proof_changed" or not gap.review_history:
-        return None
+    archived = gap.review_reason == "proof_changed" and gap.review_history
     service = graphs.links.service
     if not service._can(s, actor, pid, "knowledge:edit"):
         return None
@@ -247,7 +246,19 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
             return None
         tree, root = selection
         ref = tree.find(pid, root, "graphs", form.graph_key)
-        if not ref or not recoverable(tree.record(ref), gap.key):
+        if not ref:
+            return None
+        record = tree.record(ref)
+        if gap.key in record.get("gap_judgments", {}) and record.get("gap_ids", {}).get(gap.key) == gap.gap_id:
+            from .graph_review_authority import authority_block
+
+            records = _receipts(s, pid, form.graph_key, gap.key)
+            if not records:
+                return None
+            for receipt_id, _ in records:
+                authorize_history_id(service, s, actor, pid, receipt_id)
+            return authority_block(s, tree, root, pid, str(form.analysis_set_id), record, gap.key, ref)
+        if not archived or not recoverable(record, gap.key):
             return None
         config = gap_model_config(service, actor, pid, session=s)
         query = GapReview(analysis_set_id=form.analysis_set_id, graph_key=form.graph_key, gap_ids=[form.gap_id])

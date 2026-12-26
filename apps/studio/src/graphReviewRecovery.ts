@@ -40,6 +40,36 @@ export function readCheckpoint(project: string, analysis: string): Checkpoint | 
   } catch { return; }
 }
 
+export async function prepareReviewQueue(
+  project: string, requests: ReviewRequest[], active: () => boolean,
+  onBlocked?: (body: ReviewRequest, message: string) => void,
+): Promise<ReviewRequest[]> {
+  const url = `/api/v3/projects/${encodeURIComponent(project)}/business-graphs/gaps/plan`;
+  const queued: ReviewRequest[] = [];
+  for (const body of requests) {
+    if (!active()) throw new Error("已离开原工作区，取消准备。");
+    let result;
+    try {
+      result = await api<GraphGapOverview>(url, mutation("POST", body));
+    } catch (error) {
+      if (onBlocked && error instanceof ApiError && [412, 422].includes(error.status) &&
+          ["VKS_EVIDENCE_STALE", "VKS_INVALID_EVIDENCE"].includes(error.code)) {
+        onBlocked(body, error.message);
+        continue;
+      }
+      throw error;
+    }
+    const state = result.operation_status;
+    if (!state || state.operation_id !== body.operation_id || !state.scope_match)
+      throw new Error("无法确认所选图谱的计划，未发送。");
+    if (state.status === "no_work") continue;
+    if (!state.resume_token || state.next_action !== "resume_unsent")
+      throw new Error("未能冻结所选问题，请重新读取。");
+    queued.push(body);
+  }
+  return queued;
+}
+
 export async function reviewWithRecovery(
   project: string, body: ReviewRequest, token: string | undefined,
   active: () => boolean, waiting: (pause: Checkpoint, seconds: number) => void,
@@ -56,6 +86,13 @@ export async function reviewWithRecovery(
       const state = current?.operation_status;
       if (!state || state.operation_id !== body.operation_id || state.scope_match === false)
         throw new Error("无法确认原断点，未重发。");
+      if (restoring && state.scope_match && !state.resume_token && !token) {
+        if (state.status === "no_work") return current;
+        if (state.next_action === "inspect_history" && state.status === "rejected") return current;
+        if (state.next_action === "inspect_history")
+          throw new Error("原操作未全部完成，请核对历史与用量，未重发。");
+        if (state.next_action === "reload_scope") throw new Error("原问题、依据或用量已变化，请刷新核对，未重发。");
+      }
       if (!state.resume_token && (state.status === "written" || state.status === "satisfied_by_restore") && state.effective_now) return current;
       if (restoring && !token && !state.resume_token && state.scope_match === true &&
           state.status === "pending" && state.next_action === "resume_unsent" &&

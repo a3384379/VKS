@@ -211,7 +211,7 @@ _REVIEW_FIELDS = frozenset({
 })
 
 
-def _only_reviews_changed(s, pid, latest, tree, graphs, digest_for, previous_digest):
+def _only_reviews_changed(s, pid, latest, tree, graphs, digest_for, previous_digest, service=None):
     from .graph_evolution_runs import _scope_commit
     from .versioning.models import ProjectCommit
 
@@ -228,7 +228,12 @@ def _only_reviews_changed(s, pid, latest, tree, graphs, digest_for, previous_dig
         return False
 
     def business(ref):
-        return {k: v for k, v in tree.record(ref).items() if k not in _REVIEW_FIELDS}
+        from .graph_review_identity import review_selection
+
+        record = tree.record(ref)
+        if service is not None:
+            record = review_selection(service, s, pid, record)
+        return {k: v for k, v in record.items() if k not in _REVIEW_FIELDS}
 
     return all(a == b and (left == right or business(left) == business(right))
                for (a, left), (b, right) in zip(before, graphs, strict=True))
@@ -291,7 +296,7 @@ def _dispatch_project(runs, pid):
 
         digest = digest_for(graphs)
         if digest == policy.last_input_sha256 or _only_reviews_changed(
-            s, pid, latest, tree, graphs, digest_for, policy.last_input_sha256,
+            s, pid, latest, tree, graphs, digest_for, policy.last_input_sha256, runs.service,
         ):
             if job and job.state == "succeeded" and s.scalar(
                 work_rows(s, latest.id).where(GraphEvolutionChapter.state.in_(("queued", "model_inflight"))).limit(1)

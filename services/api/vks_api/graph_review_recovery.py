@@ -37,8 +37,14 @@ def guard_regressions(graphs, s, actor, pid, choices, before, after, prior, prop
     old, new = proof_map(prior), proof_map(proposed)
     judgments = prior.get("gap_judgments", {})
     active = proposed.get("gap_judgments", {})
-    lost = set(old) - new.keys()
-    lost.update(k for k, d in judgments.items() if d["answerability"] == "answerable" and k not in active)
+    # An existing key alone does not preserve the members of a proof or its
+    # question. An explicit replacement is checked separately by the writer.
+    lost = {k for k, proof in old.items() if not set(proof_keys(proof)) <= set(proof_keys(new.get(k)))}
+    lost.update(k for k, d in judgments.items() if d["answerability"] == "answerable"
+                and active.get(k, {}).get("answerability") != "answerable")
+    prior_ids = prior.get("gap_ids", {})
+    lost.update(k for k in old.keys() | judgments.keys() if prior_ids.get(k)
+                and prior_ids[k] != proposed.get("gap_ids", {}).get(k))
     lost.difference_update(resolved)
     if not lost and not lost_pins:
         return
@@ -151,6 +157,14 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
         return skip("proof_mismatch")
     if reason := authority_block(s, tree, root, pid, aid, prior, key, record["previous_graph_ref"]):
         return skip(reason)
+    from .business_graph_gap_ai import gap_model_config
+    from .knowledge_assessments import model_fingerprint
+    from .versioning.graphs import GRAPH_WORKSPACE
+
+    marker = tree.record(tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
+    origin = marker.get("review_origins", {}).get(form.graph_key, {}).get(key, {})
+    if origin.get("policy") and origin["policy"] != model_fingerprint(gap_model_config(service, actor, pid, session=s)):
+        return skip("model_changed")
     if any(key not in retained_gap_proofs(g, current, {key: proof}, session=s, equivalent=equivalent)
            for g in chain[1:]):
         return skip("proof_changed")

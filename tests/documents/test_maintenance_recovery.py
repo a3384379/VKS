@@ -33,7 +33,7 @@ def setup(pilot, monkeypatch, mode):
     return ws, result["recent"][0]["job_id"], mut
 
 
-@pytest.mark.parametrize("failure", ["not_sent", "timeout", "rate_limit", "pause"])
+@pytest.mark.parametrize("failure", ["not_sent", "timeout", "rate_limit", "unsent_rate_limit", "pause"])
 def test_model_recovery(pilot, monkeypatch, failure):
     from vks_api.ai_gateway import ModelNotSent
     from vks_api.models import now
@@ -50,8 +50,9 @@ def test_model_recovery(pilot, monkeypatch, failure):
             raise DomainError(
                 "VKS_DEPENDENCY_UNAVAILABLE", "unknown", 503, details={"failure_class": "timeout"}, retryable=True
             )
-        if failure == "rate_limit":
-            raise DomainError(
+        if failure in ("rate_limit", "unsent_rate_limit"):
+            error = ModelNotSent if failure == "unsent_rate_limit" else DomainError
+            raise error(
                 "VKS_DEPENDENCY_UNAVAILABLE",
                 "limited",
                 503,
@@ -64,11 +65,12 @@ def test_model_recovery(pilot, monkeypatch, failure):
     k.execute_job(s, j)
     with s.db() as db:
         job = db.get(Job, j)
-        if failure == "timeout":
+        if failure in ("timeout", "rate_limit"):
+            assert len(attempts) == 1
             assert job.state == "failed" and not job.lease_until
             return
         assert job.state == "retry_wait" and job.lease_until > now()
-        if failure == "rate_limit":
+        if failure == "unsent_rate_limit":
             from vks_api.service import future
 
             assert job.lease_until > future(170)

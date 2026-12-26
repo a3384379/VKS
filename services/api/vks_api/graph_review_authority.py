@@ -25,7 +25,7 @@ def _binding(record, key):
                           record["gap_ids"][key], record["gap_judgments"][key]]))
 
 
-def record_origins(s, pid, analysis_id, record, judged_keys, sequence):
+def record_origins(s, pid, analysis_id, record, judged_keys, sequence, policy=None):
     """A receipt already visible under the project lock precedes this decision.
 
     Save a commitment to the complete observed set. Comparing that set later
@@ -36,6 +36,7 @@ def record_origins(s, pid, analysis_id, record, judged_keys, sequence):
     return {graph: {key: {
         "analysis_set_id": analysis_id, "sequence": sequence, "binding": _binding(record, key),
         "frontier": sha(canonical(_receipts(s, pid, graph, key))),
+        **({"policy": policy} if policy else {}),
     } for key in judged_keys}}
 
 

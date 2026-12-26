@@ -109,3 +109,40 @@ test("pending intent needs positive non-delivery, a scope match and an explicit 
     assert.deepEqual(calls, [{ ...body, status_only: true }, ...(sent === false ? [body] : [])]);
   }
 });
+
+test("an explicit continuation skips a confirmed rejection without replaying it", async () => {
+  const calls = [];
+  const result = { operation_status: { operation_id: body.operation_id, scope_match: true,
+    status: "rejected", next_action: "inspect_history" } };
+  const run = client([result], calls);
+  assert.equal(await run("p", body, undefined, () => true, () => {}, true), result);
+  assert.deepEqual(calls, [{ ...body, status_only: true }]);
+});
+
+test("multi-graph queue plans before dispatch and omits empty plans", async () => {
+  const calls = [];
+  const other = { ...body, operation_id: "other", graph_key: "g2" };
+  const responses = [
+    { operation_status: { scope_match: true, status: "no_work", operation_id: body.operation_id } },
+    { operation_status: { scope_match: true, operation_id: "other", resume_token: "ticket", next_action: "resume_unsent" } },
+  ];
+  const { prepareReviewQueue } = client(responses, calls, {});
+  assert.deepEqual(await prepareReviewQueue("p", [body, other], () => true), [other]);
+  assert.deepEqual(calls, [body, other]);
+});
+
+test("a local evidence failure isolates one graph, loss of access stops planning", async () => {
+  const calls = [], blocked = [];
+  const other = { ...body, operation_id: "second", graph_key: "g2" };
+  const responses = [
+    Object.assign(new Error("stale"), { status: 412, code: "VKS_EVIDENCE_STALE" }),
+    { operation_status: { scope_match: true, operation_id: "second", resume_token: "ticket", next_action: "resume_unsent" } },
+    Object.assign(new Error("access"), { status: 403, code: "VKS_ACCESS_DENIED" }),
+  ];
+  const { prepareReviewQueue } = client(responses, calls, {});
+  const plan = () => prepareReviewQueue("p", [body, other], () => true, b => blocked.push(b));
+  assert.deepEqual(await plan(), [other]);
+  assert.deepEqual(blocked, [body]);
+  await assert.rejects(plan(), /access/);
+  assert.deepEqual(calls, [body, other, body]);
+});

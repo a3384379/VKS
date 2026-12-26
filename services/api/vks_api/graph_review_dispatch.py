@@ -11,7 +11,7 @@ from .service import DomainError, canonical, sha
 def _cursor_scope(s, pid):
     # Project-owned, non-public marker. The composite uniqueness index covers
     # the project, owner, namespace and each requested question, across callers.
-    return {"project_id": pid, "actor_id": s.get(Project, pid).owner_id, "operation": "graph.gaps.billing"}
+    return {"project_id": pid, "operation": "graph.gaps.billing"}
 
 
 def billing_cursors(s, pid, graph_key, identities):
@@ -20,6 +20,8 @@ def billing_cursors(s, pid, graph_key, identities):
     result = dict.fromkeys(keys.values())
     if keys:
         for row in s.scalars(select(Idempotency).filter_by(**_cursor_scope(s, pid)).where(Idempotency.key.in_(keys))):
+            if result[keys[row.key]] is not None:
+                raise _conflict()
             result[keys[row.key]] = row.response_json["attempt_id"]
     return result
 
@@ -28,7 +30,7 @@ def _advance(s, slot, attempt_id):
     scope = _cursor_scope(s, slot.project_id)
     marker = s.scalar(select(Idempotency).filter_by(**scope, key=slot.key))
     if marker is None:
-        marker = Idempotency(**scope, key=slot.key, payload_hash=slot.key)
+        marker = Idempotency(**scope, actor_id=s.get(Project, slot.project_id).owner_id, key=slot.key, payload_hash=slot.key)
         s.add(marker)
     marker.response_json = {"attempt_id": attempt_id}
 
@@ -75,8 +77,10 @@ def claim_slot(s, actor, pid, form, question, identity, item, *, service, config
     # revision envelopes, model configuration and transport operation IDs.
     signature = _dispatch_key(form, identity, item)
     binding = run.bindings.get(identity, {})
-    if ("billing_cursor" in binding
-            and billing_cursors(s, pid, form.graph_key, [identity])[identity] != binding["billing_cursor"]):
+    if (identity not in run.plan or binding.get("gap_key") != question
+            or run.plan[identity] != binding.get("input_digest") or "billing_cursor" not in binding):
+        raise _conflict()
+    if (billing_cursors(s, pid, form.graph_key, [identity])[identity] != binding["billing_cursor"]):
         raise DomainError("VKS_STATE_CONFLICT", "本题已有更新的模型调用，请先回读原操作和用量。", 409)
     held = s.scalar(select(Idempotency).filter_by(
         project_id=pid, operation="graph.gaps.uncertain", key=signature,
@@ -123,6 +127,7 @@ def claim_slot(s, actor, pid, form, question, identity, item, *, service, config
     slot = Idempotency(
         project_id=pid, actor_id=actor.id, operation="graph.gaps.inflight", key=key, payload_hash=key,
         response_json={"state": "claimed", "signature": signature, "gap_id": identity,
+                       "input_digest": binding["input_digest"], "graph_key": form.graph_key,
                        "operation_id": str(run.operation_id), "generation": run.generation},
     )
     s.add(slot)
@@ -160,7 +165,8 @@ def reserve_attempt(s, slot_id, operation_id, identity, *, attempt):
     """Called in the same transaction as the public operation checkpoint."""
     slot = _slot(s, slot_id)
     data = dict(slot.response_json)
-    if (data["gap_id"] != identity or attempt not in (1, 2) or attempt != data.get("attempt", 0) + 1
+    if (data["gap_id"] != identity or data.get("operation_id") != str(operation_id)
+            or not data.get("input_digest") or attempt not in (1, 2) or attempt != data.get("attempt", 0) + 1
             or data["state"] != ("claimed" if attempt == 1 else "unconfirmed")):
         raise _conflict()
     # Reaching the correction preflight means the first output was received
@@ -170,6 +176,7 @@ def reserve_attempt(s, slot_id, operation_id, identity, *, attempt):
     details = {
         "operation_id": str(operation_id), "gap_id": identity, "usage_id": data.pop("usage_id", None),
         "phase": "original" if attempt == 1 else "correction", "state": "unconfirmed",
+        "generation": data["generation"], "input_digest": data["input_digest"], "graph_key": data["graph_key"],
     }
     row = Idempotency(
         project_id=slot.project_id, actor_id=slot.actor_id, operation="graph.gaps.attempt",

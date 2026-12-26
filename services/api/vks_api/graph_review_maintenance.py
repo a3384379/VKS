@@ -13,6 +13,7 @@ from .business_graph_generation import GraphGenerator
 from .business_graphs import BusinessGraphService
 from .graph_gap_review import GapReview, prepare
 from .graph_proofs import compact, proof_map
+from .graph_review_identity import review_selection
 from .graph_review_recovery import historical_decision, recoverable
 from .identity import UserIdentity
 from .jobs import current_actor
@@ -121,7 +122,7 @@ def _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy):
     return approved
 
 
-def _apply(graphs, pid, aid, record, approved, links):
+def _apply(graphs, pid, aid, record, approved, links, backfill=None):
     """Fence the selection and repeat authorization and evidence checks under the writer lock."""
     service = graphs.links.service
     with GraphGenerator(graphs)._write_session(pid) as s:
@@ -133,13 +134,17 @@ def _apply(graphs, pid, aid, record, approved, links):
         ref = tree.find(pid, root, "graphs", record["graph_key"])
         if not ref or tree.record(ref) != record:
             return 0, 0
+        if backfill:
+            normalized = review_selection(service, s, pid, record)
+            if normalized.get("gap_ids") != backfill or _busy(s, pid, normalized):
+                return 0, 0
         busy = _busy(s, pid, record)
         checked = _inspect(graphs, s, actor, pid, aid, record, approved, Counter(), busy)
         index = review_index(tree, pid, root)
         fresh = history_links(service, s, actor, pid, record, index, exclude=busy) if links else {}
         linked = {k: pin for k, pin in links.items() if fresh.get(k) == pin and k not in checked}
         entries = with_history(index, record, linked) if linked else {}
-        repaired = deepcopy(record)
+        repaired = deepcopy(normalized if backfill else record)
         identities = []
         for key, decision in checked.items():
             if decision != approved[key]:
@@ -151,29 +156,52 @@ def _apply(graphs, pid, aid, record, approved, links):
             for field in ("gap_reviews", "gap_statuses"):
                 repaired.get(field, {}).pop(key, None)
             identities.append(record["gap_ids"][key])
-        if not identities and not linked:
+        if not identities and not linked and not backfill:
             return 0, 0
-        receipt = update_graph_workspace(service, s, pid, actor.id, [repaired] if identities else [],
+        receipt = update_graph_workspace(service, s, pid, actor.id, [repaired] if identities or backfill else [],
                                          review_entries=entries, kind="graph.review.restore")
         if not receipt or receipt.get("no_op"):
             raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未恢复历史判断", 412)
         service.audit(s, actor, pid, "graph.review.restore", record["revision_id"],
-                      metadata={"gap_ids": identities, "history_linked": len(linked),
+                      metadata={"gap_ids": identities, "history_linked": len(linked), "identity_only": bool(backfill),
                                 "commit_id": receipt["commit_id"], "model_calls": 0})
-    # An immutable commit can be checked even if another writer has moved the
-    # workspace since the transaction committed. Do not read a cached head.
+        check = {
+            "graph": record["graph_key"], "root": receipt["root_hash"],
+            "record": sha(canonical(repaired)), "entries": {k: sha(canonical(v)) for k, v in entries.items()},
+        }
+        s.add(Idempotency(project_id=pid, actor_id=actor.id, operation="graph.restore.check",
+                          key=receipt["commit_id"], payload_hash=sha(canonical(check)), response_json=check))
+    _verify_commit(graphs, pid, receipt["commit_id"])
+    return (1 if backfill else len(identities)), len(linked)
+
+
+def _verify_commit(graphs, pid, cid):
+    """Persist the verification obligation with the commit. Never verify a newer head."""
     from .versioning.models import ProjectCommit
     from .versioning.state_tree import StateTree
 
-    with graphs.reading.db() as s:
-        _owner(service, s, pid)
-        commit = s.get(ProjectCommit, receipt["commit_id"])
-        tree = StateTree.for_read(service.objects, s)
-        if (not commit or commit.project_id != pid or commit.root_hash != receipt["root_hash"]
-                or tree.record(tree.find(pid, commit.root_hash, "graphs", record["graph_key"])) != repaired
-                or any(review_index(tree, pid, commit.root_hash).get(k) != v for k, v in entries.items())):
-            raise DomainError("VKS_RESTORE_UNVERIFIED", "恢复提交回读失败，已暂停后续写入", 409)
-    return len(identities), len(linked)
+    service = graphs.links.service
+    try:
+        with GraphGenerator(graphs)._write_session(pid) as s:
+            _owner(service, s, pid)
+            obligation = s.scalar(select(Idempotency).filter_by(
+                project_id=pid, operation="graph.restore.check", key=cid, actor_id=service.owner_id))
+            if not obligation:  # Another consumer has verified this immutable commit.
+                return
+            check = obligation.response_json
+            commit = s.get(ProjectCommit, cid)
+            tree = StateTree.for_read(service.objects, s)
+            if (obligation.payload_hash != sha(canonical(check)) or not commit or commit.project_id != pid
+                    or commit.root_hash != check["root"] or commit.kind != "graph.review.restore"):
+                raise ValueError("restore commit mismatch")
+            record = tree.record(tree.find(pid, commit.root_hash, "graphs", check["graph"]))
+            index = review_index(tree, pid, commit.root_hash)
+            if (sha(canonical(record)) != check["record"] or any(
+                    sha(canonical(index.get(k))) != digest for k, digest in check["entries"].items())):
+                raise ValueError("restore selection mismatch")
+            s.delete(obligation)
+    except Exception as error:
+        raise DomainError("VKS_RESTORE_UNVERIFIED", "恢复已提交，回读未确认，已暂停后续写入", 409) from error
 
 
 def _candidates(record, counts):
@@ -233,7 +261,7 @@ def _fault(counts, exc):
     counts["incomplete"] += 1
 
 
-def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None, expected_analysis_set_id=None):
+def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None, expected_analysis_set_id=None, repair_identities=False):
     """Rebuild each plan from authorized live selections. Do not dispatch a model."""
     from .knowledge_assessments import ASSESSMENT_KIND
 
@@ -249,12 +277,29 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
         if expected_analysis_set_id is not None:
             query = query.where(StudioWorkspace.analysis_set_id == expected_analysis_set_id)
         projects = s.execute(query.order_by(Project.id)).all()
+        pending_checks = s.execute(select(Idempotency.project_id, Idempotency.key).filter_by(
+            actor_id=service.owner_id, operation="graph.restore.check",
+        ).where(Idempotency.project_id.in_([p for p, _ in projects]))).all()
+    if apply:
+        for project, cid in pending_checks:
+            try:
+                _verify_commit(graphs, project, cid)
+                counts["verified_prior"] += 1
+            except DomainError as error:
+                _fault(counts, error)
+                counts["unverified"] += 1
+                apply = False
+                break
+    elif pending_checks:
+        counts["unverified"] += len(pending_checks)
+        counts["incomplete"] += 1
     if project_id and not projects:
         counts["incomplete"] += 1
     plans = []
     roots = []
     retry = getattr(service, "review_retry", None) if apply and project_id is None else None
     deferred = defaultdict(Counter)
+    waiting_slots = defaultdict(set)
 
     def capture(pid, before):
         if retry is not None and (counts["deferred"] > before["deferred"] or counts["incomplete"] > before["incomplete"]):
@@ -281,6 +326,24 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                     counts["scanned"] += 1
                     if record.get("graph_key") != graph or record.get("project_id") != pid:
                         raise DomainError("VKS_OBJECT_CORRUPT", "工作区图谱归属不一致", 409)
+                    if repair_identities:
+                        try:
+                            normalized = review_selection(service, s, pid, record)
+                        except DomainError as exc:
+                            if exc.code != "VKS_STATE_CONFLICT":
+                                raise
+                            counts["ambiguous_identity"] += 1
+                            counts["incomplete"] += 1
+                            continue
+                        ids = normalized.get("gap_ids", {})
+                        counts["questions_checked"] += len(ids)
+                        if normalized != record:
+                            counts["missing_identity"] += len(ids.keys() - record.get("gap_ids", {}).keys())
+                            if _busy(s, pid, normalized):
+                                counts["deferred"] += 1
+                                continue
+                            plans.append((pid, aid, record, {}, {}, ids))
+                        continue
                     keys, anomalies = _candidates(record, counts)
                     pins = review_pins(index, record).get("assessment_pins", {})
                     probe = record.get("previous_graph_ref") and any(
@@ -303,6 +366,9 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                 with graphs.reading.db() as s:
                     actor = _owner(service, s, pid)
                     busy = _busy(s, pid, record)
+                    for key, reason in busy.items():
+                        if reason == "inflight" and (key in keys or probe):
+                            waiting_slots[pid].add(sha(canonical([record["graph_key"], record["gap_ids"][key]])))
                     approved = _inspect(graphs, s, actor, pid, aid, record, keys, counts, busy)
                     links = history_links(service, s, actor, pid, record, index, exclude=approved) if probe else {}
                     counts["anomalies"] += len(links.keys() - anomalies)
@@ -323,17 +389,24 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
             finally:
                 capture(pid, baseline)
 
-    digest = sha(canonical(["review-plan-v2", service.owner_id, project_id, roots, plans, dict(counts)]))
+    digest = sha(canonical(["review-plan-v3", repair_identities, service.owner_id, project_id, roots, plans, dict(counts)]))
     counts["blocked"] = max(0, counts["anomalies"] - counts["eligible"] - counts["history_eligible"]
                              - counts["deferred"] - counts["errors"])
     if expect_plan and expect_plan != digest:
         counts["plan_mismatch"] += 1
         counts["incomplete"] += 1
     elif apply:
-        for plan in plans:
+        for position, plan in enumerate(plans):
             baseline = counts.copy()
             try:
                 restored, linked = _apply(graphs, *plan)
+                if restored or linked:
+                    counts["committed"] += 1
+                    counts["verified"] += 1
+                if repair_identities:
+                    counts["identities_repaired"] += restored * len(plan[5].keys() - plan[2].get("gap_ids", {}).keys())
+                    counts["deferred"] += 1 - restored
+                    continue
                 counts["restored"] += restored
                 counts["history_linked"] += linked
                 changed = len(plan[3]) + len(plan[4]) - restored - linked
@@ -342,6 +415,9 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
             except DomainError as exc:
                 _fault(counts, exc)
                 if exc.code == "VKS_RESTORE_UNVERIFIED":
+                    counts["committed"] += 1
+                    counts["unverified"] += 1
+                    counts["skipped_after_stop"] += len(plans) - position - 1
                     break
             except Exception as exc:
                 log.exception("Could not reconcile graph selection")
@@ -350,7 +426,7 @@ def reconcile_reviews(service, *, apply=False, project_id=None, expect_plan=None
                 capture(plan[0], baseline)
     scopes = dict(projects) if deferred else {}
     for pid, reasons in deferred.items():
-        retry.record(pid, reasons, aid=scopes[pid])
+        retry.record(pid, reasons, aid=scopes[pid], slots=waiting_slots[pid])
     counts["graphs_scanned"] = counts["scanned"]
     counts["decision_eligible"] = counts["eligible"]
     counts["failed"] = counts["errors"]
