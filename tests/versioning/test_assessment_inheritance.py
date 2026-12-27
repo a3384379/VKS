@@ -22,19 +22,23 @@ def test_frozen_effective_citation(x):
     assert overview(x, saved)["gaps"][0]["verification_evidence"] == before
 
 
-def assess(x):
+def assess(x, *, answerability="answerable", evolve=True):
     *_, auth, prefix, mutate = _fixture(x.p)
     quote = "4. 审批退款超时时进入渠道回查原单。"
     text = "# 渠道回查\n\n" + quote + "\n\n## 其他业务\n\n备注。\n"
     job, package = import_document(x.auto, text, with_package=True)
-    x.s.process_job(job)
+    if evolve:
+        x.s.process_job(job)
+    else:
+        x.s.cancel_job(x.o, job, pid=x.pid)
     module = overview(x)
     gap = module["gaps"][0]
     pack = _data(mutate("/evidence-packs", {"analysis_set_id": x.aid, "question": gap["question"]}))
     item = next(i for i in pack["items"] if quote in i["quote"])
     saved = _data(mutate("/assessments", {
         "graph_key": module["graph_key"], "gap_key": gap["key"], "graph_release_id": module["source_release_id"],
-        "pack_id": pack["pack_id"], "answerability": "answerable", "reason": "引文明确说明超时后回查原单。",
+        "pack_id": pack["pack_id"], "answerability": answerability,
+        "reason": "引文明确说明超时后回查原单。" if answerability == "answerable" else "引文未说明完整回查条件。",
         "quotes": [{"pack_id": pack["pack_id"], "item_id": item["item_id"], "quote": quote}],
         "evaluator_version": "external-test",
     }))

@@ -23,6 +23,15 @@ jobs:
       - name: Smoke tests
         run: |
           uv run --frozen pytest -q tests/test_ci_scope.py tests/contracts/test_contracts.py \
+            'tests/documents/test_knowledge_maintenance.py::test_enabled_origin_event_runs_model_updates_draft_and_deduplicates[True-True]' \
+            tests/documents/test_knowledge_maintenance.py::test_pending_maintenance_snapshot_respects_interruption \
+            tests/mcp/test_graph_review_sdk.py::test_site_sdk_keeps_disconnected_assessment_on_first_append \
+            tests/mcp/test_integration_center.py::test_site_catalog_and_sync_receipt_isolation \
+            'tests/mcp/test_site_authoring_transport.py::test_live_site_mcp_authoring_and_access_fence[True]' \
+            tests/versioning/test_assessment_history_workflow.py \
+            tests/versioning/test_assessment_inheritance.py::test_changed_proof_only_retains_the_authorized_legacy_receipt \
+            tests/versioning/test_review_stale_pin.py \
+            tests/versioning/test_graph_stability.py::test_public_snapshot_always_waits_and_hides_other_authors_job \
             tests/versioning/test_gap_rules.py::test_explicit_scopes_on_both_sides_and_unrelated_followup \
             tests/versioning/test_review_focus.py::test_priority_preserves_chapter_ids_and_all_originals
       - id: changes

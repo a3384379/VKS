@@ -163,18 +163,75 @@ def _context_reference(graphs, s, actor, pid, choices, old, new, used):
     return True
 
 
-def _stale_reference(graphs, s, actor, pid, choices, before, after, prior, record, key, pin, equivalent):
-    """Link an already stale insufficient receipt on the exact parent, without accepting any proof."""
+def _original_inputs(service, s, actor, pid, saved, selected):
+    """Check immutable excerpts, including context, without asking for current revisions."""
+    from .documents import DocumentService
+
+    for ref, quotes in zip(saved["used_evidence"], selected, strict=True):
+        doc = s.get(Revision, ref["document_revision_id"])
+        entity = s.get(Entity, ref["document_id"])
+        if (not entity or entity.type != "document" or entity.project_id != pid or doc.entity_id != entity.id
+                or ref.get("document_key", entity.stable_key) != entity.stable_key):
+            return False
+        if sid := ref.get("section_revision_id"):
+            if sid not in DocumentService.section_members(s, entity, doc, {sid}):
+                return False
+            source = s.get(Revision, sid)
+            if s.get(Entity, source.entity_id).stable_key != ref["section_key"]:
+                return False
+        else:
+            source = doc
+            sections = DocumentService._sections(s, entity, doc)
+            if not sections or not all(service._visible_revision(s, actor, pid, row) for row in sections):
+                return False
+        # _selected_quotes validated the item identity, span format and quote binding.
+        span = ref.get("source_span")
+        if (not span or not source.content or source.semantic_content_sha256 != ref["content_sha256"]
+                or span["end"] > len(source.content) or source.content[span["start"]:span["end"]] != ref.get("quote")
+                or any(source.content.count(q) != 1 for q in quotes)):
+            return False
+    return True
+
+
+def _historical_receipt(service, s, actor, pid, prior, key, identity, pin):
+    """Bind an independent assessment to its original subject, evidence and ordered inputs."""
     from .assessment_diagnostics import _selected_quotes
-    from .business_graph_generation import review_contexts
-    from .business_graphs import graph_gap_key
-    from .graph_review_sources import same_review_input
     from .knowledge_assessments import (
         _authorize_receipt_inputs,
+        _input_fingerprint,
         _question_fingerprint,
         _receipt_question,
         _stored_receipt,
     )
+
+    saved = _stored_receipt(service, s, actor, pid, pin["assessment_id"])
+    receipt = saved["receipt"]
+    if (saved["graph_release_id"] != prior["release_id"]
+            or receipt["subject"] != {"graph_key": prior["graph_key"], "gap_key": key}
+            or receipt["answerability"] not in {"answerable", "insufficient"} or not saved["used_evidence"]):
+        return None
+    _authorize_receipt_inputs(service, s, actor, pid, saved)
+    original, supporting = _receipt_question(service, s, actor, pid, saved)
+    selected = _selected_quotes(saved)
+    if (original.gap_id != identity or original.key != key or selected is None
+            or saved["supporting"] != supporting or saved["question"] != _question_fingerprint(original, supporting)
+            or receipt.get("input_fingerprint") != _input_fingerprint(
+                saved["question"], saved["used_evidence"], receipt["evaluator_version"],
+                receipt.get("model_config_fingerprint"))):
+        return None
+    try:
+        return saved if _original_inputs(service, s, actor, pid, saved, selected) else None
+    except DomainError as error:
+        if error.code == "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+            return None
+        raise
+
+
+def _stale_reference(graphs, s, actor, pid, choices, before, after, prior, record, key, pin, equivalent):
+    """Link an already stale insufficient receipt on the exact parent, without accepting any proof."""
+    from .business_graph_generation import review_contexts
+    from .business_graphs import graph_gap_key
+    from .graph_review_sources import same_review_input
 
     if (pin.get("validity") != "stale" or pin.get("expanded_inputs") or pin.get("history_only")
             or not pin.get("assessment_id") or before.menu != after.menu or before.title != after.title
@@ -190,33 +247,8 @@ def _stale_reference(graphs, s, actor, pid, choices, before, after, prior, recor
     scope = review_contexts(before).get(key)
     if not scope or scope != review_contexts(after).get(key):
         return False
-    service = graphs.links.service
-    saved = _stored_receipt(service, s, actor, pid, pin["assessment_id"])
-    receipt = saved["receipt"]
-    selected = _selected_quotes(saved)
-    if (receipt["answerability"] != "insufficient" or selected is None
-            or receipt["subject"] != {"graph_key": graph, "gap_key": key}
-            or saved["graph_release_id"] != prior["release_id"] or not saved["used_evidence"]):
-        return False
-    _authorize_receipt_inputs(service, s, actor, pid, saved)
-    # Negative assessments may cite partial facts. Verify the exact original
-    # input span even when its current revision has changed.
-    for ref, quotes in zip(saved["used_evidence"], selected, strict=True):
-        if not quotes:
-            continue
-        span = ref.get("source_span") or {}
-        rid = ref.get("section_revision_id")
-        section = s.get(Revision, rid) if rid else None
-        start, end = span.get("start"), span.get("end")
-        if (not section or not isinstance(start, int) or not isinstance(end, int)
-                or not section.content or not 0 <= start < end <= len(section.content)
-                or section.semantic_content_sha256 != ref["content_sha256"]
-                or section.content[start:end] != ref["quote"]
-                or any(section.content.count(q) != 1 for q in quotes)):
-            return False
-    original, supporting = _receipt_question(service, s, actor, pid, saved)
-    if (original.gap_id != prior["gap_ids"][key] or saved["question"] != _question_fingerprint(original, supporting)
-            or original.question != previous[0].question or original.missing_evidence != previous[0].missing_evidence):
+    saved = _historical_receipt(graphs.links.service, s, actor, pid, prior, key, prior["gap_ids"][key], pin)
+    if not saved or saved["receipt"]["answerability"] != "insufficient":
         return False
     left, right = ({e.key: e for e in graph.evidence} for graph in (before, after))
     changed = False
@@ -235,16 +267,9 @@ def _stale_reference(graphs, s, actor, pid, choices, before, after, prior, recor
 
 def changed_proof_history(graphs, s, actor, pid, before, after, prior, record, index, equivalent):
     """A superseded proof may retain a receipt ID, never its authority or closure."""
-    from .assessment_diagnostics import _selected_quotes
     from .business_graph_generation import review_contexts
     from .graph_review_identity import review_selection
     from .graph_review_sources import same_review_input
-    from .knowledge_assessments import (
-        _authorize_receipt_inputs,
-        _question_fingerprint,
-        _receipt_question,
-        _stored_receipt,
-    )
     from .versioning.graphs import graph_origin
 
     graph = before.graph_key
@@ -311,16 +336,9 @@ def changed_proof_history(graphs, s, actor, pid, before, after, prior, record, i
                     break
             if not visible:
                 continue
-            saved = _stored_receipt(service, s, actor, pid, pins[k]["assessment_id"])
-            receipt = saved["receipt"]
-            if (saved["graph_release_id"] != prior["release_id"]
-                    or receipt["subject"] != {"graph_key": graph, "gap_key": k}
-                    or receipt["answerability"] != "answerable" or not _selected_quotes(saved)):
-                continue
-            _authorize_receipt_inputs(service, s, actor, pid, saved)
-            original, supporting = _receipt_question(service, s, actor, pid, saved)
-            if (original.gap_id != identity or original.key != k
-                    or saved["question"] != _question_fingerprint(original, supporting)):
+            # The retired automatic proof and the independent assessment may
+            # disagree. Keep the latter's actual verdict strictly historical.
+            if not _historical_receipt(service, s, actor, pid, prior, k, identity, pins[k]):
                 continue
             result[k] = dict(pins[k], history_only=True, validity="stale", stale_reasons=list(dict.fromkeys([
                 *pins[k].get("stale_reasons", ()), "evidence_changed", "history_only",

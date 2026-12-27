@@ -111,6 +111,18 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             updated = first.structuredContent["data"]
             replay = await call("save_workspace_document", sync_session_id=sid, idempotency_key="billing-document", **body)
             assert replay["entity_revision_id"] == updated["entity_revision_id"]
+            with service.Session() as session:
+                [background] = session.scalars(select(Job).where(
+                    Job.project_id == pid, Job.kind == "graph_evolution_scan",
+                    Job.input_json["auto_graph"]["source"].as_string() == "documents",
+                )).all()
+                assert background.state == "queued"
+                assert background.input_json["auto_graph"]["revision_ids"] == [updated["entity_revision_id"]]
+                assert "_integration_sync_id" not in background.input_json
+            pending = await call("get_sync_session", sync_session_id=sid)
+            [scan] = [row for row in pending["changes"] if row["kind"] == "graph_scan"]
+            assert (scan["role"], scan["job_state"], scan["target_id"]) == ("scheduled", "queued", background.id)
+            service.process_job(background.id)
             latest = await call("list_workspace_documents", analysis_set_id=aid, query="public.md")
             snapshot = await call("save_workspace_snapshot", sync_session_id=sid, analysis_set_id=aid,
                                   name="开票资料固定版", idempotency_key="billing-version",
@@ -136,19 +148,11 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             assert saved_graph["graph"]["evidence"][0]["section_revision_id"] == section["entity_revision_id"]
             finished = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert finished["state"] == "completed"
-            with service.Session() as session:
-                [background] = session.scalars(select(Job).where(
-                    Job.project_id == pid, Job.kind == "graph_evolution_scan",
-                    Job.input_json["auto_graph"]["source"].as_string() == "documents",
-                )).all()
-                assert background.state == "queued"
-                assert background.input_json["auto_graph"]["revision_ids"] == [updated["entity_revision_id"]]
-                assert "_integration_sync_id" not in background.input_json
             again = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert again == finished
             sync = (await audit.get(prefix + f"/sync-sessions/{sid}")).json()["data"]
             [scan] = [row for row in sync["changes"] if row["kind"] == "graph_scan"]
-            assert (scan["role"], scan["job_state"], scan["target_id"]) == ("scheduled", "queued", background.id)
+            assert (scan["role"], scan["job_state"], scan["target_id"]) == ("scheduled", "succeeded", background.id)
             [receipt] = [row for row in sync["changes"] if row["kind"] == "document" and row["role"] == "created"]
             assert receipt["target_id"] == updated["entity_revision_id"]
             assert any(row["role"] == "replayed" and row["target_id"] == receipt["target_id"] for row in sync["changes"])
@@ -257,7 +261,6 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             resumed = await audit.post(resume_path, headers=new_headers,
                                        json={"row_version": expired["row_version"], "takeover": True})
             assert resumed.status_code == 200 and resumed.json()["data"]["state"] == "active"
-            service.process_job(background.id)
             observed = await call("get_sync_session", sync_session_id=sid)
             assert observed["state"] == "completed"
             [updated_scan] = [row for row in observed["changes"] if row["kind"] == "graph_scan"]

@@ -69,6 +69,15 @@ def _fixture(pilot):
 def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(
     pilot, monkeypatch, catalogue, lose_worker_after_snapshot,
 ):
+    _automatic_snapshot(pilot, monkeypatch, catalogue, lose_worker_after_snapshot)
+
+
+@pytest.mark.parametrize("interruption", ["cancel", "changed"])
+def test_pending_maintenance_snapshot_respects_interruption(pilot, monkeypatch, interruption):
+    _automatic_snapshot(pilot, monkeypatch, True, False, interruption)
+
+
+def _automatic_snapshot(pilot, monkeypatch, catalogue, lose_worker_after_snapshot, interruption=None):
     owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
     service.catalogue_writes = catalogue
     manager = test_materials.MaterialService(service)
@@ -147,6 +156,41 @@ def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(
             return receipt
 
         monkeypatch.setattr(test_materials.MaterialService, "save_workspace_version", measure_saved_version)
+        # Let the maintenance worker reach save before the document scans.
+        # It must release the worker slot and retain the applied change set.
+        jid = run["job_id"]
+        expired = "2000-01-01T00:00:00Z"
+        execute_job(service, jid)
+        with service.db() as s:
+            job = s.get(Job, jid)
+            assert (job.state, job.stage) == ("retry_wait", "WAITING_FOR_GRAPH"), job.error_json
+            checkpoint = s.get(KnowledgeMaintenanceRun, run["run_id"]).checkpoint_json
+            assert checkpoint["new_revision_ids"] and not checkpoint.get("release_id")
+            job.lease_until = expired
+        reconcile(service)
+        with service.db() as s:
+            job = s.get(Job, jid)
+            assert job.state == "retry_wait" and job.attempt == 1 and job.lease_until > expired
+        if interruption == "cancel":
+            service.cancel_job(owner, jid)
+        elif interruption == "changed":
+            install(workspace, {"later.md": "# Subsequent edit\n\nDifferent selection."})
+        with service.db() as s:
+            scans = list(s.scalars(select(Job.id).filter_by(project_id=pid, kind="graph_evolution_scan", state="queued")))
+        assert scans
+        for scan in scans:
+            execute_job(service, scan)
+        with service.db() as s:
+            assert all(s.get(Job, scan).state == "succeeded" for scan in scans)
+            s.get(Job, jid).lease_until = expired
+        reconcile(service)
+        if interruption:
+            execute_job(service, jid)
+            stopped = _data(web.get(f"{prefix}/maintenance-runs/{run['run_id']}", headers=auth))
+            assert stopped["state"] == ("cancelled" if interruption == "cancel" else "conflict")
+            assert not stopped["release_id"] and invoked == [issue["key"]]
+            assert [step["action"] for step in stopped["steps"]].count("apply_changes") == 1
+            return
     if lose_worker_after_snapshot:
         from vks_api.knowledge_maintenance_run import MaintenanceExecutor
 

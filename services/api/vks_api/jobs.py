@@ -174,6 +174,16 @@ def reconcile(service):
             if job.cancel_requested:
                 job.state = "cancelled"
                 job.stage = "CANCELLED"
+            elif (job.kind == "knowledge_maintenance_run" and job.state == "retry_wait"
+                  and job.stage == "WAITING_FOR_GRAPH"):
+                from .graph_stability import pending_update
+                from .service import future
+
+                if pending_update(s, job.project_id, job.input_json["analysis_set_id"]):
+                    # No worker, attempt or model budget is consumed while waiting.
+                    job.lease_until = future(10)
+                    continue
+                requeue(s, job)
             elif job.kind == "capture":
                 job.state = "failed"
                 job.stage = "INTERRUPTED"
@@ -1048,6 +1058,21 @@ def _execute_job(service, jid):
                     from .knowledge_maintenance_models import KnowledgeMaintenanceRun
 
                     run = s.get(KnowledgeMaintenanceRun, job.input_json["run_id"])
+                    # Only an already applied, checkpointed document change can
+                    # resume here. It reuses the apply receipt and the original
+                    # selection version. Never retry an arbitrary model failure.
+                    if (run and run.job_id == jid and not job.cancel_requested
+                            and error.code == "VKS_STATE_CONFLICT" and error.details.get("reason") == "graph_update_pending"
+                            and error.details.get("snapshot_saved") is False
+                            and run.checkpoint_json.get("change_set_id") and run.checkpoint_json.get("new_revision_ids")
+                            and "current_selection_version" in run.checkpoint_json):
+                        job.state = "retry_wait"
+                        job.stage = "WAITING_FOR_GRAPH"
+                        job.lease_until = future(10)
+                        job.updated_at = now()
+                        job.error_json = {}
+                        service.audit(s, owner, pid, "job.waiting_for_graph", jid)
+                        return
                     retry = bool(run and run.checkpoint_json.get("retry_attempt_number") == attempt
                                  and attempt <= 3 and not job.cancel_requested)
                     if retry:

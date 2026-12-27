@@ -6,8 +6,8 @@ from .models import Job
 from .service import DomainError, canonical, sha
 
 
-def require_settled(s, pid, aid, actor):
-    """Called inside the idempotent save, under the workspace write fence. Never sleep under it."""
+def pending_update(s, pid, aid):
+    """Use the same set of writers for scheduling and the actual snapshot fence."""
     from .graph_evolution_runs import JOB_KIND
 
     jobs = s.scalars(select(Job).where(
@@ -18,8 +18,13 @@ def require_settled(s, pid, aid, actor):
     ))
     for job in jobs:
         params = job.input_json["auto_graph"]
-        if params.get("preview") or params.get("analyze_only"):
-            continue
+        if not params.get("preview") and not params.get("analyze_only"):
+            return job
+
+
+def require_settled(s, pid, aid, actor):
+    """Called inside the idempotent save, under the workspace write fence. Never sleep under it."""
+    if job := pending_update(s, pid, aid):
         details = {"reason": "graph_update_pending", "snapshot_saved": False}
         if job.created_by == actor.id:
             details.update(job_id=job.id, state=job.state)

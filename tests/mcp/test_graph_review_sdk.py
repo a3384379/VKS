@@ -18,6 +18,50 @@ x, auto, materials, pilot, pytestmark = (
 
 
 @pytest.mark.asyncio
+async def test_site_sdk_keeps_disconnected_assessment_on_first_append(x):
+    from vks_api.versioning.graphs import update_graph_workspace
+
+    from tests.versioning.test_assessment_history_workflow import retired_proof, selection
+
+    source, original, receipt, _, _ = retired_proof(x)
+    with x.s.db() as s:
+        _, current, _ = selection(x, s)
+        update_graph_workspace(x.s, s, x.pid, x.o.id, [current], review_entries={"example": {}})
+    evidence, _ = x.add_doc("归档后收到的渠道日志。", filename="later.md")
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=x.w.app), headers=x.h, trust_env=False) as client,
+        streamable_http_client("http://127.0.0.1/api/v3/site-mcp", http_client=client) as (receive, send, _),
+        ClientSession(receive, send) as sdk,
+    ):
+        await sdk.initialize()
+
+        async def call(name, **args):
+            result = await sdk.call_tool(name, {"project_id": x.pid, **args})
+            assert not result.isError, result.structuredContent
+            return result.structuredContent["data"]
+
+        scope = {**x.scope, "gap_id": original["gap_id"]}
+        detail = await call("get_business_graph_gap", **scope)
+        assert detail["receipt_comparison"]["assessment_id"] == receipt["assessment_id"]
+        state = detail["assessment_state"]
+        assert state["validity"] == "stale" and "history_only" in state["stale_reasons"]
+        draft = await call("get_business_graph_authoring", graph_key="example", release_id=source)
+        form = dict(**scope, gap_key=original["key"], base_graph_version=draft["graph_version"],
+                    release_id=source, evidence=[evidence], operation_id=str(uuid4()), reassess=False)
+        for preview in (True, False, False):
+            item = await call("submit_business_graph_gap_evidence", **form, preflight_only=preview)
+            assert item["assessment_state"] == state and item["review_reason"] == "proof_changed"
+            assert len(item["evidence"]) == len(detail["evidence"]) + int(not preview)
+        saved = x.snapshot("after SDK evidence")
+        for params in ({"analysis_set_id": x.aid}, {"release_id": saved}):
+            view = await call("list_business_graphs", **params)
+            gap, = [g for m in view["modules"] for g in m["gaps"] if g["gap_id"] == original["gap_id"]]
+            assert gap["assessment_state"] == state and gap["status"] == "待验证"
+            assert not gap.get("verification_evidence")
+    assert not x.calls
+
+
+@pytest.mark.asyncio
 async def test_sdk_evidence_replay_uses_the_original_review(x):
     evidence, _ = x.add_doc()
     rid = x.snapshot("sdk")
