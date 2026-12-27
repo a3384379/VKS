@@ -925,6 +925,10 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
     if not unique:
         return None, questions
     commit = s.get(ProjectCommit, run.scope["source_commit_id"])
+    if not (preview_only or analyze_only):
+        from .graph_stability import require_current_sources
+
+        require_current_sources(evolution, s, actor, pid, aid, commit, run.scope.get("source_digest"))
     release = _pin_source(s, actor, pid, commit)
     if preview_only and base_origin.release.id != release.id:
         for candidate in _citation_candidates(evolution, s, actor, pid, base, base_origin, release, version):
@@ -1180,6 +1184,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 graph_keys=[] if inspection else keys), list(sources), job=job, evolve=True, source_commit_id=commit.id)
             if scoped_choices is not None:
                 run.scope = {**run.scope, "source_choices": scoped_choices}
+            else:
+                run.scope = {**run.scope, "source_digest": sha(canonical(choices))}
 
     # Extract in bounded batches against one frozen source set so that the final
     # plan can detect conflicts between chapters processed in different batches.
@@ -1344,6 +1350,12 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                         findings[graph_key] = result
                     elif result:
                         (previews if preview_only else updates)[graph_key] = result.model_dump(mode="json")
+                        if not preview_only:
+                            scan.service.audit(s, actor, pid, "graph.auto.apply", str(result.commit_id), metadata={
+                                "job_id": jid, "source_commit_id": run.scope["source_commit_id"],
+                                "revision_id": str(result.revision_id), "steps": result.steps, "rules": result.rules,
+                                "resolved_gap_count": len(result.resolved_gaps),
+                            })
                     write_progress.processed += 1
                     write_progress.timing.updated_at = now()
                     run.scope = {**run.scope, "auto_result": {"updates": updates, "previews": previews, "findings": findings}, "auto_conflicts": conflicts,
@@ -1381,7 +1393,10 @@ def run_auto_job(scan, jid, attempt, pid, payload):
 
         for key in updates:
             try:
-                refresh(scan.graphs, actor, pid, aid, key)
+                pending = refresh(scan.graphs, actor, pid, aid, key, allow_generation=False)
+                if pending:
+                    review.append(AutoReview(graph_key=key, kind="risk",
+                                             message="步骤原文或适用范围变化，需手动整理讲解。后台未调用模型。"))
             except Exception:
                 # The graph was committed already. Do not replay writes on a reading failure.
                 review.append(AutoReview(graph_key=key, kind="risk",

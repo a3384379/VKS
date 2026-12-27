@@ -169,3 +169,31 @@ def preflight(graphs, s, actor, pid, form, target, ctx, origin, record, choices)
             "new_keys": [r["key"] for r in additions],
         }
     return additions, locators, checks
+
+
+def step_candidates(graphs, s, actor, pid, form, gap):
+    """Offer only visible, current, verbatim step evidence. Never promote it into a proof."""
+    selection = graphs._selected_graphs(s, actor, pid, None, str(form.analysis_set_id))
+    if not selection:
+        return []
+    loaded = graphs._load_selection(s, actor, pid, selection, form.graph_key)
+    if not loaded:
+        return []
+    projection = loaded[4]
+    steps = {loc.step_key for loc in gap.locations if loc.step_key}
+    if gap.target_kind == "scenario":
+        scenes = {loc.scenario_key for loc in gap.locations if loc.scenario_key == gap.target_key}
+        for scene in projection.graph.scenarios:
+            if scene.key in scenes and projection.supported(scene):
+                steps.update(step.key for step in projection.scenario(scene, None, canvas=True).steps)
+    keys = {k for step in projection.graph.steps if step.key in steps and projection.supported(step)
+            for k in step.evidence_keys}
+    keys.difference_update(row.key for row in gap.evidence)
+    refs = [r for r in projection.graph.evidence if r.key in keys and r.key in projection.evidence]
+    if not refs:
+        return []
+    analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=str(form.analysis_set_id), graph=True)
+    choices, _ = graphs.reading.selections(s, analysis, None)
+    visible = graphs._evidence(s, actor, pid, choices, refs)
+    return [r.key for r in reversed(refs) if r.key in visible and r.claim.strip()
+            and (s.get(Revision, str(r.section_revision_id)).content or "").count(r.claim) == 1]

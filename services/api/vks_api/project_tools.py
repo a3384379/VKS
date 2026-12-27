@@ -445,7 +445,7 @@ class ProjectTools:
                         actor, pid, {"analysis_set_id": working.id, "name": name,
                                      "expected_selection_version": analysis.selection_version if analysis else None,
                                      "expected_documents": documents},
-                        operation_key, session=s,
+                        operation_key, session=s, intermediate=False,
                     )
                 legacy = MaterialService(self.service).checkpoint(
                     actor, pid, form.analysis_set_id, name, operation_key, session=s,

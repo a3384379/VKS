@@ -114,7 +114,7 @@ def submit(authoring, actor, pid, form):
     with authoring.generator._write_session(pid) as s:
         before = overview(graphs, s, actor, pid, form)
         item = find_gap(before, form)
-        target, ctx = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=True)
+        target, ctx = authoring._read(s, actor, pid, form.graph_key, form.release_id)
         if not ctx.graph or item.key != form.gap_key:
             raise DomainError("VKS_VERSION_CONFLICT", "核实范围已变化，请回读问题", 412)
         aid = str(form.analysis_set_id)
@@ -129,6 +129,18 @@ def submit(authoring, actor, pid, form):
         origin = graph_revision(service, s, pid, record).graph
         analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
         choices, _ = graphs.reading.selections(s, analysis, None)
+        if ctx.write_conflict and not form.preflight_only:
+            # A successful append changes its own proof. An exact replay can
+            # only read the original operation, never authorize another send.
+            prior = service._idempotency_record(
+                s, actor, pid, "graph.gaps.evidence", request_key, sha(canonical(payload)),
+            )
+            if prior:
+                return item, prior.response_json.get("operation_id"), False
+        if ctx.write_conflict:
+            from .graph_stability import require_same_question
+
+            require_same_question(graphs, s, actor, pid, form, ctx, record, origin, choices)
         additions, locators, checks = preflight(graphs, s, actor, pid, form, target, ctx, origin, record, choices)
         if form.preflight_only:
             if ctx.graph_version != form.base_graph_version:
@@ -156,7 +168,7 @@ def submit(authoring, actor, pid, form):
                 if not update_graph_workspace(service, s, pid, actor.id, [proposed], kind="graph.gap_evidence"):
                     raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未保存补证", 412)
                 _guard_materials(before, overview(graphs, s, actor, pid, form), form, additions)
-                _, updated = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=True)
+                _, updated = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=not ctx.write_conflict)
                 saved_version = updated.graph_version
             if not form.reassess:
                 return {}
@@ -179,6 +191,8 @@ def submit(authoring, actor, pid, form):
                 raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "该操作编号已用于其他核实请求", 409)
             binding = {"release_id": str(form.release_id), "gap_key": form.gap_key, "graph_version": saved_version,
                        "billing_cursor": billing_cursors(s, pid, form.graph_key, [form.gap_id])[form.gap_id]}
+            if ctx.write_conflict:
+                binding["live_revision_id"] = record["revision_id"]
             service.idem(s, actor, pid, operation, key, body, lambda: {
                 **pending(review, evidence_pending=True), "evidence_binding": binding,
             })
@@ -1050,6 +1064,11 @@ def _reassess(authoring, actor, pid, form, run):
                 "VKS_EVIDENCE_STALE", "VKS_INVALID_EVIDENCE",
             }
             receipt = run.receipts.get(identity)
+            if error.code == "VKS_VERSION_CONFLICT" and error.details.get("reason") == "question_changed" and (
+                receipt is None or (not receipt.model_calls and receipt.outcome == "not_sent")
+            ):
+                notices[key] = "本题发送前版本已变化，已隔离，请回读后再核实。"
+                local = True
             unknown = receipt is not None and receipt.outcome == "unconfirmed"
             if unknown:
                 notices[key] = "本题发送结果未确认，请核对原操作用量，禁止重发。"
@@ -1166,7 +1185,8 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
 
     def check(latest):
         if any(not same_question(original, latest, key) for key in requests):
-            raise DomainError("VKS_VERSION_CONFLICT", "核实期间图谱或资料已更新，请重新核实", 412)
+            raise DomainError("VKS_VERSION_CONFLICT", "核实期间图谱或资料已更新，请重新核实", 412,
+                              {"reason": "question_changed"})
 
     from .graph_review_dispatch import bind_usage, finish_attempt, reserve_attempt
 
@@ -1401,8 +1421,16 @@ def install_review(app, authoring, envelope, actor):
     def detail(pid: UUID, form: GapQuery, request: Request, a: Principal):
         with authoring.graphs.reading.db() as s:
             from .assessment_diagnostics import compare_receipt, recovery_reason
+            from .graph_gap_materials import step_candidates
+            from .graph_review_dispatch import describe_hold, mark_review_holds
 
-            gap = find_gap(overview(authoring.graphs, s, a, str(pid), form), form)
+            view = overview(authoring.graphs, s, a, str(pid), form)
+            mark_review_holds(s, str(pid), view)
+            gap = find_gap(view, form)
+            if gap.review_hold:
+                describe_hold(s, a, str(pid), form, gap)
+            elif gap.status != "已核实" and (keys := step_candidates(authoring.graphs, s, a, str(pid), form, gap)):
+                gap.review_notice = "相关步骤可核对的原文引用（未计入直接依据）：" + "、".join(keys[:16])
             gap.recovery_reason = recovery_reason(authoring.graphs, s, a, str(pid), form, gap)
             gap.receipt_comparison = compare_receipt(authoring.graphs.links.service, s, a, str(pid), form.graph_key, gap, str(form.analysis_set_id))
             return envelope(request, gap)

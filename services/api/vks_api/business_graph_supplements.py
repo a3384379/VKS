@@ -572,9 +572,11 @@ class GraphSupplements:
                     if self.service.catalogue_writes:
                         from .versioning.service import VersionService
 
+                        # This internal source pin must precede its own queued scan.
                         named = VersionService(self.service).save_workspace(
                             actor, pid, {"analysis_set_id": aid, "name": name,
                                          "expected_selection_version": analysis.selection_version}, key, session=s,
+                            intermediate=True,
                         )
                         release = named["release_id"]
                     else:

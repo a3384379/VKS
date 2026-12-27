@@ -99,8 +99,17 @@ def model(service, actor, pid, config, packet, correction="", *, schema_type=Rep
         raise DomainError("VKS_LIMIT_EXCEEDED", "当前场景超出模型输入预算，请分批整理", 422)
     if config != gap_model_config(service, actor, pid):
         raise DomainError("VKS_VERSION_CONFLICT", "模型设置已改变", 409)
+    from .graph_edition_usage import EditionCall, edition_scope
+
+    call = None
+    if scope := edition_scope.get():
+        call = EditionCall(service, actor, pid, scope, config, body)
+        if (replayed := call.replay(schema_type)) is not None:
+            return replayed
     ai = ai_gateway.AiService(service)
-    uid = ai.reserve(actor, pid, config, bound, purpose="association")
+    uid = ai.reserve(actor, pid, config, bound, purpose="association",
+                     **({"on_reserved": call.reserve} if call else {}))
+    settlement = {"on_settled": call.settle} if call else {}
     tokens = (None, None)
     try:
         response = ai_gateway.request_model(dict(config, _request_timeout_seconds=180, _adaptive_association=True), body)
@@ -108,13 +117,21 @@ def model(service, actor, pid, config, packet, correction="", *, schema_type=Rep
         if tokens[1] > config["max_output_tokens"]:
             raise ValueError("output_budget")
         reply = schema_type.model_validate(structured_model_data(config["protocol"], response), strict=True)
+        if call:
+            from .graph_editions import save
+
+            call.result = reply.model_dump(mode="json")
+            save(call.path, call.result)
     except ai_gateway.ModelNotSent as exc:
-        ai.settle(uid, config, 0, 0, "not_sent", exc.code)
+        ai.settle(uid, config, 0, 0, "not_sent", exc.code, **settlement)
         raise
-    except Exception:
-        ai.settle(uid, config, *tokens, "failed")
+    except Exception as exc:
+        ai.settle(uid, config, *tokens, "failed", **settlement)
+        if call and isinstance(exc, ValueError):
+            raise DomainError("VKS_STATE_CONFLICT", "模型响应无法核对，请先核对用量。", 409,
+                              {"usage_id": uid, "safe_to_retry": False}) from exc
         raise
-    ai.settle(uid, config, *tokens, "succeeded")
+    ai.settle(uid, config, *tokens, "succeeded", **settlement)
     return reply
 
 

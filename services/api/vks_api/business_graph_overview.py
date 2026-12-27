@@ -812,7 +812,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         gap.review_reason = decision_reason(judgment) if readable else (
                             None if judgment else record.get("gap_reviews", {}).get(gap.key)
                         )
-                        if has_proof and not judgment:
+                        # A frozen pending status can reflect a coverage failure.
+                        # Preserve the historical proof, but do not present it as
+                        # verified merely because live_checks is skipped for releases.
+                        if has_proof and not judgment and (not release_id or gap.status == "已核实"):
                             members = [evidence[k] for k in proof_keys(proofs[gap.key])]
                             gap.verification_evidence = [verification_citation(e, e.claim) for e in members]
                             if not release_id and gap.status == "待验证":

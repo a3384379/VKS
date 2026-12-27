@@ -69,7 +69,11 @@ def test_coverage_changes_are_projected_without_losing_proofs_or_billing(x, monk
         assert x.review(operation_id=str(uuid4())).status_code == 200
         assert before == record(x) and len(x.calls) == calls
         ref = x.snapshot("checked")
-        assert overview(x, ref)["gaps"][0]["status"] == "待验证"
+        frozen_gap = overview(x, ref)["gaps"][0]
+        assert frozen_gap["status"] == "待验证"
+        assert not frozen_gap.get("verification_evidence")
+        assert frozen_gap["evidence"] == gap["evidence"]
+        assert overview(x, frozen)["gaps"][0]["verification_evidence"] == expected_proof
     assert x.read()["status"] == "已核实"
     assert x.read()["verification_evidence"] == expected_proof
     assert len(x.calls) == calls

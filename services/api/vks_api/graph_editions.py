@@ -85,13 +85,70 @@ def project(service, pid, graph, scene, steps, evidence):
     return result
 
 
+def _reusable(graphs, actor, pid, aid, scene, prior):
+    """Replay a prior step signature with old IDs only after checking both complete chapters."""
+    from .business_graph_contracts import GraphEvidenceInput
+    from .graph_review_sources import write_equivalence
+    from .models import Revision
+
+    sources = {e.key: e for e in scene.evidence}
+    previous = prior.get("sources", {})
+    result = {}
+    with graphs.reading.db() as s:
+        equivalent = None
+        for step in scene.steps:
+            signed = prior.get("basis", {}).get(step.key)
+            if not signed:
+                continue
+            if signed == signature(scene.label, step, sources):
+                result[step.key] = prior["items"][step.key]
+                continue
+            keys = set(step.evidence_keys)
+            if not keys or not keys <= previous.keys() or not keys <= sources.keys():
+                continue
+            originals = {}
+            for key in keys:
+                current = sources[key]
+                did, sid = previous[key]
+                originals[key] = current.model_copy(update={"document_revision_id": did, "section_revision_id": sid})
+            if signed != signature(scene.label, step, originals):
+                continue
+            if equivalent is None:
+                analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
+                choices, _ = graphs.reading.selections(s, analysis, None)
+                equivalent = write_equivalence(graphs, s, actor, pid, choices)
+            chapters = {}
+            for key in keys:
+                pair = []
+                for ref in (originals[key], sources[key]):
+                    chapter = s.get(Revision, str(ref.section_revision_id))
+                    if not chapter or chapter.project_id != pid:
+                        break
+                    pair.append(GraphEvidenceInput(
+                        key=key, claim=ref.claim, document_revision_id=ref.document_revision_id,
+                        section_revision_id=ref.section_revision_id, content_sha256=chapter.content_sha256,
+                    ))
+                if len(pair) != 2 or not equivalent(*pair):
+                    break
+                chapters[key] = chapter.content
+            facts = prior["items"][step.key]
+            if keys == chapters.keys() and facts and all(
+                f.get("key") in chapters and f.get("quote") and chapters[f["key"]].count(f["quote"]) == 1
+                for f in facts
+            ):
+                result[step.key] = facts
+    return result
+
+
 def stage(path, scene, items, previous):
     basis = signatures(scene)
     if basis.keys() != items.keys():
         raise DomainError("VKS_VERSION_CONFLICT", "场景步骤已变化", 409)
     for step in scene.steps:
         display(step, items[step.key])
-    edition = dict(basis=basis, items=items)
+    edition = {"basis": basis, "items": items, "sources": {
+        e.key: [str(e.document_revision_id), str(e.section_revision_id)] for e in scene.evidence
+    }}
     edition["version"] = digest(edition)
     edition["base"] = previous.get("version")
     save(path / "preview.json", edition)
@@ -148,10 +205,16 @@ def _execute(graphs, actor, pid, form):
         config = gap_model_config(service, actor, pid)
         with service.db() as db:
             material = materials(db, pid, scene, config)
-        steps = [step for step in scene.steps if prior.get("basis", {}).get(step.key) != basis[step.key]]
-        items = {k: prior["items"][k] for k in basis if prior.get("basis", {}).get(k) == basis[k]}
+        items = _reusable(graphs, actor, pid, str(form.analysis_set_id), scene, prior)
+        steps = [step for step in scene.steps if step.key not in items]
         if steps:
-            items.update(compose(service, actor, pid, scene, steps, config, material))
+            from .graph_edition_usage import edition_scope
+
+            token = edition_scope.set((str(form.analysis_set_id), form.graph_key, form.scene_key))
+            try:
+                items.update(compose(service, actor, pid, scene, steps, config, material))
+            finally:
+                edition_scope.reset(token)
             current = graphs.scenario(actor, pid, None, form.graph_key, form.scene_key, aid=str(form.analysis_set_id))
             if signatures(current) != basis or config != gap_model_config(service, actor, pid):
                 raise DomainError("VKS_VERSION_CONFLICT", "整理期间场景、依据或模型设置已变化", 409)
@@ -161,9 +224,10 @@ def _execute(graphs, actor, pid, form):
                         for step in scene.steps]}
 
 
-def refresh(graphs, actor, pid, aid, graph_key):
+def refresh(graphs, actor, pid, aid, graph_key, *, allow_generation=True):
     """Only maintain previously adopted editions. Never change proof or graph content."""
     service = graphs.links.service
+    pending = False
     for scene in graphs.summary(actor, pid, None, graph_key, aid=aid).scenarios:
         path = folder(service, pid, graph_key, scene.key)
         active = read(path / "active.json")
@@ -173,6 +237,19 @@ def refresh(graphs, actor, pid, aid, graph_key):
         basis = signatures(current)
         if active["basis"] == basis:
             continue
+        if not allow_generation:
+            items = _reusable(graphs, actor, pid, aid, current, active)
+            if items.keys() != basis.keys():
+                pending = True
+                continue
+            with _lock:
+                if read(path / "active.json") != active or read(path / "preview.json") not in ({}, active):
+                    pending = True
+                    continue
+                updated = stage(path, current, items, active)
+                save(path / "previous.json", active)
+                save(path / "active.json", updated)
+            continue
         form = EditionRequest(analysis_set_id=aid, graph_key=graph_key, scene_key=scene.key, action="preview")
         preview = run(graphs, actor, pid, form)
         if preview["active"] != active["version"]:
@@ -181,3 +258,4 @@ def refresh(graphs, actor, pid, aid, graph_key):
                for step, change in zip(current.steps, preview["changes"], strict=True)):
             raise DomainError("VKS_INVALID_EVIDENCE", "新依据不足以整理全部变更步骤", 422)
         run(graphs, actor, pid, form.model_copy(update={"action": "apply", "version": preview["version"]}))
+    return pending

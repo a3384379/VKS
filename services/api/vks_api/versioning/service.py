@@ -483,11 +483,17 @@ class VersionService:
         form = TrashMaterial(analysis_set_id=aid, kind="version", target_id=release_id, deleted=deleted)
         return MaterialService(self.service).trash(actor, pid, form, str(sequence), key)
 
-    def save_workspace(self, actor, pid, payload, key, *, session=None):
-        """Pin a guarded Studio selection without creating a second analysis."""
-        return self.save_named(actor, pid, payload, None, key, session=session)
+    def save_workspace(self, actor, pid, payload, key, *, session=None, intermediate=None):
+        """Pin a Studio selection without creating a second analysis.
 
-    def save_named(self, actor, pid, payload, expected, key, *, session=None):
+        Legacy internal source pins contain only name and analysis_set_id.
+        Studio and export always request a settled snapshot, even with no pins.
+        """
+        if intermediate is None:
+            intermediate = payload.keys() <= {"name", "analysis_set_id"}
+        return self.save_named(actor, pid, payload, None, key, session=session, intermediate=intermediate)
+
+    def save_named(self, actor, pid, payload, expected, key, *, session=None, intermediate=False):
         with nullcontext(session) if session is not None else self.service.db() as s:
             self._authorize(s, actor, pid, "knowledge:edit")
             # Keep one lock order for operations manipulating a project's head.
@@ -495,6 +501,7 @@ class VersionService:
             write_fence(s)
 
             def save():
+                from ..graph_stability import require_settled
                 from .graphs import archive_workspace_graphs, capture_graph_gap_statuses, graph_workspace
 
                 head = locked_head(s, pid, expected)
@@ -507,6 +514,8 @@ class VersionService:
                         raise DomainError("VKS_INVALID_SCOPE", "请选择当前可编辑工作区", 409)
                     if (selection := payload.get("expected_selection_version")) is not None:
                         self.service._version(analysis.selection_version, selection)
+                    if not intermediate:
+                        require_settled(s, pid, aid, actor)
                     expected_docs = payload.get("expected_documents", [])
                     for start in range(0, len(expected_docs), 400):
                         batch = expected_docs[start:start + 400]
@@ -534,7 +543,10 @@ class VersionService:
                 elif cid := payload.get("commit_id"):
                     commit = self._commit(s, pid, cid)
                 elif head:
-                    if managed_graphs and (analysis := working_analysis(s, pid)):
+                    analysis = working_analysis(s, pid)
+                    if analysis:
+                        require_settled(s, pid, analysis.id, actor)
+                    if managed_graphs and analysis:
                         capture_graph_gap_statuses(self.service, s, actor, pid, analysis, head)
                     current = head.head_commit_id
                     if not managed_graphs and archive_workspace_graphs(self.service, s, pid):

@@ -110,7 +110,10 @@ def _conflict():
 
 def verify_evidence_binding(authoring, s, actor, pid, form, initial, binding):
     """An unconsumed intent must never authorize evaluation of a later edit."""
-    _, current = authoring._read(s, actor, pid, form.graph_key, binding["release_id"], writing=True)
+    revision = binding.get("live_revision_id")
+    if revision and initial[1].get("revision_id") != revision:
+        raise DomainError("VKS_VERSION_CONFLICT", "补证后图谱再次变化，未调用模型。", 412)
+    _, current = authoring._read(s, actor, pid, form.graph_key, binding["release_id"], writing=not revision)
     key = binding["gap_key"]
     if (current.graph_version != binding["graph_version"] or len(form.gap_ids) != 1
             or initial[1].get("gap_ids", {}).get(key) != form.gap_ids[0]):
@@ -279,3 +282,45 @@ def release_slot(s, slot_id):
         slot.key = slot.response_json["signature"]
     else:
         s.delete(slot)
+
+
+def describe_hold(s, actor, pid, form, gap):
+    """Explain a hold only to the original actor and never use it as retry authority."""
+    from uuid import UUID
+
+    if gap.review_hold != "uncertain_send" or not gap.gap_id:
+        return
+    graph = form.graph_key
+    operations = set()
+    payload = Idempotency.response_json
+    query = select(Idempotency).where(
+        Idempotency.project_id == pid, Idempotency.actor_id == actor.id,
+        ((Idempotency.operation == "graph.gaps.uncertain") & (payload["gap_id"].as_string() == gap.gap_id))
+        | ((Idempotency.operation == "graph.gaps.review") & payload["generation"].as_integer().is_(None)
+           & payload["reviews"][gap.gap_id]["model_calls"].as_integer().is_not(None)),
+    )
+    for row in s.scalars(query):
+        data = row.response_json
+        if row.operation == "graph.gaps.uncertain":
+            if data.get("gap_id") != gap.gap_id or data.get("graph_key") != graph:
+                continue
+            operation = data.get("operation_id")
+        else:
+            if data.get("generation") is not None or data.get("code") == "VKS_VERSION_CONFLICT":
+                continue
+            scope = data.get("scope") or {}
+            if scope.get("graph_key", graph) != graph or scope.get("analysis_set_id", str(form.analysis_set_id)) != str(form.analysis_set_id):
+                continue
+            review = data.get("reviews", {}).get(gap.gap_id, {})
+            if not review.get("model_calls") or review.get("outcome") not in ("not_sent", "unconfirmed"):
+                continue
+            operation = review.get("operation_id")
+            if operation != row.key:
+                continue
+        try:
+            operations.add(UUID(str(operation)))
+        except ValueError:
+            continue
+    if len(operations) == 1:
+        gap.review_operation_id = operations.pop()
+    gap.review_notice = "历史发送结果未确认，请先核对原操作和用量，禁止重发。"
