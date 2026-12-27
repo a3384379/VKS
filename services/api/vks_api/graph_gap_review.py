@@ -11,7 +11,6 @@ from pydantic import Field
 from sqlalchemy import select
 
 from .ai_gateway import ModelNotSent
-from .business_graph_authoring import GraphAuthoringSave, GraphPatch
 from .business_graph_contracts import (
     GraphDigest,
     GraphEvidenceInput,
@@ -46,6 +45,7 @@ class GapQuery(GraphRecord):
 
 
 class EvidenceSubmission(GapQuery):
+    preflight_only: bool = Field(default=False, exclude_if=lambda value: not value)
     operation_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     release_id: UUID
     base_graph_version: GraphDigest
@@ -79,14 +79,31 @@ def find_gap(view, form):
     return matches[0]
 
 
+def _guard_materials(before, after, form, additions):
+    from .graph_review_binding import projection
+
+    def siblings(view):
+        return sorted((g.gap_id, projection(g)) for m in view.modules for g in m.gaps if g.gap_id != form.gap_id)
+
+    old, saved = find_gap(before, form), find_gap(after, form)
+    evidence = {r.key: r for r in saved.evidence}
+    if (old.key != saved.key or siblings(before) != siblings(after)
+            or any(evidence.get(r.key) != r for r in old.evidence)
+            or any(row["key"] not in evidence for row in additions)):
+        raise DomainError("VKS_VERSION_CONFLICT", "补证导致其他问题变化或原有证据丢失，已回滚", 412)
+
+
 def submit(authoring, actor, pid, form):
     from uuid import uuid4
 
+    from .business_graph_contracts import GapSourceCheck
+    from .graph_gap_materials import preflight
     from .graph_review_dispatch import billing_cursors
+    from .graph_review_identity import review_selection
     from .graph_review_resume import pending
-    from .graph_review_sources import write_equivalence
     from .integration_sync import bind_write_target
     from .service import canonical, sha
+    from .versioning.graphs import graph_revision
 
     graphs = authoring.graphs
     service = graphs.links.service
@@ -95,65 +112,55 @@ def submit(authoring, actor, pid, form):
     request_key = str(form.operation_id) if form.operation_id else sha(canonical(payload))
     dispatch = False
     with authoring.generator._write_session(pid) as s:
-        item = find_gap(overview(graphs, s, actor, pid, form), form)
-        _, ctx = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=True)
+        before = overview(graphs, s, actor, pid, form)
+        item = find_gap(before, form)
+        target, ctx = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=True)
         if not ctx.graph or item.key != form.gap_key:
             raise DomainError("VKS_VERSION_CONFLICT", "核实范围已变化，请回读问题", 412)
-        gaps = ctx.graph.gaps
-        matches = [g for g in gaps if graph_gap_key(form.graph_key, g) == item.key]
-        if len(matches) != 1:
+        aid = str(form.analysis_set_id)
+        active = graphs._selected_graphs(s, actor, pid, None, aid)
+        if not active:
+            raise DomainError("VKS_INVALID_SCOPE", "请先将图谱接入版本管理", 409)
+        tree, root = active
+        ref = tree.find(pid, root, "graphs", form.graph_key)
+        if not ref:
             raise missing()
-        gap = matches[0]
-        refs = {r.key: r for r in ctx.graph.evidence}
-        analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=str(form.analysis_set_id), graph=True)
+        record = review_selection(service, s, pid, tree.record(ref))
+        origin = graph_revision(service, s, pid, record).graph
+        analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
         choices, _ = graphs.reading.selections(s, analysis, None)
-        if len(graphs._evidence(s, actor, pid, choices, form.evidence)) != len(form.evidence):
-            raise missing()
-
-        def source(row):
-            return s.get(Revision, str(row.document_revision_id)), s.get(Revision, str(row.section_revision_id))
-
-        equivalent = write_equivalence(graphs, s, actor, pid, choices)
-
-        existing = [refs[k] for k in gap.evidence_keys]
-        additions, locators = {}, []
-        new_evidence = False
-        for row in form.evidence:
-            if row.key in refs and refs[row.key] != row:
-                raise DomainError("VKS_INVALID_EVIDENCE", "证据键已占用，请使用新键", 422)
-            doc, section = source(row)
-            if not row.claim.strip() or row.claim not in section.content:
-                raise DomainError("VKS_INVALID_EVIDENCE", "请逐字引用当前可读章节", 422)
-            locators.append((doc.entity_id, section.entity_id, row.content_sha256, row.claim))
-            if row.key in gap.evidence_keys:
-                # Retain the original patch body for pre-upgrade save retries.
-                additions[row.key] = row.model_dump(mode="json")
-                continue
-
-            # Renamed keys and strictly equivalent chapters do not add proof.
-            if any(equivalent(ref, row) for ref in existing):
-                continue
-            new_evidence = True
-            existing.append(row)
-            refs[row.key] = row
-            additions[row.key] = row.model_dump(mode="json")
-            gap.evidence_keys.append(row.key)
-        if form.progress_note:
-            gap.progress_note = form.progress_note
-        patch = GraphPatch(gaps=gaps, upsert={"evidence": additions})
+        additions, locators, checks = preflight(graphs, s, actor, pid, form, target, ctx, origin, record, choices)
+        if form.preflight_only:
+            if ctx.graph_version != form.base_graph_version:
+                raise DomainError("VKS_VERSION_CONFLICT", "图谱已更新，请重新读取", 412)
+            item.source_preflight = GapSourceCheck(**checks)
+            return item, None, False
         material = sha(canonical([str(form.analysis_set_id), form.graph_key, form.gap_id, form.gap_key,
                                  sorted(set(locators))]))
 
         def save():
             nonlocal dispatch
-            saved, replay = authoring.save_in_session(
-                s, actor, pid, form.graph_key, GraphAuthoringSave(
-                    release_id=form.release_id, base_graph_version=form.base_graph_version, patch=patch,
-                ),
-            )
+            if ctx.graph_version != form.base_graph_version:
+                raise DomainError("VKS_VERSION_CONFLICT", "图谱已更新，请重新读取", 412)
+            saved_version = ctx.graph_version
+            if additions or (form.progress_note and form.progress_note != item.progress_note):
+                proposed = deepcopy(record)
+                entry = proposed.setdefault("gap_materials", {}).setdefault(
+                    item.key, {"evidence": []},
+                )
+                entry["evidence"].extend(additions)
+                if form.progress_note:
+                    entry["progress_note"] = form.progress_note
+                if additions:
+                    proposed.setdefault("gap_statuses", {})[item.key] = "待验证"
+                if not update_graph_workspace(service, s, pid, actor.id, [proposed], kind="graph.gap_evidence"):
+                    raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未保存补证", 412)
+                _guard_materials(before, overview(graphs, s, actor, pid, form), form, additions)
+                _, updated = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=True)
+                saved_version = updated.graph_version
             if not form.reassess:
                 return {}
-            if not new_evidence or replay:
+            if not additions:
                 # A fresh base or UUID cannot turn an alias into another send.
                 # Old saves without an intent have no provable delivery state.
                 prior = s.scalar(select(Idempotency).filter_by(
@@ -170,7 +177,7 @@ def submit(authoring, actor, pid, form):
             service._idempotency_lock(s, actor, pid, operation, key)
             if service._idempotency_record(s, actor, pid, operation, key, sha(canonical(body))):
                 raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "该操作编号已用于其他核实请求", 409)
-            binding = {"release_id": str(form.release_id), "gap_key": form.gap_key, "graph_version": saved.graph_version,
+            binding = {"release_id": str(form.release_id), "gap_key": form.gap_key, "graph_version": saved_version,
                        "billing_cursor": billing_cursors(s, pid, form.graph_key, [form.gap_id])[form.gap_id]}
             service.idem(s, actor, pid, operation, key, body, lambda: {
                 **pending(review, evidence_pending=True), "evidence_binding": binding,
@@ -219,7 +226,10 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
     if not loaded:
         raise missing()
     record = tree.record(tree.find(pid, root, "graphs", form.graph_key))
-    graph = loaded[4].graph
+    from .graph_gap_materials import project
+
+    projection = project(graphs, s, actor, pid, record, loaded[4])
+    graph = projection.graph
     from .graph_review_identity import review_selection
 
     record = review_selection(service, s, pid, record)
@@ -251,8 +261,9 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
               if graph_gap_key(form.graph_key, gap) in targets}
     proofs = proof_map(record)
     required = {k for key, (_, inputs) in scopes.items() for k in (*inputs, *proof_keys(proofs.get(key)))}
-    candidates = {k: ref for k, ref in loaded[4].evidence.items() if k in required and k not in current}
-    moved = aligned_sources(graphs, s, actor, pid, choices, candidates) if candidates else {}
+    candidates = {k: ref for k, ref in projection.evidence.items() if k in required and k not in current}
+    fragments = {}
+    moved = aligned_sources(graphs, s, actor, pid, choices, candidates, fragments=fragments) if candidates else {}
     current.update(moved)
     target_kinds = {g.key: g.target_kind for g in items.values()}
     source_context, source_problems, blockers = {}, {}, {}
@@ -309,7 +320,7 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
             raise DomainError("VKS_STATE_CONFLICT", "同一问题存在重复记录，请先合并", 409)
         context, inputs = scopes[key]
         keys = dict.fromkeys((*inputs, *proof_keys(proofs.get(key))))
-        if any(k not in loaded[4].evidence for k in keys):
+        if any(k not in projection.evidence for k in keys):
             blocked.add(key)
             continue
         notes = notes_by_key.get(key, {})
@@ -388,10 +399,11 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
         if item is None:
             blocked.add(key)
             continue
-        if notes:
-            held = {f"C{index.inputs[k] + 1}" for k in notes}
+        contextual = notes.keys() | (fragments.keys() & index.inputs.keys())
+        if contextual:
+            held = {f"C{index.inputs[k] + 1}" for k in contextual}
             item["context_only"] = sorted(held.union(item.get("context_only", ())), key=lambda c: int(c[1:]))
-        if (key in source_context or notes) and len(item.get("context_only", ())) == len(index.excerpts):
+        if (key in source_context or contextual) and len(item.get("context_only", ())) == len(index.excerpts):
             stale.add(key)
             blockers[key] = "note_only" if notes else "context_only"
             problems[key] = ("当前可定位的章节仅供参考，其中的维护笔记不能代替独立的原始依据。" if notes else
@@ -1356,8 +1368,10 @@ def apply_decisions(graphs, s, actor, pid, form, config, original, latest, ident
             proof = compact(members)
             field = "auto_resolved_gaps" if isinstance(proof, str) else "gap_proof_sets"
             record.setdefault(field, {})[key] = proof
+        held = [name for name, n in index.inputs.items() if f"C{n + 1}" in item.get("context_only", ())]
         record.setdefault("gap_judgments", {})[key] = {
             **decision,
+            **({"context_only": held} if held else {}),
             **({"supplements": supplements[key]} if key in supplements else {}),
             "inputs": list(index.inputs),
             "members": members,
@@ -1396,7 +1410,9 @@ def install_review(app, authoring, envelope, actor):
     @app.post(prefix + "evidence", response_model=PrototypeEnvelope[GraphGapOverviewItem])
     def evidence(pid: UUID, form: EvidenceSubmission, request: Request, a: Principal):
         result, operation_id, dispatch = submit(authoring, a, str(pid), form)
-        if form.reassess and not dispatch and result.status != "已核实" and not result.review_detail:
+        if form.preflight_only:
+            return envelope(request, result)
+        if form.reassess and not dispatch and result.status != "已核实":
             result.review_notice = "证据已保存，重复提交未再次调用模型。请先查询原核实操作。"
         if operation_id:
             check = GapReview(analysis_set_id=form.analysis_set_id, graph_key=form.graph_key,

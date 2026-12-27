@@ -262,6 +262,22 @@ class GraphAuthoring:
         return target, result
 
     def _read(self, s, actor, pid, key, release_id, *, writing=False):
+        target, result = self._draft(s, actor, pid, key, release_id, writing=writing)
+        return target, self._with_version(s, pid, key, result)
+
+    def _with_version(self, s, pid, key, result):
+        from .graph_gap_materials import version
+        from .versioning.models import ProjectCommit, ProjectHead
+        from .versioning.state_tree import StateTree
+
+        if head := s.get(ProjectHead, pid):
+            root = s.get(ProjectCommit, head.head_commit_id).root_hash
+            tree = StateTree.for_read(self.generator.service.objects, s)
+            if ref := tree.find(pid, root, "graphs", key):
+                result.graph_version = version(result.graph_version, tree.record(ref))
+        return result
+
+    def _draft(self, s, actor, pid, key, release_id, *, writing=False):
         self.generator.service.require(s, actor, pid, "knowledge:edit")
         rid = str(release_id)
         selection = self.graphs._selected_graphs(s, actor, pid, rid, None)
@@ -422,7 +438,7 @@ class GraphAuthoring:
             if len(mapping) != len(graph.gaps):
                 raise DomainError("VKS_INVALID_INPUT", "编辑后存在完全重复的问题", 422)
         self.generator._publish(pid, target, [proposal], session=s, actor=actor, gap_identities=mapping, manual=bool(manual))
-        return self._checked(s, actor, pid, key, result)
+        return self._checked(s, actor, pid, key, self._with_version(s, pid, key, result))
 
 
 class CaptionPreview(GraphRecord):

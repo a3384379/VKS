@@ -661,20 +661,24 @@ def _store_batch_preview(evolution, s, actor, pid, run_id, preview, origin, base
     from .graph_proofs import combine, proof_map
 
     retained = {}
+    proof_graph = projected
     if resolved and (run := s.get(GraphEvolutionRun, str(run_id))):
         selection = frozen_selection(evolution, s, actor, pid, run)
         if selection:
             tree, root = selection
             ref = tree.find(pid, root, "graphs", base.graph_key)
             if ref:
+                from .graph_gap_materials import preview_pair
                 from .graph_review_sources import write_equivalence
 
                 _, _, choices = evolution._release(s, actor, pid, preview.target_release_id)
+                record = tree.record(ref)
+                source_graph, proof_graph = preview_pair(base, projected, record)
                 retained = retained_gap_proofs(
-                    base, projected, proof_map(tree.record(ref)), session=s, incoming=resolved,
+                    source_graph, proof_graph, proof_map(record), session=s, incoming=resolved,
                     equivalent=write_equivalence(evolution.graphs, s, actor, pid, choices),
                 )
-    evidence = {e.key: e for e in projected.evidence}
+    evidence = {e.key: e for e in proof_graph.evidence}
     combined = combine(retained, resolved, evidence)
     confirmed = _confirmed_keys({k: combined[k] for k in resolved}, evidence)
     citations = {str(group.change.source.section_revision_id) for group in groups if group.change.source}

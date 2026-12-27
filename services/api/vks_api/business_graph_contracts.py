@@ -405,7 +405,17 @@ class VerdictComparison(GraphRecord):
     input_group: int = 0
 
 
+class GapSourceCheck(GraphRecord):
+    snapshot_misses: list[GraphKey]
+    pending_question_keys: list[GraphKey]
+    workspace_context_only_keys: list[GraphKey]
+    workspace_unresolved_keys: list[GraphKey]
+    pending_other_count: int = Field(ge=0)
+    new_keys: list[GraphKey]
+
+
 class GraphGapOverviewItem(GraphGapReview):
+    source_preflight: GapSourceCheck | None = Field(default=None, exclude_if=lambda v: v is None)
     review_hold: Literal["inflight", "uncertain_send", "unknown_scope"] | None = Field(default=None, exclude_if=lambda v: v is None)
     recovery_diagnosis: RecoveryDiagnosis | None = Field(default=None, exclude_if=lambda v: v is None)
     verdict_comparisons: list[VerdictComparison] = Field(default_factory=list, exclude_if=lambda v: not v)
