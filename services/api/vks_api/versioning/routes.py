@@ -240,7 +240,7 @@ def install_versioning(app, service, actor, envelope):
     def name_workspace(pid: str, body: SaveMaterialVersion, request: Request, a: ActorDep, key: Key):
         values = body.model_dump(mode="json", exclude_none=True)
         if service.catalogue_writes:
-            return envelope(request, versions.save_workspace(a, pid, values, key))
+            return envelope(request, versions.save_workspace(a, pid, values, key, intermediate=False))
         saved = MaterialService(service).checkpoint(
             a, pid, values["analysis_set_id"], values["name"], key,
             expected_selection_version=values.get("expected_selection_version"),

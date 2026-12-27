@@ -1755,7 +1755,7 @@ class MaterialService:
                 if "version.workspace.name" in receipts or (
                     workspace and workspace.analysis_set_id == aid and "snapshot.save" not in receipts
                 ):
-                    saved = VersionService(self.service).save_workspace(actor, pid, values, key, session=s)
+                    saved = VersionService(self.service).save_workspace(actor, pid, values, key, session=s, intermediate=False)
                     # The legacy receipt uses this field as the exact graph scope digest.
                     return {**saved, "id": saved["release_id"], "manifest_sha256": saved["root_hash"]}
             return self.checkpoint(
