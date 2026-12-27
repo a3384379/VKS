@@ -39,12 +39,17 @@ def inherit_draft(s, artifact, meta, active, original, parent):
             or not snapshot or snapshot.project_id != artifact.project_id or snapshot.provider != "local"
             or snapshot.service_key != "drafts" or not snapshot.source_key.startswith(prefix)):
         return dict(meta, allow_platform_llm=False)
-    if (_legacy_default(snapshot, artifact, meta, original)
-            and s.scalar(select(Revision.id).where(
-                Revision.project_id == artifact.project_id, Revision.artifact_id == original.id,
-                Revision.entity_id == snapshot.source_key[len(prefix):],
-            ).limit(1))):
-        meta.pop("allow_platform_llm")
+    if _legacy_default(snapshot, artifact, meta, original):
+        # Different ancestry paths can revisit the same legacy draft. Only
+        # the revision witness is path-independent, never the inherited veto.
+        key = artifact.project_id, original.id, snapshot.source_key[len(prefix):]
+        witnesses = s.info.setdefault("vks_draft_witnesses", {}) if s.info.get("vks_read_only") else {}
+        if key not in witnesses:
+            witnesses[key] = s.scalar(select(Revision.id).where(
+                Revision.project_id == key[0], Revision.artifact_id == key[1], Revision.entity_id == key[2],
+            ).limit(1))
+        if witnesses[key]:
+            meta.pop("allow_platform_llm")
     if parent.get("allow_external") is False:
         meta["allow_external"] = False
     if original.sensitivity == "confidential" or parent.get("allow_platform_llm") is False:

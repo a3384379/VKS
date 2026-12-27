@@ -96,7 +96,7 @@ def test_maintenance_validates_qualifiers_outside_saved_retrieval_spans(monkeypa
             start = original[i].index(line)
             sources.append({"i": i, "source_span": {"start": start, "end": start + len(line)}})
 
-        def validated(service, s, actor, pid, source):
+        def validated(service, s, actor, pid, source, *, scopes=None):
             return None, SimpleNamespace(content=original[source["i"]])
 
         monkeypatch.setattr(maintenance, "validate_evidence_ref", validated)

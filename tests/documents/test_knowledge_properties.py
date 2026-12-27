@@ -589,3 +589,78 @@ def test_legacy_sidecar_reconstructs_source_and_corrupt_frozen_source_rolls_back
             assert props["prop_tags"] == {"value": ["人工标签"], "origin": "document", "inherited": False}
     finally:
         project.engine.dispose()
+
+
+def test_reference_columns_need_only_owned_chapter_ids_for_full_document_reads(materials, monkeypatch):
+    from sqlalchemy import event
+    from vks_api.reading import ReadingService
+
+    web, _, _, pid, aid, header, work = _fixture(materials)
+    install(work, {"one.md": "# One\n\n[Two](two.md#Two)", "two.md": "# Two"})
+    url = f"/api/v4/projects/{pid}/knowledge/query"
+    body = {"analysis_set_id": aid, "definition": {
+        "columns": ["title", "references.content_status", "references.resolution_status"],
+    }}
+    loaded = []
+
+    def loaded_revision(row, context):
+        loaded.append(row.id)
+
+    event.listen(Revision, "load", loaded_revision)
+    try:
+        result = _data(_post(web, url, header, body))
+    finally:
+        event.remove(Revision, "load", loaded_revision)
+    assert set(loaded) == {row["document_revision_id"] for row in result["items"]}
+    assert any(row["values"]["references.resolution_status"] for row in result["items"])
+    # Force the full policy path with the same principal for an exact comparison.
+    monkeypatch.setattr(ReadingService, "permissions", lambda *_: (False, False))
+    assert _data(_post(web, url, header, body)) == result
+
+
+def test_document_reference_status_cache_tracks_in_place_edits(materials):
+    from sqlalchemy import text
+    from vks_api.knowledge_views import PropertyQuery, query_views
+
+    _, service, owner, pid, aid, _, work = _fixture(materials)
+    install(work, {"one.md": "# One\n\n[Two](two.md#Two)", "two.md": "# Two"})
+    form = PropertyQuery(analysis_set_id=aid, definition={"columns": ["title", "references.resolution_status"]})
+
+    def statuses():
+        page = query_views(service, owner, pid, form)
+        return [item["values"]["references.resolution_status"] for item in page["items"]]
+
+    initial = statuses()
+    assert any(initial)
+    hits = service.projections.stats["document-statuses", "hit"]
+    assert statuses() == initial
+    assert service.projections.stats["document-statuses", "hit"] == hits + 1
+    with service.Session.begin() as s:
+        s.execute(text("""UPDATE document_reference_index
+            SET payload=json_set(payload, '$.reference.excluded', json('true'))
+            WHERE analysis_set_id=:aid"""), {"aid": aid})
+    assert not any(statuses())
+    assert service.projections.stats["document-statuses", "hit"] == hits + 1
+
+
+def test_library_headers_match_policy_path_and_expire_on_edit(materials, monkeypatch):
+    from sqlalchemy import text
+    from vks_api.knowledge_views import PropertyQuery, query_views
+
+    _, service, owner, pid, aid, _, work = _fixture(materials)
+    install(work, {"one.md": "# One\n\nExample", "two.md": "# Two"})
+    form = PropertyQuery(analysis_set_id=aid, definition={"columns": ["title", "system.path", "system.source"]})
+    cache = service.projections
+    expected = query_views(service, owner, pid, form)
+    hits = cache.stats["library-headers", "hit"]
+    assert query_views(service, owner, pid, form) == expected
+    assert cache.stats["library-headers", "hit"] == hits + 1
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "enabled", False)
+        assert query_views(service, owner, pid, form) == expected
+    with service.Session.begin() as s:
+        s.execute(text("UPDATE entity_revision SET name='Changed' WHERE id=:rid"),
+                  {"rid": expected["items"][0]["document_revision_id"]})
+    updated = query_views(service, owner, pid, form)
+    assert any(item["title"] == "Changed" for item in updated["items"])
+    assert cache.stats["library-headers", "hit"] == hits + 1

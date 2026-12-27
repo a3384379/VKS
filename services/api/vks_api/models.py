@@ -30,7 +30,7 @@ def external_text(session, key):
     if session is None or "vks_objects" not in session.info:
         raise CorruptObject("External text requires the instance's object store")
     info = session.info
-    if not (info.get("vks_read_only") and info.get("vks_inspection_batch")):
+    if not (info.get("vks_read_only") and (info.get("vks_inspection_batch") or info.get("vks_graph_read_facts"))):
         return info["vks_objects"].read(key, session=session).decode("utf-8")
 
     # Evidence alignment revisits immutable chapters. Keep verified text only

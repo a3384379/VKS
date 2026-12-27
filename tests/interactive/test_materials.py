@@ -432,12 +432,18 @@ def test_workspace_open_limits_queries_and_rechecks_actor_scopes(materials):
 
     event.listen(service.engine, "before_cursor_execute", observe)
     try:
-        assert manager.open(owner, pid, aid)["editable"]
+        explicit = manager.open(owner, pid, aid)
+        assert explicit["editable"]
+        assert len(queries) <= 6
+        queries.clear()
+        assert manager.open(owner, pid) == explicit
+        assert not any("BEGIN IMMEDIATE" in query for query in queries)
     finally:
         event.remove(service.engine, "before_cursor_execute", observe)
     assert len(queries) <= 6
     viewer = replace(owner, scopes=frozenset({"knowledge:read"}))
     assert not manager.open(viewer, pid, aid)["editable"]
+    assert not manager.open(viewer, pid)["editable"]
     with pytest.raises(DomainError) as forbidden:
         manager.open(replace(owner, scopes=frozenset()), pid, aid)
     assert forbidden.value.status == 403

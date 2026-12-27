@@ -135,7 +135,7 @@ def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids):
     # siblings that are not direct graph citations.
     siblings = set()
     for row in revisions:
-        if graph_evidence(row) and isinstance(keys := row.metadata_json.get("section_revision_ids"), list):
+        if isinstance(keys := row.metadata_json.get("section_revision_ids"), list) and graph_evidence(row):
             siblings.update(key for key in keys if isinstance(key, str))
     members = graphs.reading.revision_rows(s, live_revisions(s, pid, siblings))
     bodies = [r for r in revisions if rows[r.id].kind == "section" or graph_evidence(r)]

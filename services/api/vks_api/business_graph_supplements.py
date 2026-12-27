@@ -720,14 +720,16 @@ class GraphSupplements:
 
     @staticmethod
     def _unavailable_versions(s, pid, source_ids):
-        return {
-            target
-            for ids in chunks(source_ids)
-            for target in s.scalars(select(MaterialTrash.target_id).where(
+        facts = s.info.get("vks_graph_read_facts")
+        known = facts.trash_status if facts and facts.project == pid and s.info.get("vks_read_only") else {}
+        requested = set(source_ids)
+        for ids in chunks(requested - known.keys()):
+            missing = set(s.scalars(select(MaterialTrash.target_id).where(
                 MaterialTrash.project_id == pid,
                 MaterialTrash.kind.in_(("version", "purged_version")), MaterialTrash.target_id.in_(ids),
-            ))
-        }
+            )))
+            known.update((rid, rid in missing) for rid in ids)
+        return {rid for rid in requested if known[rid]}
 
     @staticmethod
     def _match_targets(refs, targets):
@@ -790,7 +792,16 @@ class GraphSupplements:
         """Share only immutable source reads within one response and one authorization snapshot."""
         @cache
         def load():
-            return self._store(pid, s).links, self._baseline_targets(s, actor, pid), self._scope_reader(s, actor, pid)
+            links = self._store(pid, s).links
+            facts = s.info.get("vks_graph_read_facts")
+            if facts and facts.project == pid and s.info.get("vks_read_only") and 1 < len(links) <= 1024:
+                # Prime the immutable roots and trash rows once. Each module
+                # still authorizes its release and verifies both chapter ends.
+                releases = {str(ref.source_release_id) for ref in links}
+                if len(releases) <= 48:
+                    self._unavailable_versions(s, pid, releases)
+                    facts.prepare_history(s, releases)
+            return links, self._baseline_targets(s, actor, pid), self._scope_reader(s, actor, pid)
 
         return load
 

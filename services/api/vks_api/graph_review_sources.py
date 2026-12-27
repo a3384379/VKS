@@ -79,6 +79,13 @@ def question_blocks(graphs, s, actor, pid, choices):
     from .models import Entity
     from .service import DomainError
 
+    # A single overview resolves many links against the identical selection.
+    # Keep these authorized block maps local to this read and principal.
+    facts = s.info.get("vks_graph_read_facts") if s is not None else None
+    shared = facts.review_blocks if facts and facts.project == pid and s.info.get("vks_read_only") else None
+    if shared and shared[:2] == (actor, pid) and shared[2] is choices:
+        return shared[3]
+
     @cache
     def blocks(rid):
         doc = s.get(Revision, rid)
@@ -95,6 +102,8 @@ def question_blocks(graphs, s, actor, pid, choices):
                 raise
             return {}
 
+    if facts and facts.project == pid and s.info.get("vks_read_only"):
+        facts.review_blocks = actor, pid, choices, blocks
     return blocks
 
 

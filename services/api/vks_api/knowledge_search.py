@@ -392,12 +392,17 @@ class KeywordLiterals:
 
     def flush_fields(self):
         """Keep a bounded window of unfolded metadata while verifying chapter membership."""
+        # Preserve exact UTF-8 field boundaries without JSON encoding and
+        # decoding every folded label before writing the final index.
+        labels = bytearray()
         records = []
-        bodies = []
         for rid, (direct, other, body) in self.fields.items():
-            records.append([rid, direct, [x.decode() for x in other]])
-            bodies.append(body)
-        self.batches.append((self.encoder.compress(json.dumps(records, ensure_ascii=False).encode()), bodies))
+            exact = b"\xff".join(x.encode() for x in direct)
+            extra = b"\xff".join(other)
+            records.append((rid, len(exact), len(extra), body))
+            labels.extend(exact)
+            labels.extend(extra)
+        self.batches.append((self.encoder.compress(labels), records))
         self.fields.clear()
 
     def drain_fields(self):
@@ -405,10 +410,14 @@ class KeywordLiterals:
             self.flush_fields()
         decoder = zstandard.ZstdDecompressor()
         while self.batches:
-            packed, bodies = self.batches.popleft()
-            for (rid, direct, other), body in zip(json.loads(decoder.decompress(packed)), bodies, strict=True):
+            packed, records = self.batches.popleft()
+            labels = memoryview(decoder.decompress(packed))
+            start = 0
+            for rid, direct, other, body in records:
+                split, end = start + direct, start + direct + other
                 if rid in self.rows:
-                    yield rid, direct, other, body
+                    yield rid, labels[start:split], labels[split:end], body
+                start = end
 
     def add(self, rid, fields, query=None):
         name, stable, path, content, *metadata = fields
@@ -615,8 +624,11 @@ def _literal_blocks(literals, *, consume=False):
         for rid, direct, other, body in group:
             # FF cannot occur in UTF-8. Keep boundaries even for fields with
             # NULs or newlines, and preserve the direct-before-fulltext rule.
-            exact = b"\xff".join(x.encode() for x in direct)
-            extra = b"\xff".join(x.encode() for x in other)
+            if consume:
+                exact, extra = direct, other
+            else:
+                exact = b"\xff".join(x.encode() for x in direct)
+                extra = b"\xff".join(x.encode() for x in other)
             records.append([rid, len(exact), len(extra), len(body)])
             labels.extend(exact)
             labels.extend(extra)

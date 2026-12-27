@@ -364,16 +364,16 @@ function materialsWorkspaceRoute(analysis = ""): Partial<Route> {
   };
 }
 
-const ProjectDashboard = lazy(() => import("./ProjectDashboard"));
+const ProjectDashboard = preloadable(() => import("./ProjectDashboard"));
 const AISettings = lazy(() => import("./AISettings").then(({ AISettings }) => ({ default: AISettings })));
 const Projects = lazy(() => import("./Projects").then(({ Projects }) => ({ default: Projects })));
 const Materials = lazy(() => import("./Materials").then(({ Materials }) => ({ default: Materials })));
 const BindingsManager = lazy(() => import("./BindingsManager").then(({ BindingsManager }) => ({ default: BindingsManager<Binding> })));
 const BatchAssociations = lazy(() => import("./BatchAssociations").then(({ BatchAssociations }) => ({ default: BatchAssociations })));
 const BatchExplanations = lazy(() => import("./BatchExplanations").then(({ BatchExplanations }) => ({ default: BatchExplanations })));
-const KnowledgeWorkbench = lazy(() => import("./KnowledgeWorkbench").then(
-  ({ KnowledgeWorkbench }) => ({ default: KnowledgeWorkbench }),
-));
+const KnowledgeWorkbench = preloadable<React.ComponentProps<typeof import("./KnowledgeWorkbench").KnowledgeWorkbench>>(
+  () => import("./KnowledgeWorkbench").then(({ KnowledgeWorkbench }) => ({ default: KnowledgeWorkbench })),
+);
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
 const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
@@ -456,10 +456,12 @@ export default function Workspace({
       connection?: { saveData?: boolean; effectiveType?: string };
     }).connection;
     if (connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+    if (route.view === "dashboard" || inDocuments || inPrototype) ProjectDashboard.preload();
+    if (route.view === "knowledge-workbench" || route.view === "dashboard") KnowledgeWorkbench.preload();
     if (inDocuments || inMaterials) DocumentSearch.preload();
     if (inDocuments || inGraphLanding || inBusinessGraph) BusinessGraphGapsPanel.preload();
     if (inMaterials || inGraphLanding || inBusinessGraph) StorageSettings.preload();
-  }, [route.project, inDocuments, inMaterials, inGraphLanding, inBusinessGraph]);
+  }, [route.project, route.view, inPrototype, inDocuments, inMaterials, inGraphLanding, inBusinessGraph]);
   const savedMaterials = inMaterials && !!route.release;
   const requestedGraphVersion = inGraphLanding
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
@@ -525,7 +527,9 @@ export default function Workspace({
   // These views can start with the authorized identity from materials/open.
   // Never expose a partial catalog to the reader, editor or global search.
   const compactView = route.view === "versions" || route.view === "integrations" || inGraphLanding || inBusinessGraph ||
-    (route.view === "knowledge-workbench" && route.knowledge_tab === "maintenance");
+    // Library queries authorize their own rows. Opening a source or global
+    // search wakes the deferred catalog through the usual navigation path.
+    (route.view === "knowledge-workbench" && route.knowledge_tab !== "directory");
   const draftShell = useMemo(() => !invalid && !route.release && !!route.analysis &&
       editableWorkspace?.key === route.project + ":" + route.analysis && workspaceReady === editableWorkspace.key
     ? { analysis_set_id: route.analysis, release_id: null, editable: editableWorkspace.editable,
@@ -3588,8 +3592,21 @@ export default function Workspace({
     if (needsManagement) managementRead.current = navigationScope;
     else if (!inGraphManagement) managementRead.current = "";
   }, [needsManagement, inGraphManagement, navigationScope]);
-  const readsGraphSummary = currentView === "dashboard" || browsesGraphs || needsManagement ||
-    inGraphManagement && managementRead.current === navigationScope;
+  // Cold catalog and proof checks compete for CPU on a local Studio. Let
+  // document counts paint first, but never block graphs on a stalled catalog.
+  const waitingForCatalog = currentView === "dashboard" && !route.release && !!navigationPath &&
+    (!catalog || catalog.prototype_only) && failedScope !== prefix + scope && !error;
+  const [slowCatalogScope, setSlowCatalogScope] = useState("");
+  useEffect(() => {
+    if (!waitingForCatalog) {
+      setSlowCatalogScope("");
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowCatalogScope(navigationScope), 500);
+    return () => window.clearTimeout(timer);
+  }, [waitingForCatalog, navigationScope]);
+  const readsGraphSummary = currentView === "dashboard" && (!waitingForCatalog || slowCatalogScope === navigationScope) ||
+    browsesGraphs || needsManagement || inGraphManagement && managementRead.current === navigationScope;
   // A direct link can paint its canvas before the project-wide directory query.
   // Landing through the directory keeps the same request across navigation.
   const [directoryReady, setDirectoryReady] = useState("");

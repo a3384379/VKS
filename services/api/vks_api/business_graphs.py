@@ -1378,6 +1378,16 @@ def install_business_graphs(app, service, actor, envelope):
         rid, aid = require_scope(release_id, analysis_set_id)
         service = graphs.links.service
 
+        cache = service.projections
+        if (cache.inspections and aid and summary and not construction and not directory and not graph_key
+                and request.cookies.get("vks_session") and not request.headers.get("authorization")):
+            with graphs.reading.db() as s, read_facts(s, str(pid), actor=a, aid=aid):
+                _, key = workspace_projection_key(graphs, s, a, str(pid), aid)
+                waiter = cache.dashboard_waiter(key)
+            # Never wait with the request snapshot, pool lease or a stripe lock held.
+            if waiter:
+                waiter.wait(timeout=6)
+            a = service.authenticate(request.cookies["vks_session"], "session")
         with graphs.reading.db() as s, read_facts(s, str(pid), actor=a, aid=aid) as facts:
             extra = {}
             combined = aid and summary and construction and not directory and not graph_key and (
@@ -1385,8 +1395,8 @@ def install_business_graphs(app, service, actor, envelope):
             )
             if combined:
                 result, extra = management_summary(graphs, s, a, str(pid), aid)
-            elif directory and summary and not construction and not graph_key and aid:
-                result = workspace_directory(graphs, s, a, str(pid), aid)
+            elif summary and not construction and not graph_key and aid:
+                result = workspace_summary(graphs, s, a, str(pid), aid, directory=directory)
             else:
                 result = gap_overview(
                     graphs, a, str(pid), rid, aid, construction=construction, summary=summary,
@@ -1547,17 +1557,24 @@ def workspace_projection_key(graphs, s, actor, pid, aid):
     return before, None
 
 
-def workspace_directory(graphs, s, actor, pid, aid):
+def workspace_summary(graphs, s, actor, pid, aid, *, directory):
+    """Dashboard counts include live proof checks. A directory cannot supply them."""
     from .business_graph_overview import gap_overview
 
     cache = graphs.links.service.projections
+    kind, schema = ("directory", GraphDirectory) if directory else ("dashboard", GraphGapOverview)
     _, key = workspace_projection_key(graphs, s, actor, pid, aid)
-    with cache.building("directory", key):
-        if cached := cache.get("directory", key):
-            return GraphDirectory.model_validate(cached)
-        result = gap_overview(graphs, actor, pid, None, aid, summary=True, directory=True, session=s)
+    with cache.building(kind, key):
+        if cached := cache.get(kind, key):
+            return schema.model_validate(cached)
+        materials = {} if key and not directory else None
+        result = gap_overview(graphs, actor, pid, None, aid, summary=True, directory=directory, session=s,
+                              review_materials=materials)
         if key and result.versioned and key == workspace_projection_key(graphs, s, actor, pid, aid)[1]:
-            cache.put("directory", key, result.model_dump(mode="json"))
+            cache.put(kind, key, result.model_dump(mode="json"))
+            if materials:
+                # One small, owner-only handoff. No sessions, decisions or ORM rows.
+                graphs.links.service._review_materials = key, materials
         return result
 
 
@@ -1593,8 +1610,18 @@ def management_summary(graphs, s, a, pid, aid):
                 if selection and selection[0] == selection[1]:
                     s.info["vks_share_corpus"] = graphs.reading._selection_key(s, analysis)
                 del selection
-            full = gap_overview(graphs, a, str(pid), None, aid, construction=True, session=s,
-                                scene_sink=scenes, include_checklist=False, include_assessments=False)
+            previous, materials = getattr(service, "_review_materials", (None, None))
+            with service.projections.preparing_dashboard(cache_key):
+                full = gap_overview(graphs, a, str(pid), None, aid, construction=True, session=s,
+                                    scene_sink=scenes, include_checklist=False, include_assessments=False,
+                                    review_materials=materials if cache_key and previous == cache_key else None)
+                if (cache_key and full.versioned and len(full.modules) <= 100
+                        and before == workspace_key(graphs, s, a, str(pid), aid)
+                        and not service.projections.on_disk("dashboard", cache_key)):
+                    dashboard = full.model_copy(update={"modules": [
+                        m.model_copy(update={"gaps": [], "dependency_status": None}) for m in full.modules
+                    ]})
+                    service.projections.put("dashboard", cache_key, dashboard.model_dump(mode="json"))
             if cache_key and full.versioned:
                 from .read_projections import landing_module
 
@@ -1617,6 +1644,13 @@ def management_summary(graphs, s, a, pid, aid):
             # Keep at most one bounded projection, never ORM instances.
             if sum(len(m.gaps) for m in full.modules) <= 1024 and len(full.model_dump_json()) <= 2_000_000:
                 service._graph_comparison_source = before, full
+                if cache_key and "inspection" in extra and not service.projections.on_disk("dashboard", cache_key):
+                    # The dashboard displays the same authorized gap counts, but
+                    # neither the construction-only status nor the inspection rows.
+                    dashboard = result.model_copy(update={"modules": [
+                        m.model_copy(update={"dependency_status": None}) for m in result.modules
+                    ]})
+                    service.projections.put("dashboard", cache_key, dashboard.model_dump(mode="json"))
                 if not cached and "inspection" in extra:
                     service.projections.put("inspection", cache_key, [full.model_dump(mode="json"), extra])
                     # Directory and inspection have the same authorized menus and scenarios.

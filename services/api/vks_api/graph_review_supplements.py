@@ -11,9 +11,9 @@ from .business_graphs import graph_gap_key
 from .graph_evolution_menus import slot
 from .graph_material import graph_evidence
 from .graph_review_sources import question_blocks, same_question_block
+from .interactive_targets import package_root_ids, prefetch_menu_roots, selected_roots
 from .models import Entity, Revision
 from .service import DomainError
-from .versioning.graphs import graph_origin
 
 # A maintained chapter can contain a copy of the material that is under
 # review. Its marker can only restrict use, never grant source equivalence.
@@ -146,8 +146,17 @@ def page_registration(graphs, s, actor, pid, graph, choices):
         selected = choices
         digest = None
         if release_id:
-            _, release, selected = graph_origin(graphs, s, actor, pid, release_id)
+            analysis, release = graphs.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
             digest = release.manifest_sha256
+            # A registered prototype is identified by its package root. Avoid
+            # materializing every document in each historical source version.
+            if getattr(release, "graph_read", False) and s.info.get("vks_read_only"):
+                service = graphs.links.service
+                roots = release.selections_for(release.state_tree, package_root_ids(service, s, pid))
+                prefetch_menu_roots(service, s, pid, [roots])
+                if selected_roots(service, s, pid, roots, prototype_only=True):
+                    return digest, tuple(graphs.previews._html_pages(s, actor, pid, roots, package_key=package))
+            selected, _ = graphs.reading.selections(s, analysis, release)
         return digest, tuple(graphs.previews._html_pages(s, actor, pid, selected, package_key=package))
 
     @cache

@@ -1559,13 +1559,16 @@ def _index_data(service, s, analysis, release, *, condition=None, metadata_only=
         return "error", None, [], {}
     if metadata_only:
         return header.index_state, header.generation, [], {}
-    query = select(DocumentReferenceIndex.payload).where(DocumentReferenceIndex.analysis_set_id == analysis.id)
+    return header.index_state, header.generation, *_draft_index_rows(s, analysis.id, condition)
+
+
+def _draft_index_rows(s, analysis_id, condition=None):
+    """Read rows after the caller validated this snapshot with _index_data."""
+    query = select(DocumentReferenceIndex.payload).where(DocumentReferenceIndex.analysis_set_id == analysis_id)
     if condition is not None:
         query = query.where(condition)
     rows = list(s.scalars(query.order_by(DocumentReferenceIndex.reference_id)))
     return (
-        header.index_state,
-        header.generation,
         [item["reference"] for item in rows],
         {item["reference"]["id"]: item["detail"] for item in rows},
     )

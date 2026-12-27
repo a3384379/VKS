@@ -32,7 +32,7 @@ def cited_item(s, gap, context, index, linked, context_only):
 
 
 def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *, allowed_pairs=None, diagnostics=None,
-                lookup=None):
+                lookup=None, materials=None, collect=False):
     """Recheck only visible claims against the selected revisions. Never promote a historical claim.
 
     Read-only callers need neither model credentials nor edit permission. A pinned snapshot uses
@@ -77,12 +77,29 @@ def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *
     graphs.reading.revision_rows(s, {str(r.document_revision_id) for r in refs}, metadata_only=True)
     chapters = graphs.reading.revision_rows(s, {str(r.section_revision_id) for r in refs})
     graphs.reading.preload_document_bodies(s, chapters)
+    # Only the two read-only overview paths provide an exact workspace
+    # handoff. Recheck visible inputs even within that version. The judgment,
+    # optional annotation policy and verbatim quote checks always run below.
+    identity = None
+    if materials is not None:
+        from .service import canonical, sha
+
+        identity = sha(canonical([record["payload_hash"], sorted(wanted),
+                                  [(k, ref.model_dump(mode="json")) for k, ref in evidence.items()]]))
     associated = {}
     try:
-        linked, blocked, unresolved = linked_materials(
-            graphs, s, actor, pid, graph, set(wanted), choices, None, record, evidence,
-            source_context=associated, lookup=lookup,
-        )
+        if not collect and identity and identity in materials:
+            linked, associated = materials[identity]
+            blocked, unresolved = set(), set()
+        else:
+            linked, blocked, unresolved = linked_materials(
+                graphs, s, actor, pid, graph, set(wanted), choices, None, record, evidence,
+                source_context=associated, lookup=lookup,
+            )
+            if (collect and identity and not blocked and not unresolved and len(materials) < 100
+                    and sum(len(v) for v in associated.values()) <= 64
+                    and sum(256 + len(text) for rows in linked.values() for _, text in rows) <= 8192):
+                materials[identity] = dict(linked), associated
     except DomainError as error:
         if error.code != "VKS_DEPENDENCY_UNAVAILABLE":
             raise
