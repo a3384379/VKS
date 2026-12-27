@@ -601,6 +601,12 @@ def _check_write_authority(service, s, actor, pid, saved, gap, named, effective)
         raise _stale()
     record = tree.record(ref)
     pin = review_pins(review_index(tree, pid, root), record).get("assessment_pins", {}).get(key)
+    if not pin and record.get("gap_reviews", {}).get(key) == "proof_changed":
+        # A read-only historical link is just as restrictive before the
+        # maintenance task persists it. Never authorize from a prior proof.
+        from .assessment_inheritance import predecessor_pins
+
+        pin = predecessor_pins(service, s, actor, pid, record).get(key)
     if (not gap.gap_id or record.get("gap_ids", {}).get(key) != gap.gap_id
             or key in record.get("gap_judgments", {}) or key in record.get("gap_invalidations", {})
             or (pin and pin["assessment_id"] == rid and (pin.get("history_only") or pin.get("expanded_inputs")))):

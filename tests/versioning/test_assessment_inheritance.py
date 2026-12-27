@@ -288,3 +288,73 @@ def test_selected_quote_diagnostics_do_not_authorize_changed_excerpt(x, change, 
 
 def data_for_comparison(x):
     return _data(x.w.post(x.path + "detail", headers=x.h, json={**x.scope, "gap_id": x.read()["gap_id"]}))
+
+
+def test_changed_proof_only_retains_the_authorized_legacy_receipt(x, monkeypatch):
+    from copy import deepcopy
+
+    from vks_api import assessment_inheritance as pins
+    from vks_api import knowledge_assessments
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_review_sources import write_equivalence
+    from vks_api.service import DomainError
+    from vks_api.versioning.graphs import graph_origin, graph_revision
+
+    *_, receipt = assess(x)
+    extra, _ = x.add_doc("渠道超时后应先核对状态，并保留独立核对日志。")
+    source = x.snapshot("evidence before repair")
+    graphs = BusinessGraphService(x.s)
+    gap = x.read()
+    key = gap["key"]
+
+    def attach(graph):
+        graph["evidence"].append(dict(extra, key="additional"))
+        graph["gaps"][0].setdefault("evidence_keys", []).append("additional")
+
+    x.change(source, attach)
+    with x.s.db() as s:
+        tree, root = graphs._selected_graphs(s, x.o, x.pid, source, None)
+        ref = tree.find(x.pid, root, "graphs", "example")
+        parent = deepcopy(tree.record(ref))
+        index = deepcopy(pins.review_index(tree, x.pid, root))
+        before = graph_revision(x.s, s, x.pid, parent).graph
+        tree, root = graphs._selected_graphs(s, x.o, x.pid, None, x.aid)
+        current = deepcopy(tree.record(tree.find(x.pid, root, "graphs", "example")))
+        after = graph_revision(x.s, s, x.pid, current).graph
+        # Simulate an immutable parent created before permanent IDs were stored.
+        parent.pop("gap_ids", None)
+        parent["auto_resolved_gaps"] = {key: before.evidence[0].key}
+        pin = index["example"]["assessment_pins"][key]
+        pin.update(validity="stale", stale_reasons=["model_changed"])
+        current.update(previous_graph_ref=ref, gap_reviews={key: "proof_changed"})
+        _, _, choices = graph_origin(graphs, s, x.o, x.pid, source)
+        equivalent = write_equivalence(graphs, s, x.o, x.pid, choices)
+
+        def check(record=current, target=after):
+            return pins.changed_proof_history(graphs, s, x.o, x.pid, before, target, parent, record, index, equivalent)
+
+        history = check()[key]
+        assert history["assessment_id"] == receipt["assessment_id"]
+        assert history["validity"] == "stale" and history["history_only"]
+        assert "history_only" in history["stale_reasons"] and "history_only" not in pin
+        assert not check(dict(current, gap_ids={key: "e" * 64}))
+        assert not check(dict(current, gap_ids={key: gap["gap_id"], "other": gap["gap_id"]}))
+        assert not check(dict(current, gap_judgments={key: {}}))
+        assert not check(dict(current, gap_invalidations={key: "stale"}))
+        assert not check(dict(current, gap_reviews={key: "scope_changed"}))
+        changed = deepcopy(after)
+        changed.evidence[0].claim += "不再适用。"
+        assert not check(target=changed)
+        changed = deepcopy(after)
+        changed.menu.page_ref = "f" * 64
+        assert not check(target=changed)
+        with monkeypatch.context() as patch:
+            patch.setattr(pins, "_latest_pin", lambda *a, **kw: False)
+            assert not check()
+
+        def deny(*args):
+            raise DomainError("VKS_FORBIDDEN", "无权限", 403)
+
+        monkeypatch.setattr(knowledge_assessments, "_authorize_receipt_inputs", deny)
+        assert not check()
+    assert not x.calls

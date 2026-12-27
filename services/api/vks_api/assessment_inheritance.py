@@ -233,7 +233,105 @@ def _stale_reference(graphs, s, actor, pid, choices, before, after, prior, recor
     return changed
 
 
-def predecessor_pins(service, s, actor, pid, record, graph=None):
+def changed_proof_history(graphs, s, actor, pid, before, after, prior, record, index, equivalent):
+    """A superseded proof may retain a receipt ID, never its authority or closure."""
+    from .assessment_diagnostics import _selected_quotes
+    from .business_graph_generation import review_contexts
+    from .graph_review_identity import review_selection
+    from .graph_review_sources import same_review_input
+    from .knowledge_assessments import (
+        _authorize_receipt_inputs,
+        _question_fingerprint,
+        _receipt_question,
+        _stored_receipt,
+    )
+    from .versioning.graphs import graph_origin
+
+    graph = before.graph_key
+    proofs = proof_map(prior)
+    pins = review_pins(index, prior).get("assessment_pins", {})
+    candidates = [k for k in (proofs.keys() & pins.keys()) - proof_map(record).keys()
+                  if record.get("gap_reviews", {}).get(k) == "proof_changed"
+                  and pins[k].get("validity") == "stale" and not pins[k].get("expanded_inputs")
+                  and not pins[k].get("history_only") and not prior.get("gap_reviews", {}).get(k)
+                  and not any(k in row.get(field, {}) for row in (prior, record)
+                              for field in ("gap_invalidations", "gap_judgments"))]
+    if (not candidates or not record.get("previous_graph_ref") or graph != after.graph_key
+            or before.title != after.title or before.default_scenario_key != after.default_scenario_key
+            or before.menu.package_key != after.menu.package_key or before.menu.label != after.menu.label):
+        return {}
+    service = graphs.links.service
+    # Old immutable selections may predate explicit IDs. Use the normal identity
+    # resolver, including its deleted/recreated question and collision barriers.
+    try:
+        ids = review_selection(service, s, pid, prior)["gap_ids"]
+        pages = []
+        versions = []
+        for g, row in ((before, prior), (after, record)):
+            if row["graph_key"] != graph or row["project_id"] != pid or str(g.release_id) != row["release_id"]:
+                return {}
+            _, _, choices = graph_origin(graphs, s, actor, pid, row["release_id"])
+            available = list(graphs.previews._html_pages(s, actor, pid, choices, package_key=str(g.menu.package_key)))
+            matches = [p for p in available if p.page["page_ref"] == g.menu.page_ref]
+            if len(matches) != 1 or sum(graphs._same_menu_slot(p, matches[0]) for p in available) != 1:
+                return {}
+            pages.append(matches[0])
+            versions.append(choices)
+        if not graphs._same_menu_slot(*pages):
+            return {}
+    except DomainError as error:
+        if error.status in (403, 404) or error.code in {"VKS_CONTENT_PRUNED", "VKS_STATE_CONFLICT"}:
+            return {}
+        raise
+
+    old, new = review_contexts(before), review_contexts(after)
+    left, right = ({e.key: e for e in g.evidence} for g in (before, after))
+    active = record.get("gap_ids", {})
+    result = {}
+    for k in candidates:
+        identity = ids.get(k)
+        if (not identity or active.get(k) != identity or list(active.values()).count(identity) != 1
+                or k not in old or k not in new or old[k][0] != new[k][0]
+                or not set(old[k][1]).issubset(new[k][1])
+                or not _latest_pin(s, pid, graph, k, pins[k], exclude_release=record["release_id"])):
+            continue
+        try:
+            members = set(proof_keys(proofs[k]))
+            if not members or not all(same_review_input(
+                s, k, name, left.get(name), right.get(name), {}, equivalent=equivalent,
+            ) for name in members):
+                continue
+            visible = True
+            for refs, scope, choices in zip((left, right), (old[k], new[k]), versions, strict=True):
+                names = members.union(scope[1])
+                if not names <= refs.keys() or not names <= graphs._evidence(
+                    s, actor, pid, choices, [refs[n] for n in names],
+                ).keys():
+                    visible = False
+                    break
+            if not visible:
+                continue
+            saved = _stored_receipt(service, s, actor, pid, pins[k]["assessment_id"])
+            receipt = saved["receipt"]
+            if (saved["graph_release_id"] != prior["release_id"]
+                    or receipt["subject"] != {"graph_key": graph, "gap_key": k}
+                    or receipt["answerability"] != "answerable" or not _selected_quotes(saved)):
+                continue
+            _authorize_receipt_inputs(service, s, actor, pid, saved)
+            original, supporting = _receipt_question(service, s, actor, pid, saved)
+            if (original.gap_id != identity or original.key != k
+                    or saved["question"] != _question_fingerprint(original, supporting)):
+                continue
+            result[k] = dict(pins[k], history_only=True, validity="stale", stale_reasons=list(dict.fromkeys([
+                *pins[k].get("stale_reasons", ()), "evidence_changed", "history_only",
+            ])))
+        except DomainError as error:
+            if error.status not in (403, 404) and error.code != "VKS_CONTENT_PRUNED":
+                raise
+    return result
+
+
+def predecessor_pins(service, s, actor, pid, record, graph=None, *, include_changed_proofs=True):
     """Recover only from the exact parent in the named source snapshot, for live reads."""
     from .versioning.graphs import graph_read_root, graph_revision
     from .versioning.service import VersionService
@@ -259,7 +357,9 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
         prior = tree.record(ref)
         if prior.get("graph_key") != key or prior.get("project_id") != pid:
             return {}
-        if not prior.get("gap_ids") and not proof_map(record):
+        if not prior.get("gap_ids") and not proof_map(record) and not (
+            proof_map(prior).keys() & record.get("gap_reviews", {}).keys()
+        ):
             return {}
         from .graph_gap_materials import composed
 
@@ -273,7 +373,9 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
         graphs = BusinessGraphService(service)
         _, _, choices = graph_origin(graphs, s, actor, pid, rid)
         equivalent = write_equivalence(graphs, s, actor, pid, choices)
-        pins = carry_receipts(s, before, after, prior, record, index, equivalent=equivalent) or {}
+        pins = {}
+        if prior.get("gap_ids") or proof_map(record):
+            pins = carry_receipts(s, before, after, prior, record, index, equivalent=equivalent) or {}
         if prior.get("gap_ids"):
             # Only bridge an exact, continuous identity. A hidden newer receipt
             # is still a barrier to falling back to a readable older verdict.
@@ -299,6 +401,8 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
                     and k not in prior.get("gap_judgments", {})
                     and not pin.get("expanded_inputs")
                     and _latest_pin(s, pid, key, k, pin)}
+        if include_changed_proofs:
+            pins.update(changed_proof_history(graphs, s, actor, pid, before, after, prior, record, index, equivalent))
         # A previously disconnected receipt is historical evidence only.
         return {k: dict(pin, history_only=True, validity="stale") for k, pin in pins.items()}
     except DomainError as error:
@@ -329,6 +433,8 @@ def pinned_receipt(service, s, actor, pid, graph, gap, pin, *, frozen, mappings=
                 if reasons is not None:
                     flags = reasons.setdefault(rid, [])
                     expanded = "review_inputs_expanded" in pin.get("stale_reasons", ())
+                    if pin.get("history_only") and "evidence_changed" in pin.get("stale_reasons", ()) and "evidence_changed" not in flags:
+                        flags.append("evidence_changed")
                     if expanded and "review_inputs_expanded" not in flags:
                         flags.append("review_inputs_expanded")
                     if (pin.get("history_only") or not expanded) and "history_only" not in flags:
@@ -370,7 +476,10 @@ def history_links(service, s, actor, pid, record, index, graph=None, *, exclude=
     if not record.get("previous_graph_ref") or not record.get("gap_ids", {}).keys() - blocked:
         return {}
     links = {}
-    for gap, pin in predecessor_pins(service, s, actor, pid, record, graph).items():
+    # A changed proof is an audit trail. Project it on reads and carry it on
+    # explicit publication, never create a startup commit just to display it.
+    recovered = predecessor_pins(service, s, actor, pid, record, graph, include_changed_proofs=graph is not None)
+    for gap, pin in recovered.items():
         if gap in blocked or not _latest_pin(s, pid, key, gap, pin, exclude_release=record["release_id"]):
             continue
         mappings, reasons = {}, {}
