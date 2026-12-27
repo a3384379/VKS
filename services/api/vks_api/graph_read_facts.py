@@ -13,7 +13,7 @@ from .service import canonical, sha
 LOG = logging.getLogger(__name__)
 # Workspaces can retain the same graph root across an upgrade. Never
 # deserialize a prior policy's inspection, status or comparison as current.
-_REVIEW_POLICY_VERSION = 3
+_REVIEW_POLICY_VERSION = 4
 _STATE = "vks_graph_read_facts"
 _TOKEN = "SELECT token FROM graph_read_fact_epoch WHERE id=1"
 

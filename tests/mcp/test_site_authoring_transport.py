@@ -5,7 +5,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
-from vks_api.models import Analysis, Evidence, Relation, Release, Selection
+from vks_api.models import Analysis, Evidence, Job, Relation, Release, Selection
 from vks_api.object_store import ObjectCatalog
 
 from tests.interactive import test_business_graph_supplements, test_business_graphs
@@ -127,6 +127,20 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot, catalogue):
                 "expected_selection_version": latest["selection_version"],
                 "expected_documents": [{"document_id": document_id, "revision_id": saved_revision}],
             }
+            if catalogue:
+                blocked = await sdk.call_tool("save_workspace_snapshot", {
+                    "project_id": project_id, **save_args, "idempotency_key": "site-snapshot",
+                })
+                assert blocked.isError and blocked.structuredContent["error"]["code"] == "VKS_STATE_CONFLICT"
+                details = blocked.structuredContent["error"]["details"]
+                assert details["reason"] == "graph_update_pending" and details["snapshot_saved"] is False
+                service.process_job(details["job_id"])
+                with service.Session() as session:
+                    assert session.get(Job, details["job_id"]).state == "succeeded"
+                refreshed = await call("list_workspace_documents", analysis_set_id=analysis_id, query="public.md")
+                assert refreshed["selection_version"] == save_args["expected_selection_version"]
+                assert refreshed["documents"][0]["revision_id"] == saved_revision
+                before = inventory(service, *tables)
             snapshot = await call("save_workspace_snapshot", **save_args, idempotency_key="site-snapshot")
             assert await call("save_workspace_snapshot", **save_args, idempotency_key="site-snapshot") == snapshot
             if catalogue:

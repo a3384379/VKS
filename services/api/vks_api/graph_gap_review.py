@@ -79,6 +79,27 @@ def find_gap(view, form):
     return matches[0]
 
 
+def _history_id(gap):
+    state = gap.assessment_state
+    if state and state.validity == "stale" and "history_only" in state.stale_reasons:
+        return state.assessment_id
+
+
+def _append_history(service, s, actor, pid, active, record, origin, item):
+    """Pin a recovered link before new evidence moves beyond the parent snapshot."""
+    from .assessment_inheritance import history_links, review_index, review_pins, with_history
+
+    if not (rid := _history_id(item)):
+        return
+    tree, root = active
+    index = review_index(tree, pid, root)
+    if item.key in review_pins(index, record).get("assessment_pins", {}):
+        return
+    links = history_links(service, s, actor, pid, record, index, origin, exclude=record["gap_ids"].keys() - {item.key})
+    if links.get(item.key, {}).get("assessment_id") == str(rid):
+        return with_history(index, record, {item.key: links[item.key]})
+
+
 def _guard_materials(before, after, form, additions):
     from .graph_review_binding import projection
 
@@ -87,7 +108,9 @@ def _guard_materials(before, after, form, additions):
 
     old, saved = find_gap(before, form), find_gap(after, form)
     evidence = {r.key: r for r in saved.evidence}
+    history = _history_id(old)
     if (old.key != saved.key or siblings(before) != siblings(after)
+            or (history and _history_id(saved) != history)
             or any(evidence.get(r.key) != r for r in old.evidence)
             or any(row["key"] not in evidence for row in additions)):
         raise DomainError("VKS_VERSION_CONFLICT", "补证导致其他问题变化或原有证据丢失，已回滚", 412)
@@ -165,7 +188,9 @@ def submit(authoring, actor, pid, form):
                     entry["progress_note"] = form.progress_note
                 if additions:
                     proposed.setdefault("gap_statuses", {})[item.key] = "待验证"
-                if not update_graph_workspace(service, s, pid, actor.id, [proposed], kind="graph.gap_evidence"):
+                entries = _append_history(service, s, actor, pid, active, record, origin, item)
+                if not update_graph_workspace(service, s, pid, actor.id, [proposed], kind="graph.gap_evidence",
+                                              review_entries=entries):
                     raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未保存补证", 412)
                 _guard_materials(before, overview(graphs, s, actor, pid, form), form, additions)
                 _, updated = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=not ctx.write_conflict)
