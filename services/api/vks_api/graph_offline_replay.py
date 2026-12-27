@@ -57,6 +57,7 @@ class GraphReplayVersion(GraphRecord):
 
 
 class ReplayJudgment(GraphRecord):
+    context_only: list[GraphKey] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     conflict: GraphConflict | None = Field(default=None, exclude_if=lambda v: v is None)
     first_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     supplements: list[GraphEvidenceInput] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
@@ -72,7 +73,13 @@ class ReplayReviewEvent(GraphRecord):
     inputs: list[GraphKey] = Field(min_length=1)
 
 
+class ReplayGapMaterials(GraphRecord):
+    evidence: list[GraphEvidenceInput]
+    progress_note: str | None = Field(default=None, min_length=1, max_length=2000, exclude_if=lambda v: v is None)
+
+
 class GraphReplayPacket(GraphRecord):
+    gap_materials: dict[GraphDigest, ReplayGapMaterials] | None = Field(default=None, exclude_if=lambda v: v is None)
     review_history: dict[GraphDigest, list[ReplayReviewEvent]] | None = Field(default=None, exclude_if=lambda v: v is None)
     gap_invalidations: dict[GraphDigest, Literal["stale", "supplement"]] | None = Field(
         default=None, exclude_if=lambda v: v is None,
@@ -206,9 +213,26 @@ class GraphReplay:
         self.versions = VersionService(self.service)
 
     def _verify_supplements(self, s, actor, pid, tree, root, selected):
+        from .graph_gap_materials import references
+        from .models import Revision
+
+        # Reusing the same immutable reference on two questions is legal.
+        # Do not hide conflicting aliases by collapsing them into a dict.
+        by_key = {}
+        for row in references(selected):
+            if by_key.setdefault(row.key, row) != row:
+                raise invalid("不同问题的同名证据指向不同来源")
+        materials = list(by_key.values())
         refs = supplement_refs(selected)
+        if not materials and not refs:
+            return
+        choices = {eid: row["id"] for eid, row in tree.records(pid, root, "entities")}
+        if materials:
+            self.evolution._visible(s, actor, pid, choices, materials)
+            if any(not r.claim.strip() or r.claim not in s.get(Revision, str(r.section_revision_id)).content
+                   for r in materials):
+                raise invalid("补证必须逐字来自原文")
         if refs:
-            choices = {eid: row["id"] for eid, row in tree.records(pid, root, "entities")}
             self.evolution._visible(s, actor, pid, choices, refs)
 
     def export(self, actor, pid, graph_key, commit_id, revision_id):
@@ -246,6 +270,7 @@ class GraphReplay:
                 source_commit_id=source_id, release_id=source.origin.release.id,
                 release_sha256=source.origin.release.manifest_sha256,
                 review_history=selected.get("review_history"), gap_invalidations=selected.get("gap_invalidations"),
+                gap_materials=selected.get("gap_materials"),
                 gap_ids=selected.get("gap_ids"), gap_judgments=selected.get("gap_judgments"),
                 gap_reviews=selected.get("gap_reviews"), gap_proof_sets=selected.get("gap_proof_sets"),
                 auto_resolved_gaps=selected.get("auto_resolved_gaps"), gap_statuses=selected.get("gap_statuses"),
@@ -457,16 +482,24 @@ class GraphReplay:
             if packet.gap_ids.keys() != keys or len(set(packet.gap_ids.values())) != len(keys):
                 raise invalid("问题标识与图谱不一致")
             selected["gap_ids"] = packet.gap_ids
+        from .graph_gap_materials import composed, material_keys
+
+        if packet.gap_materials is not None:
+            if not packet.gap_ids or packet.gap_materials.keys() - keys:
+                raise invalid("题级补证与图谱问题标识不一致")
+            selected["gap_materials"] = {k: v.model_dump(mode="json") for k, v in packet.gap_materials.items()}
+            composed(graph, selected)
         if packet.auto_resolved_gaps is not None:
             if (packet.auto_resolved_gaps.keys() - keys
-                    or set(packet.auto_resolved_gaps.values()) - {item.key for item in graph.evidence}):
+                    or any(v not in {item.key for item in graph.evidence} | material_keys(selected, k)
+                           for k, v in packet.auto_resolved_gaps.items())):
                 raise invalid("核实依据与图谱问题或章节不一致")
             selected["auto_resolved_gaps"] = packet.auto_resolved_gaps
         if packet.gap_proof_sets is not None:
             allowed = {item.key for item in graph.evidence}
             for gap, members in packet.gap_proof_sets.items():
                 if (gap not in keys or gap in (packet.auto_resolved_gaps or {})
-                        or len(members) < 2 or members != sorted(set(members)) or set(members) - allowed):
+                        or len(members) < 2 or members != sorted(set(members)) or set(members) - allowed - material_keys(selected, gap)):
                     raise invalid("联合核实依据与图谱问题或章节不一致")
             selected["gap_proof_sets"] = packet.gap_proof_sets
         if packet.review_history is not None:
@@ -486,14 +519,16 @@ class GraphReplay:
                     raise invalid("冲突引文与核实输入不一致")
                 extra = {ref.key for ref in item.supplements or ()}
                 proof = set(proof_keys(proof_map(selected).get(gap)))
-                if (gap not in keys or set(item.inputs) - allowed - extra or set(item.members) - set(item.inputs)
-                        or extra & allowed or extra - set(item.inputs) or (extra and proof)
+                if (gap not in keys or set(item.inputs) - allowed - material_keys(selected, gap) - extra or set(item.members) - set(item.inputs)
+                        or extra & (allowed | material_keys(selected, gap)) or extra - set(item.inputs) or (extra and proof)
+                        or set(item.context_only or ()) - set(item.inputs)
+                        or set(item.context_only or ()).intersection(item.members)
                         or len(item.members) != len(item.quotes)
                         or (item.answerability == "answerable" and (
                             not item.members or (not extra and set(item.members) != proof)))):
                     raise invalid("核实结论与引用范围不一致")
             selected["gap_judgments"] = {k: v.model_dump(mode="json") for k, v in packet.gap_judgments.items()}
-            self._verify_supplements(s, actor, pid, tree, root, selected)
+        self._verify_supplements(s, actor, pid, tree, root, selected)
         if packet.gap_reviews is not None:
             if packet.gap_reviews.keys() - keys:
                 raise invalid("图谱复核原因与当前问题不一致")
@@ -552,6 +587,13 @@ class GraphReplay:
             prior = tree.record(current)
             before = graph_revision(self.service, s, pid, prior).graph
             equivalent = write_equivalence(self.evolution.graphs, s, actor, pid, choices)
+            from .graph_gap_materials import carry
+
+            expected = {"gap_ids": selected.get("gap_ids", {})}
+            carry(before, graph, prior, expected)
+            for k, entry in expected.get("gap_materials", {}).items():
+                if selected.get("gap_materials", {}).get(k) != entry:
+                    raise invalid("离线回放不能丢失或改写原题补证")
             # The portable selection is immutable. Reject an unexplained loss
             # instead of silently rewriting its authenticated digest.
             review_entries = prepare_reviews(

@@ -688,6 +688,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             # Scoped inspection still needs every authorized destination, but
             # only the source modules contribute gaps and assessment targets.
             in_scope = not scene_keys or plan.key in scene_keys
+            if managed and projection and not directory and in_scope:
+                from .graph_gap_materials import project
+
+                projection = project(graphs, s, actor, pid, pinned[plan.key], projection)
             gaps = (project_gaps(projection, partial(visible_impact, saved.id), summary=summary)
                     if projection and not directory and in_scope else [])
             if scene_sink is not None and projection and in_scope:

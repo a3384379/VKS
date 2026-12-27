@@ -15,7 +15,10 @@ def prepare_reviews(graphs, s, actor, pid, choices, before, after, prior, propos
     if links := history_links(graphs.links.service, s, actor, pid, prior, index, before):
         index = with_history(index, prior, links)
     if review_pins(index, prior) and proposed.get("gap_ids"):
-        keep = carry_receipts(s, before, after, prior, proposed, index, equivalent=equivalent) or {}
+        from .graph_gap_materials import composed
+
+        keep = carry_receipts(s, composed(before, prior), composed(after, proposed),
+                              prior, proposed, index, equivalent=equivalent) or {}
         updates[key] = {"revision_id": proposed["revision_id"], "assessment_pins": keep, "citation_pins": {}}
         if before.menu.package_key == after.menu.package_key and before.menu.page_ref == after.menu.page_ref:
             pins = review_pins(index, prior).get("assessment_pins", {})
@@ -34,7 +37,7 @@ def _same_answer(previous, proposed, equivalent):
     """Only a complete, ordered, authorized rebind may rename a review input."""
     from .business_graph_contracts import GraphEvidenceInput
 
-    if any(previous.get(k) != proposed.get(k) for k in ("answerability", "quotes", "reason")):
+    if any(previous.get(k) != proposed.get(k) for k in ("answerability", "quotes", "reason", "context_only")):
         return False
     old, new = previous.get("supplements", ()), proposed.get("supplements", ())
     if old == new:
@@ -63,7 +66,9 @@ def guard_regressions(graphs, s, actor, pid, choices, before, after, prior, prop
     """Never commit an unexplained loss. A changed business assertion still invalidates proof."""
     from .business_graph_generation import review_contexts
     from .graph_gap_context import inheritance_view
+    from .graph_gap_materials import composed
 
+    before, after = composed(before, prior), composed(after, proposed)
     old, new = proof_map(prior), proof_map(proposed)
     judgments = prior.get("gap_judgments", {})
     active = proposed.get("gap_judgments", {})
@@ -164,7 +169,9 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     choices, _ = graphs.reading.selections(s, analysis, None)
     equivalent = write_equivalence(graphs, s, actor, pid, choices)
     service = graphs.links.service
-    current = graph_revision(service, s, pid, record).graph
+    from .graph_gap_materials import composed
+
+    current = composed(graph_revision(service, s, pid, record).graph, record)
     scope = review_contexts(current).get(key)
     refs = {r.key: r for r in current.evidence}
     if not scope or not set(original) <= refs.keys() or extra & refs.keys():
@@ -176,7 +183,7 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
                 or prior.get("gap_ids", {}).get(key) != identity or key in prior.get("gap_invalidations", {})
                 or list(prior["gap_ids"].values()).count(identity) != 1):
             return skip("identity_changed")
-        graph = graph_revision(service, s, pid, prior).graph
+        graph = composed(graph_revision(service, s, pid, prior).graph, prior)
         if (graph.menu != current.menu or graph.title != current.title
                 or graph.default_scenario_key != current.default_scenario_key or review_contexts(graph).get(key) != scope):
             return skip("scope_changed")
@@ -193,6 +200,10 @@ def historical_decision(graphs, s, actor, pid, form, prepared, key, *, diagnosti
     else:
         return skip("history_limit")
     proof = proof_map(prior).get(key)
+    held = [name for name, n in citations[key].inputs.items()
+            if f"C{n + 1}" in requests[key].get("context_only", ())]
+    if decision.get("context_only", []) != held:
+        return skip("source_changed")
     if (decision["answerability"] != "answerable" or decision.get("supplements")
             or decision["inputs"] != event["inputs"] or not decision.get("members")
             or compact(decision["members"]) != proof or not decision.get("quotes")

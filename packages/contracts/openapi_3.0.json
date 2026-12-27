@@ -11854,6 +11854,11 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Gap Id"
           },
+          "preflight_only": {
+            "type": "boolean",
+            "title": "Preflight Only",
+            "default": false
+          },
           "operation_id": {
             "anyOf": [
               {
@@ -12698,6 +12703,66 @@
           "graph_key"
         ],
         "title": "GapReview"
+      },
+      "GapSourceCheck": {
+        "properties": {
+          "snapshot_misses": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "Snapshot Misses"
+          },
+          "pending_question_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "Pending Question Keys"
+          },
+          "workspace_context_only_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "Workspace Context Only Keys"
+          },
+          "workspace_unresolved_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "Workspace Unresolved Keys"
+          },
+          "pending_other_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Pending Other Count"
+          },
+          "new_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "New Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshot_misses",
+          "pending_question_keys",
+          "workspace_context_only_keys",
+          "workspace_unresolved_keys",
+          "pending_other_count",
+          "new_keys"
+        ],
+        "title": "GapSourceCheck"
       },
       "GraphAssessmentResult": {
         "properties": {
@@ -13893,6 +13958,16 @@
               }
             ],
             "title": "Auto Updated"
+          },
+          "source_preflight": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapSourceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "review_hold": {
             "anyOf": [
