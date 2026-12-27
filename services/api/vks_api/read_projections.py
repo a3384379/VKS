@@ -143,12 +143,35 @@ class Projections:
         self.stats = Counter()
         self.pending = OrderedDict()
         self.samples = deque(maxlen=128) if os.getenv("VKS_READ_METRICS") == "1" else None
+        self.inspections = {}
         self.running = 0
         self.last_request = time.monotonic()
         self.disk = threading.Semaphore(1)
         # Keep a single writer to the bounded retained closure. Independent
         # physical observations are coalesced by their own projection key.
         self.accounting = threading.Lock()
+
+    @contextmanager
+    def preparing_dashboard(self, key):
+        """Signal completion only. Waiters must acquire a fresh authorized snapshot."""
+        if not key or self.on_disk("dashboard", key):
+            yield None
+            return
+        slot = self._slot("dashboard", key)
+        ready = threading.Event()
+        with self.lock:
+            self.inspections[slot] = ready
+        try:
+            yield ready
+        finally:
+            ready.set()
+            with self.lock:
+                self.inspections.pop(slot, None)
+
+    def dashboard_waiter(self, key):
+        if key:
+            with self.lock:
+                return self.inspections.get(self._slot("dashboard", key))
 
     def defer(self, key, action):
         with self.lock:
@@ -206,17 +229,30 @@ class Projections:
             self.next_check = time.monotonic() + 30
             drafts = list(self.watched.items())
         with ReadingService(self.service).db() as session:
-            for (pid, aid), last in drafts:
-                stamp = generation(session, pid, scheduling=True)
+            from .business_graphs import BusinessGraphService
+            from .graph_read_facts import sidecar_stamp
+
+            graphs = BusinessGraphService(self.service)
+            graph_epoch = session.scalar(text("SELECT token FROM graph_read_fact_epoch WHERE id=1"))
+            for (pid, aid), last in reversed(drafts):
+                try:
+                    files = sidecar_stamp(graphs, pid)
+                except (OSError, ValueError):
+                    continue
+                stamp = generation(session, pid, scheduling=True) + (graph_epoch, session.info["vks_source_token"], files)
                 if last == stamp:
                     continue
                 with self.lock:
                     if (pid, aid) not in self.watched:
                         continue
                     self.watched[pid, aid] = stamp
-                stages = ("catalog", "keywords", "inspection", "retained")
+                stages = ("catalog", "inspection", "keywords", "retained")
                 if last and last[0] == stamp[0] and last[2] == stamp[2] and stamp[2]:
-                    stages = ("inspection", "retained")
+                    stages = ("inspection",)
+                    if last[4] != stamp[4]:
+                        stages += ("keywords",)
+                    if last[1] != stamp[1]:
+                        stages += ("retained",)
                 for stage in stages:
                     self._enqueue(stage, pid, aid)
         if time.monotonic() >= self.next_storage:

@@ -21,6 +21,12 @@ def install_endpoint_indexes(connection):
         ON job(project_id, created_by, created_at, id) WHERE {active}""")
     connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_job_project_kind_state
         ON job(project_id, kind, state)""")
+    # Dashboard totals read a date range, then match each reservation to
+    # the same project, usage and actor without scanning the audit history.
+    connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_usage_period
+        ON model_usage(project_id, created_at, state, id, actor_id, input_tokens, output_tokens)""")
+    connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_usage_reservations
+        ON audit_event(project_id, action, resource_id, actor_id)""")
     # A large manifest can span many overflow pages before the trailing
     # display fields. Keep only directory metadata in the listing index.
     connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_release_directory

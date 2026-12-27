@@ -870,3 +870,68 @@ def test_retained_sql_rollup_is_authorized_exact_and_disposable(materials, monke
     assert storage.version_summary(actor, pid) == expected
     assert service._retained_closure
     assert service._storage_projection[0] != previous
+
+
+def test_project_graph_generation_is_local_and_transactional(materials):
+    from vks_api.graph_read_facts import read_facts
+
+    _, service, actor, _, ((pid, aid), (other, second)) = materials
+
+    def stamp(project, draft):
+        with ReadingService(service).db() as s, read_facts(s, project, actor=actor, aid=draft) as facts:
+            return facts.stamp
+
+    first, before = stamp(pid, aid), stamp(other, second)
+    sql = text("UPDATE analysis_set SET name=name WHERE id=:draft")
+    with service.engine.connect() as conn:
+        conn.execute(sql, {"draft": aid})
+        conn.rollback()
+    assert stamp(pid, aid) == first
+    with service.engine.begin() as conn:
+        conn.execute(sql, {"draft": second})
+    assert stamp(pid, aid) == first
+    assert stamp(other, second) != before
+
+
+def test_preparing_dashboard_exact_key_cleanup(materials):
+    _, service, *_ = materials
+    cache = service.projections
+    key = ["project", "draft", "version"]
+    with pytest.raises(RuntimeError), cache.preparing_dashboard(key) as signal:
+        assert not signal.is_set()
+        assert cache.dashboard_waiter(key) is signal
+        assert cache.dashboard_waiter([*key, "other"]) is None
+        raise RuntimeError("cancelled inspection")
+    assert signal.is_set()
+    assert cache.dashboard_waiter(key) is None
+
+
+def test_idle_graph_refresh_tracks_external_coverage(materials):
+    _, service, actor, _, ((pid, aid), _) = materials
+    cache = service.projections
+    cache.watch(actor, pid, aid)
+    cache._schedule()
+    cache.pending.clear()
+    path = service.data_dir / "business-graphs" / "supplement-coverage" / pid
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "new.json").write_text("{}")
+    cache.next_check = 0
+    cache._schedule()
+    assert list(cache.pending) == [("inspection", pid, aid)]
+
+
+def test_foreground_storage_miss_queues_idle_rollup(materials):
+    from vks_api.versioning.storage import StorageService
+
+    _, service, actor, manager, ((pid, aid), _) = materials
+    cases.install(service, actor, manager, pid, aid)
+    cache = service.projections
+    cache.running = 1
+    expected = StorageService(service).version_summary(actor, pid)
+    cache.running = 0
+    cache.pending.pop(("rollup", pid))()
+    with ReadingService(service).db() as s:
+        import json
+
+        persisted = s.scalar(text("SELECT totals FROM retained_project_total WHERE project=:p"), {"p": pid})
+        assert json.loads(persisted) == {k: v for k, v in expected.items() if k not in ("commit_id", "release_id")}

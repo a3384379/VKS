@@ -241,13 +241,18 @@ def test_return_from_source_keeps_the_next_keyboard_selection(materials, tmp_pat
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 390, "height": 844})
+        catalogs = []
+        page.on("request", lambda request: catalogs.append(request.url) if "/interactive/catalog?" in request.url else None)
         page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=library")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         results = page.get_by_role("region", name="结果列表")
         selected = page.get_by_role("complementary", name="所选资料")
         results.get_by_role("button", name="第一份").press("Enter")
-        selected.get_by_role("button", name="打开原文").press("Enter")
+        assert not catalogs
+        with page.expect_response(lambda response: "/interactive/catalog?" in response.url) as catalog:
+            selected.get_by_role("button", name="打开原文").press("Enter")
+        assert catalog.value.ok
         back = page.get_by_role("button", name="返回知识工作台")
         back.focus()
         # Release a slow frame only after the user focuses another result on the restored list.

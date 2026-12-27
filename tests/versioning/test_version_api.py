@@ -27,7 +27,18 @@ def test_open_workspace_tolerates_eviction_of_a_revision_already_collected(mater
     test_materials.activate(service, owner, manager, pid, aid, [document])
     versions = VersionService(service)
     saved = versions.save_named(owner, pid, {"name": "Projection baseline"}, 0, "cache-baseline")
-    assert manager.open(owner, pid)["analysis_set_id"] == aid  # Populate the cache from stored payloads.
+    # Opening an unchanged mounted draft no longer forces a version capture.
+    # Explicitly exercise the same projection before and after eviction.
+    def projected_revisions():
+        from vks_api.versioning.models import ProjectHead
+
+        with service.db() as s:
+            view = projection.WorkspaceProjection(service, s, s.get(Analysis, aid), s.get(ProjectHead, pid))
+            view._revisions()
+            return view.state["entities"]
+
+    assert manager.open(owner, pid)["analysis_set_id"] == aid
+    expected = projected_revisions()
     memo = service._v5_revision_projection
     assert len(memo) > 1
     # Keep a hit late in the scan. Earlier misses evict it after collection.
@@ -36,6 +47,8 @@ def test_open_workspace_tolerates_eviction_of_a_revision_already_collected(mater
     memo[revision] = cached
     monkeypatch.setattr(projection, "REVISION_CACHE_ROWS", 1)
 
+    assert projected_revisions() == expected
+    assert revision not in memo
     assert manager.open(owner, pid)["analysis_set_id"] == aid
     assert versions.context(owner, pid)["commit_id"] == saved["commit_id"]
     assert len(memo) <= projection.REVISION_CACHE_ROWS
@@ -213,6 +226,11 @@ def test_document_links_pin_both_ends_to_the_selected_version(materials):
             json={"from_release": legacy["id"], "to_commit": edit["commit"]["commit_id"]},
         )
     )
+    # Slow storage can send the same comparison to the background worker.
+    if "job_id" in compared:
+        assert compared["state"] == "queued"
+        service.process_job(compared["job_id"])
+        compared = data(web.get(f"/api/v5/projects/{pid}/comparisons/{compared['job_id']}", headers=headers))
     removed = {change["collection"] for change in compared["items"] if change["change_kind"] == "removed"}
     assert {"relations", "references"} <= removed
     token = service.create_token(owner, pid, {"name": "Limited links", "scopes": ["knowledge:read"]})["token"]

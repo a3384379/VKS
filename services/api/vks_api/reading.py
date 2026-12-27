@@ -253,6 +253,10 @@ def permits_project_model(s, pid, artifact, *, allow_source):
     """After caller checks project model and read access, enforce material restrictions."""
     if not artifact or artifact.project_id != pid or artifact.sensitivity == "confidential":
         return False
+    if s.info.get("vks_read_only") and s.info.get("vks_graph_read_facts"):
+        # An omitted annotation can depend on many sibling documents. Load
+        # their exact policy inputs together, then follow the usual checks.
+        ReadingService._preload_policy_records(s, pid, {artifact.id})
     policy = artifact_policy(s, artifact)
     # Unset flags inherit the project settings. Never reinterpret explicit denials
     # (including those inherited from an earlier revision) as missing values.
@@ -270,8 +274,12 @@ def artifact_policy(s, artifact, _active=None):
     if _active is None and artifact is not None and s.info.get("vks_read_only") and not (s.dirty or s.new or s.deleted):
         cache = s.info.setdefault("vks_artifact_policy", {})
         if artifact.id not in cache:
-            cache[artifact.id] = _artifact_policy(s, artifact)
+            cache[artifact.id] = _traverse_policy(s, artifact, _active)
         return dict(cache[artifact.id])
+    return _traverse_policy(s, artifact, _active)
+
+
+def _traverse_policy(s, artifact, _active):
     if artifact is None:
         return _artifact_policy(s, artifact, _active)
     # One call may traverse the same immutable document through hundreds of
@@ -905,8 +913,14 @@ class ReadingService:
         if release_id:
             facts = s.info.get("vks_graph_read_facts") if graph else None
             prior = facts.releases.get(release_id) if facts and facts.project == pid else None
-            release = prior[0] if prior else s.scalar(release_query.where(Release.id == release_id, Release.project_id == pid))
+            release = prior[0] if prior else None
+            if not release and graph and s.info.get("vks_read_only"):
+                # The same origin can register pages for many supplements.
+                # Only reuse its raw row within this authorized read snapshot.
+                release = s.identity_map.get((Release, (release_id,), None))
             if not release:
+                release = s.scalar(release_query.where(Release.id == release_id, Release.project_id == pid))
+            if not release or release.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
             if release.storage_format == "state_root":
                 if graph:
@@ -1534,7 +1548,8 @@ class ReadingService:
                 cache[key] = self.policy_visible("knowledge", "internal", policy, source_allowed, trace_allowed)
         return {key for key in ids if cache[key]}
 
-    def _preload_policy_records(self, s, pid, artifact_ids):
+    @staticmethod
+    def _preload_policy_records(s, pid, artifact_ids):
         records = s.info.setdefault("vks_relation_policy_records", {})
         pending = {Artifact: artifact_ids}
         # Explicit dependencies may be shared across related and selected revisions.

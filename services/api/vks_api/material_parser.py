@@ -77,7 +77,18 @@ def inventory_report(html, route="/", frame_path=None):
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "html.parser")
-    id_counts = Counter(node["id"] for node in soup.select("[id]"))
+    # One document-order traversal instead of three separate CSS searches.
+    # Match the original union once even when a control has several roles.
+    id_counts = Counter()
+    labels, controls = [], []
+    for node in soup.find_all(True):
+        if "id" in node.attrs:
+            id_counts[node["id"]] += 1
+        if node.name == "label" and "for" in node.attrs:
+            labels.append(node)
+        if (node.name in {"button", "a", "input", "select", "textarea"}
+                or node.get("role") in ("button", "tab") or "onclick" in node.attrs):
+            controls.append(node)
     title = soup.title.get_text().strip() if soup.title else ""
     heading = soup.find(["h1", "h2"])
     title = " ".join((title or (heading.get_text().strip() if heading else "") or route).split())[:160]
@@ -100,8 +111,8 @@ def inventory_report(html, route="/", frame_path=None):
             if not t.find_parent(["input", "select", "textarea", "script", "style"])
         )
 
-    labels = {node.get("for"): label_text(node) for node in soup.select("label[for]")}
-    for el in soup.select('button,a,[role="button"],[role="tab"],[onclick],input,select,textarea'):
+    labels = {node.get("for"): label_text(node) for node in labels}
+    for el in controls:
         if el.name == "input" and el.get("type", "text").lower() == "hidden":
             continue
         discovered += 1

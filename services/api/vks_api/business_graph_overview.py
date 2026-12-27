@@ -213,7 +213,7 @@ def compare_statuses(saved, current):
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
                  summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
                  invalidation_sink=None, citation_sink=None, assessment_sink=None, coverage_sink=None,
-                 include_checklist=True, include_assessments=True, expand_evidence=True):
+                 include_checklist=True, include_assessments=True, expand_evidence=True, review_materials=None):
     if directory and (not summary or construction):
         from .service import DomainError
 
@@ -745,7 +745,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
                 failures = live_checks(
                     graphs, s, actor, pid, projection.graph, record, choices, evidence, gaps,
-                    diagnostics=coverage_sink, lookup=lookup,
+                    diagnostics=coverage_sink, lookup=lookup, materials=review_materials, collect=summary,
                 ) if aid else {}
                 proofs = proof_map(record)
                 for gap in gaps:

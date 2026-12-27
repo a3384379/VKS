@@ -141,6 +141,10 @@ function App() {
     // chunks. No project data is requested until authorization succeeds.
     const target = parseStudioRoute(location.hash);
     if (!target.invalid && target.route.project &&
+        (target.route.view === "dashboard" || target.route.view === "knowledge-workbench")) {
+      void loadWorkspace().catch(() => {});
+    }
+    if (!target.invalid && target.route.project &&
         (target.route.view === "business-graph" || target.route.view === "business-graphs")) {
       void loadWorkspace().catch(() => {});
       void import("./BusinessGraphView").catch(() => {});

@@ -13,7 +13,10 @@ LEGACY_PATH = re.compile(r"(?:documents/)?graph-supplements/([0-9a-f]{24})/")
 
 
 def graph_evidence(revision):
-    return graph_evidence_fields(revision.metadata_json, revision.locator)
+    meta = revision.metadata_json
+    # Large review batches defer the locator column. Only legacy material
+    # without a declared path needs to load it.
+    return graph_evidence_fields(meta, None if meta.get("material_path") else revision.locator)
 
 
 def graph_evidence_fields(meta, locator):

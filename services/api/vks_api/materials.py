@@ -596,7 +596,10 @@ class MaterialService:
         # speculative snapshot must never drive adoption or a pointer change.
         from .reading import ReadingService
 
-        if self.service.engine.dialect.name == "sqlite" and aid:
+        # Project-only links resolve the mounted draft in the same query.
+        # Reassigning that identical pointer dirties the ORM row and triggers
+        # a full version capture even though nothing was edited.
+        if self.service.engine.dialect.name == "sqlite":
             self.service._check_data_volume()
             with ReadingService(self.service).db() as s:
                 current = self._open(s, actor, pid, aid, probe=True)
@@ -662,7 +665,7 @@ class MaterialService:
             if not state:
                 state = StudioWorkspace(project_id=pid, analysis_set_id=analysis.id)
                 s.add(state)
-            elif not aid:
+            elif not aid and state.analysis_set_id != analysis.id:
                 state.analysis_set_id = analysis.id
         return {
             "analysis_set_id": analysis.id,

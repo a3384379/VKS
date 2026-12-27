@@ -5,17 +5,17 @@ import hmac
 from collections import Counter, defaultdict
 from copy import deepcopy
 from functools import cmp_to_key
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Literal, NamedTuple, get_args
 
 from fastapi import Depends, Header, Query, Request
 from pydantic import Field, StringConstraints, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import defer
 
 from .owner_snapshot import snapshot_read
 from .connector_source import ROOT as _CONNECTOR_ROOT  # noqa: F401 - add connector sources
 from .document_reference_contracts import ContentStatus, ResolutionStatus
-from .document_references import _endpoint_visible, _index_data, _visible_reference
+from .document_references import RESOLVER_VERSION, _draft_index_rows, _endpoint_visible, _index_data, _visible_reference
 from .documents import DocumentService
 from .knowledge_properties import (
     EffectiveProperty,
@@ -541,7 +541,65 @@ def list_views(service, actor, pid, form, *, limit=50, cursor=None):
         }
 
 
+class _DocumentIdentity(NamedTuple):
+    id: str
+
+
+class _DocumentHeader(NamedTuple):
+    id: str
+    name: str
+    created_at: str
+    list_path: str
+    list_source: str | None
+    list_updated: str
+    metadata_json: dict
+
+
+def _document_headers(service, s, actor, analysis):
+    """Full-access SQLite draft only. Keep bodies and large reference sidecars out of the list."""
+    from sqlalchemy import func, type_coerce
+    from .read_projections import generation, owner
+
+    pid = analysis.project_id
+    reader = ReadingService(service)
+    stamp = generation(s, pid, material=True)
+    if not (stamp and service.projections.enabled and owner(service, actor) and all(reader.permissions(s, actor, pid))):
+        return None
+
+    def load():
+        query = reader._owned_revisions(pid).add_columns(
+            Revision.name, Revision.created_at, Revision.artifact_id, Artifact.relative_path, Artifact.created_at,
+            Entity.stable_key, Revision.locator,
+            type_coerce(func.json_remove(Revision.metadata_json, "$.reference_sidecar", "$.reference_native_anchors",
+                                         "$.document_embeds", "$.section_revision_ids", "$.knowledge_properties.sections"),
+                        Revision.metadata_json.type),
+        ).join(Selection, Selection.entity_revision_id == Revision.id).where(
+            Selection.analysis_set_id == analysis.id, Selection.entity_id == Entity.id, Entity.type == "document",
+        )
+        headers = []
+        for rid, eid, name, created, artifact, path, modified, stable, locator, meta in s.execute(
+            query.execution_options(yield_per=32)
+        ):
+            props = meta.get("knowledge_properties") or {}
+            headers.append([rid, eid, name, created, path, modified if artifact else created,
+                            meta.get("material_path") or locator.get("relative_path") or locator.get("path")
+                            or (path if artifact else stable), meta.get("row_version", 1),
+                            props.get("document", {}), props.get("imported", {}).get("document", {})])
+        return headers
+
+    key = [actor.id, sorted(actor.scopes), pid, analysis.id, analysis.selection_version, stamp,
+           s.info["vks_source_token"]]
+    headers = service.projections.read("library-headers", key, load)
+    return {rid: (_DocumentIdentity(eid), _DocumentHeader(
+        id=rid, name=name, created_at=created, list_path=path, list_source=source, list_updated=modified,
+        metadata_json={"row_version": version,
+                       "knowledge_properties": {"document": props, "imported": {"document": imported}}},
+    )) for rid, eid, name, created, source, modified, path, version, props, imported in headers}
+
+
 def _selected_rows(service, s, actor, pid, analysis, release, *, sections):
+    if not sections and not release and (headers := _document_headers(service, s, actor, analysis)) is not None:
+        return headers, {}
     reading = ReadingService(service)
     kinds = ("document", "section") if sections else ("document",)
     stmt = (
@@ -671,9 +729,7 @@ def _used_fields(node):
     return set().union(*(_used_fields(child) for child in children))
 
 
-def _references(service, s, analysis, release, documents, sections):
-    _, generation, rows, details = _index_data(service, s, analysis, release)
-    visible = documents | sections
+def _reference_statuses(visible, rows, details):
     result = defaultdict(lambda: defaultdict(set))
     for row in rows:
         if row["excluded"] or not _endpoint_visible(row["source"], visible):
@@ -685,25 +741,54 @@ def _references(service, s, analysis, release, documents, sections):
             if rid is not None:
                 result[rid]["references.content_status"].add(projected["content_status"])
                 result[rid]["references.resolution_status"].add(projected["resolution_status"])
-    return result, generation
+    return result
+
+
+def _references(service, s, actor, analysis, release, visible, documents, *, ids_only):
+    from .read_projections import owner
+
+    cache = service.projections
+    if ids_only and cache.enabled and owner(service, actor) and s.bind.dialect.name == "sqlite":
+        # Validate the header, fingerprint and real row count even on a hit.
+        # The row token also covers payload edits that leave the count intact.
+        _, generation, _, _ = _index_data(service, s, analysis, None, metadata_only=True)
+        if generation is None:
+            return {}, None
+        token = s.scalar(text("SELECT token FROM read_generation WHERE project='@reference-rows'"))
+        key = [RESOLVER_VERSION, actor.id, sorted(actor.scopes), analysis.project_id, analysis.id,
+               generation, token, sha(canonical([sorted(documents), sorted(visible)]))] if token else None
+
+        def compute():
+            statuses = _reference_statuses(visible, *_draft_index_rows(s, analysis.id))
+            return {rid: {field: sorted(values) for field, values in fields.items()}
+                    for rid, fields in statuses.items() if rid in documents}
+
+        return cache.read("document-statuses", key, compute), generation
+    _, generation, rows, details = _index_data(service, s, analysis, release)
+    return _reference_statuses(visible, rows, details), generation
 
 
 def _system_values(s, document, section, refs, release):
     entity, row = document
-    relative_path = (
-        row.metadata_json.get("material_path") or row.locator.get("relative_path") or row.locator.get("path")
-    )
-    artifact = s.get(Artifact, row.artifact_id) if row.artifact_id else None
-    path = relative_path or (artifact.relative_path if artifact else entity.stable_key)
+    if isinstance(row, _DocumentHeader):
+        path, source, modified = row.list_path, row.list_source, row.list_updated
+    else:
+        relative_path = (
+            row.metadata_json.get("material_path") or row.locator.get("relative_path") or row.locator.get("path")
+        )
+        artifact = s.get(Artifact, row.artifact_id) if row.artifact_id else None
+        path = relative_path or (artifact.relative_path if artifact else entity.stable_key)
+        source = artifact.relative_path if artifact else None
+        modified = artifact.created_at if artifact else row.created_at
     section_row = section[1] if section else None
     revision = section_row or row
     return {
         "title": revision.name,
         "document_title": row.name,
         "system.path": path,
-        "system.source": artifact.relative_path if artifact else None,
+        "system.source": source,
         "updated_at": revision.created_at,
-        "body_updated_at": artifact.created_at if artifact else revision.created_at,
+        "body_updated_at": modified if source is not None else revision.created_at,
         "system.release": release.release_no if release else None,
         **{key: sorted(values) for key, values in refs.get(revision.id, {}).items()},
     }
@@ -717,16 +802,27 @@ def _project_matches(service, s, actor, pid, analysis, release, definition, sche
         required_fields.add(definition["group_by"])
     needs_refs = bool(required_fields & REFERENCE_FIELDS)
     with_sections = definition["object_kind"] == "section"
+    # A document list needs chapter IDs for reference visibility, not
+    # thousands of ORM rows with locators, metadata and provenance. The
+    # ownership join is sufficient only for full source and trace access.
+    reader = ReadingService(service)
+    ids_only = (needs_refs and not (release or with_sections or children) and s.info.get("vks_read_only")
+                and all(reader.permissions(s, actor, pid)))
     documents, sections = _selected_rows(
-        service,
-        s,
-        actor,
-        pid,
-        analysis,
-        release,
-        sections=with_sections or needs_refs or children,
+        service, s, actor, pid, analysis, release,
+        sections=with_sections or children or (needs_refs and not ids_only),
     )
-    refs, generation = _references(service, s, analysis, release, documents, sections) if needs_refs else ({}, None)
+    refs, generation = {}, None
+    if needs_refs:
+        visible = documents.keys() | sections.keys()
+        if ids_only:
+            visible.update(s.scalars(
+                reader._owned_revisions(pid)
+                .join(Selection, Selection.entity_revision_id == Revision.id)
+                .where(Selection.analysis_set_id == analysis.id, Selection.entity_id == Entity.id,
+                       Entity.type == "section")
+            ))
+        refs, generation = _references(service, s, actor, analysis, release, visible, documents, ids_only=ids_only)
     query = definition["query"].casefold()
     results, child_revisions = [], {}
     resolve_properties = (query or any(field.startswith("property:") for field in required_fields)) and bool(

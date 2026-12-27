@@ -604,3 +604,46 @@ def test_module_cache_tracks_gap_evidence_resolved_by_other_scenes():
     assert _citation_inputs((), gaps, corpus, {("doc", "section", "other"): (True, "other")}) == unresolved
     corpus.sections[key[:2]] = ("document", "chapter")
     assert _citation_inputs((key,), gaps, corpus, {}) == [(key, ("document", "chapter"), None)]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_dashboard_counts_reuse_only_the_authorized_workspace_snapshot(auto, monkeypatch):
+    fixture, pid, aid, *_ = auto
+    web, service = fixture["web"], fixture["service"]
+    cache = service.projections
+    url = fixture["prefix"] + "/gaps/overview"
+    params = {"analysis_set_id": aid, "summary": True}
+
+    def dashboard():
+        return graphs.data(web.get(url, params=params))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "enabled", False)
+        expected = dashboard()
+    assert expected["gap_count"] and "dependency_status" not in expected["modules"][0]
+    assert "gap_count" not in graphs.data(web.get(url, params={**params, "directory": True}))
+    hits = cache.stats["dashboard", "hit"]
+    assert dashboard() == expected
+    assert cache.stats["dashboard", "hit"] == hits
+    assert dashboard() == expected
+    assert cache.stats["dashboard", "hit"] == hits + 1
+    assert web.get(url, params=params, headers=fixture["limited"]).status_code == 403
+
+    # Invalidate the authorized inputs without changing the output.
+    with service.Session.begin() as session:
+        session.execute(text("UPDATE analysis_set SET name=name WHERE id=:aid"), {"aid": aid})
+    assert dashboard() == expected
+    assert cache.stats["dashboard", "hit"] == hits + 1
+    # The existing background inspection can also supply the smaller projection.
+    with service.Session.begin() as session:
+        session.execute(text("UPDATE analysis_set SET name=name WHERE id=:aid"), {"aid": aid})
+    graphs.data(web.get(url, params={**params, "construction": True}, headers={"Prefer": "include-inspection"}))
+    assert dashboard() == expected
+    assert cache.stats["dashboard", "hit"] == hits + 2
+
+    # Coverage receipts are atomically published outside the SQLite epoch.
+    directory = service.data_dir / "business-graphs" / "supplement-coverage" / pid
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "unused.json").write_text("{}")
+    assert dashboard() == expected
+    assert cache.stats["dashboard", "hit"] == hits + 2

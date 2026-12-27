@@ -13,7 +13,7 @@ from .service import canonical, sha
 LOG = logging.getLogger(__name__)
 # Workspaces can retain the same graph root across an upgrade. Never
 # deserialize a prior policy's inspection, status or comparison as current.
-_REVIEW_POLICY_VERSION = 2
+_REVIEW_POLICY_VERSION = 3
 _STATE = "vks_graph_read_facts"
 _TOKEN = "SELECT token FROM graph_read_fact_epoch WHERE id=1"
 
@@ -60,8 +60,29 @@ def install_sqlite(connection):
 
     # Workspace root and input_epoch cover selection changes. History
     # availability can change independently of both, including via raw SQL.
-    for table in ("material_trash", "v5_retention_root", "project_commit", "knowledge_release",
-                  "studio_workspace", "analysis_set", "prototype_settings"):
+    # read_gen already updates BOTH projects when ownership moves. Remove
+    # the legacy global triggers only where that project token is sufficient.
+    # INSERT OR REPLACE can remove an old analysis by ID without firing DELETE.
+    # Retire the old key once, including for an application rollback.
+    connection.exec_driver_sql("""UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16)))
+        WHERE id=1 AND EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger'
+                              AND name='graph_scope_analysis_set_update')""")
+    for table in ("material_trash", "studio_workspace", "analysis_set", "prototype_settings"):
+        for op in ("insert", "update", "delete"):
+            connection.exec_driver_sql(f"DROP TRIGGER IF EXISTS graph_scope_{table}_{op}")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS graph_scope_analysis_replace
+        BEFORE INSERT ON analysis_set WHEN EXISTS (
+            SELECT 1 FROM analysis_set WHERE id=NEW.id AND project_id<>NEW.project_id
+        ) BEGIN
+            UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
+        END""")
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS graph_scope_analysis_move
+        BEFORE UPDATE OF id ON analysis_set WHEN EXISTS (
+            SELECT 1 FROM analysis_set WHERE id=NEW.id AND project_id<>NEW.project_id
+        ) BEGIN
+            UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
+        END""")
+    for table in ("v5_retention_root", "project_commit", "knowledge_release"):
         for op in ("INSERT", "UPDATE", "DELETE"):
             connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS graph_scope_{table}_{op.lower()}
                 AFTER {op} ON {table} BEGIN
@@ -69,9 +90,23 @@ def install_sqlite(connection):
             END""")
 
 
+def sidecar_stamp(graphs, pid):
+    from .business_graph_supplements import GraphSupplements
+
+    # Both legacy links and coverage receipts can change outside the DB.
+    # Receipt writers atomically replace files in the project directory.
+    def stamp(path):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+    return stamp(GraphSupplements(graphs)._path(pid)), stamp(graphs.directory / "supplement-coverage" / pid)
+
+
 def workspace_key(graphs, s, actor, pid, aid):
     """Authorize this transaction first. Only the local full-access owner can reuse a projection."""
-    from .business_graph_supplements import GraphSupplements
     from .versioning.graphs import graph_read_root
 
     service = graphs.links.service
@@ -83,12 +118,8 @@ def workspace_key(graphs, s, actor, pid, aid):
         return None
 
     s.info["vks_skip_provenance_prefetch"] = True
-    # Legacy sidecar updates are outside the database change stamp.
     try:
-        stat = GraphSupplements(graphs)._path(pid).stat()
-        sidecar = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
-    except FileNotFoundError:
-        sidecar = None
+        sidecar = sidecar_stamp(graphs, pid)
     except OSError:
         return None
     root = graph_read_root(s, pid, None, aid)
@@ -114,6 +145,8 @@ def read_facts(s, project, *, enabled=True, actor=None, aid=None):
     try:
         yield facts
     finally:
+        if previous is not facts:
+            facts.review_blocks = None
         if previous is None:
             s.info.pop(_STATE, None)
         else:
@@ -158,12 +191,13 @@ class GraphReadFacts:
                     commit.root_hash if commit else None
                 )
         else:
+            material = None  # Non-read transactions never reuse workspace projections.
             self.token, source, storage = s.execute(text("""
                 SELECT g.token, i.token, z.token FROM graph_read_fact_epoch g
                 CROSS JOIN input_epoch i CROSS JOIN storage_read_epoch z
                 WHERE g.id=1 AND i.id=1 AND z.id=1
             """)).one()
-        self.stamp = self.token, source, storage
+        self.stamp = self.token, source, storage, material
         self.selections = {}
         self.members = set()
         self.new_selections = {}
@@ -173,6 +207,8 @@ class GraphReadFacts:
         self.releases = {}
         self.prefetched_roots = set()
         self.purged = set()
+        self.trash_status = {}
+        self.review_blocks = None
         self.revisions = {}
         self.witnesses = {}
         self.complete_roots = set()

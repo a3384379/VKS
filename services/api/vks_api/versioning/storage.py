@@ -709,7 +709,22 @@ class StorageService:
             totals = json.loads(row.totals)
             if totals["root_count"] == len(roots):
                 return totals
-        return self._retained_totals(s, pid, epoch, roots)
+        totals = self._retained_totals(s, pid, epoch, roots)
+        # A foreground miss can happen outside the watched drafts. Publish
+        # only after idle, using the same epoch guard as regular preparation.
+        if self.service.projections.running:
+            self.service.projections.defer(("rollup", pid), lambda: self._publish_idle(key, totals))
+        return totals
+
+    def _publish_idle(self, key, totals):
+        from ..models import now
+        from ..reading import ReadingService
+
+        with ReadingService(self.service).db() as s:
+            busy = s.scalar(text("""SELECT EXISTS(SELECT 1 FROM job WHERE state IN ('queued','running'))
+                OR EXISTS(SELECT 1 FROM upload_session WHERE complete=0 AND expires_at>:now)"""), {"now": now()})
+        if not busy and not self.service.projections.running and not self.service.stop.is_set():
+            self._publish_totals(key, totals)
 
     def _publish_totals(self, key, totals):
         # Idle worker only, after releasing the read snapshot. A simultaneous

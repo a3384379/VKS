@@ -138,17 +138,19 @@ def find_conflict(quotes, passages, *, paths=None, label=None):
     checks_bounds = any(marker in q for q in quotes for marker in _LIMIT)
     check_all = any(marker in q for q in quotes for marker in _NEGATIVE)
     cited = None
+    polarity = {}
     for i, passage in enumerate(passages):
         if not (check_all or checks_bounds or any(m[0] in passage for m in _NEGATIVE)):
             continue
         if cited is None:
             cited = [w for j, q in enumerate(quotes) for w in _claims(q, j, label=label)]
+            # Preserve witness order. Bounds can contradict even at the
+            # same polarity, so only prune the ordinary modal comparisons.
+            polarity = {flag: [w for w in cited if w.rule.positive != flag] for flag in (True, False)}
         for other in _claims(passage, i, paths[i] if paths else ""):
-            for quote in cited:
-                if other.rule.opposes(quote.rule) or (
-                    checks_bounds and any(m in other.text for m in _LIMIT)
-                    and contradictory([quote.text, other.text])
-                ):
+            bounds = checks_bounds and any(m in other.text for m in _LIMIT)
+            for quote in cited if bounds else polarity[other.rule.positive]:
+                if other.rule.opposes(quote.rule) or (bounds and contradictory([quote.text, other.text])):
                     return quote, other
     return None
 

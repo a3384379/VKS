@@ -130,3 +130,29 @@ def test_saved_prototype_opens_its_sources_and_search_results(materials, tmp_pat
         search.locator(".reference-item-title").first.click()
         expect(page.get_by_text("新增收费项需要填写名称。", exact=True).first).to_be_visible()
         assert f"release={saved['release_id']}" in page.url
+
+
+def test_dashboard_stalled_catalog_does_not_block_cards_or_graph_counts(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    document = test_materials.stage(service, owner, manager, pid, aid, "documents", "# 指南\n\n一份资料。")
+    test_materials.activate(service, owner, manager, pid, aid, [document])
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page()
+            pending, overviews = [], []
+            page.route("**/interactive/catalog?*", lambda route: pending.append(route))
+            page.on("request", lambda req: overviews.append(req.url) if "/gaps/overview?" in req.url else None)
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=dashboard")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            dashboard = page.get_by_role("region", name="项目工作台")
+            expect(dashboard.locator(".dashboard-cards")).to_be_visible()
+            expect(dashboard).to_contain_text("0 张图谱")
+            assert len(pending) == 1
+            pending.pop().continue_()
+            expect(dashboard).to_contain_text("1 篇文档")
+            assert len(overviews) == 1
+        finally:
+            browser.close()
