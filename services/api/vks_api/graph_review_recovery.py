@@ -7,7 +7,7 @@ from .service import DomainError
 
 def prepare_reviews(graphs, s, actor, pid, choices, before, after, prior, proposed, index, equivalent, resolved=()):
     """Preflight the portable graph and the local receipt index as one write."""
-    from .assessment_inheritance import carry_receipts, history_links, review_pins, with_history
+    from .assessment_inheritance import carry_receipts, changed_proof_history, history_links, review_pins, with_history
 
     updates = {}
     lost_pins = set()
@@ -17,8 +17,9 @@ def prepare_reviews(graphs, s, actor, pid, choices, before, after, prior, propos
     if review_pins(index, prior) and proposed.get("gap_ids"):
         from .graph_gap_materials import composed
 
-        keep = carry_receipts(s, composed(before, prior), composed(after, proposed),
-                              prior, proposed, index, equivalent=equivalent) or {}
+        source, target = composed(before, prior), composed(after, proposed)
+        keep = carry_receipts(s, source, target, prior, proposed, index, equivalent=equivalent) or {}
+        keep.update(changed_proof_history(graphs, s, actor, pid, source, target, prior, proposed, index, equivalent))
         updates[key] = {"revision_id": proposed["revision_id"], "assessment_pins": keep, "citation_pins": {}}
         if before.menu.package_key == after.menu.package_key and before.menu.page_ref == after.menu.page_ref:
             pins = review_pins(index, prior).get("assessment_pins", {})

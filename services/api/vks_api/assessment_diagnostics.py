@@ -162,7 +162,11 @@ def _contexts(service, s, actor, pid, graph_key, key, aid, release):
         loaded = graphs._load_selection(s, actor, pid, selection, graph_key)
         if not loaded:
             return None
-        projection = loaded[4]
+        from .graph_gap_materials import project
+
+        tree, root = selection
+        record = tree.record(tree.find(pid, root, "graphs", graph_key))
+        projection = project(graphs, s, actor, pid, record, loaded[4])
         pair = review_contexts(projection.graph).get(key)
         if pair and set(pair[1]) <= projection.evidence.keys():
             return pair
