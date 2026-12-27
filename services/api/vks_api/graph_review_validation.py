@@ -182,6 +182,11 @@ def _check(s, pid, key, gap, target, inputs, graph, evidence, judgment, proof, l
     aliases = {anchor_key(key, name): name for name in inputs} if pins else {}
     chapters = {(str(c.document_revision_id), str(c.section_revision_id)): text for c, text in linked}
     index = CitationIndex()
+    # A pin can also be an ordinary moved source with a descriptive label.
+    # Preserve only the exclusions proven when preparing this decision.
+    contextual = set(judgment.get("context_only", ()))
+    if contextual.difference(names) or contextual.intersection(members):
+        return "proof_mismatch"
     for name in names:
         ref = evidence[name]
         # A current review pin replaces the physical chapter for both names.
@@ -209,6 +214,9 @@ def _check(s, pid, key, gap, target, inputs, graph, evidence, judgment, proof, l
     item = cited_item(s, gap, target, index, linked, context_only)
     if item is None:
         return "quote_binding"
+    if contextual:
+        held = {f"C{index.inputs[name] + 1}" for name in contextual}
+        item["context_only"] = sorted(held.union(item.get("context_only", ())))
     try:
         resolved = bound_quotes(item, index, judgment)
     except ReplyRejected as error:

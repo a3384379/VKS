@@ -35,6 +35,9 @@ async def test_sdk_evidence_replay_uses_the_original_review(x):
             ClientSession(receive, send) as sdk,
         ):
             await sdk.initialize()
+            preview = await sdk.call_tool("submit_business_graph_gap_evidence", {**form, "preflight_only": True})
+            assert not preview.isError and not x.calls
+            assert preview.structuredContent["data"]["source_preflight"]["new_keys"] == [evidence["key"]]
             for _ in range(2):
                 result = await sdk.call_tool("submit_business_graph_gap_evidence", form)
                 assert not result.isError, result.structuredContent

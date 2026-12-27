@@ -857,7 +857,14 @@ class GraphSupplements:
                 raise
             return set(keys)
         visible = self._visible_sources(s, actor, pid, refs)
-        return {ref.gap_key for ref in refs if _key(ref) in visible and not any(
+        from .graph_gap_materials import material_keys
+        from .graph_proofs import proof_keys
+
+        proofs = proof_map(record)
+        pending = {k for k in keys if material_keys(record, k).difference(
+            decisions[k]["inputs"] if k in decisions else proof_keys(proofs.get(k))
+        )}
+        return pending | {ref.gap_key for ref in refs if _key(ref) in visible and not any(
             item["document_revision_id"] == str(ref.document_revision_id)
             for item in decisions.get(ref.gap_key, {}).get("supplements", ())
         )}

@@ -15812,6 +15812,74 @@
                             "default": null,
                             "title": "Auto Updated"
                           },
+                          "source_preflight": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "snapshot_misses": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Snapshot Misses",
+                                    "type": "array"
+                                  },
+                                  "pending_question_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Pending Question Keys",
+                                    "type": "array"
+                                  },
+                                  "workspace_context_only_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Workspace Context Only Keys",
+                                    "type": "array"
+                                  },
+                                  "workspace_unresolved_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Workspace Unresolved Keys",
+                                    "type": "array"
+                                  },
+                                  "pending_other_count": {
+                                    "minimum": 0,
+                                    "title": "Pending Other Count",
+                                    "type": "integer"
+                                  },
+                                  "new_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "New Keys",
+                                    "type": "array"
+                                  }
+                                },
+                                "required": [
+                                  "snapshot_misses",
+                                  "pending_question_keys",
+                                  "workspace_context_only_keys",
+                                  "workspace_unresolved_keys",
+                                  "pending_other_count",
+                                  "new_keys"
+                                ],
+                                "title": "GapSourceCheck",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "review_hold": {
                             "anyOf": [
                               {
@@ -19391,6 +19459,74 @@
                 "default": null,
                 "title": "Auto Updated"
               },
+              "source_preflight": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "snapshot_misses": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Snapshot Misses",
+                        "type": "array"
+                      },
+                      "pending_question_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Pending Question Keys",
+                        "type": "array"
+                      },
+                      "workspace_context_only_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Workspace Context Only Keys",
+                        "type": "array"
+                      },
+                      "workspace_unresolved_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Workspace Unresolved Keys",
+                        "type": "array"
+                      },
+                      "pending_other_count": {
+                        "minimum": 0,
+                        "title": "Pending Other Count",
+                        "type": "integer"
+                      },
+                      "new_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "New Keys",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "snapshot_misses",
+                      "pending_question_keys",
+                      "workspace_context_only_keys",
+                      "workspace_unresolved_keys",
+                      "pending_other_count",
+                      "new_keys"
+                    ],
+                    "title": "GapSourceCheck",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_hold": {
                 "anyOf": [
                   {
@@ -20239,7 +20375,7 @@
     {
       "name": "submit_business_graph_gap_evidence",
       "title": "追加缺口原文依据",
-      "description": "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。发送前生成并保存 operation_id（UUID）。断线后使用 reassess_business_graph_gaps、相同图谱、原 operation_id 和 status_only=true 查询核实。回包给出 review_operation_id 时以它为准。仅保存时回读缺口，勿重复提交。",
+      "description": "使用编辑稿版本和当前 gap_key，逐字引用当前工作区章节。preflight_only=true 仅检查来源和旧引用，返回 source_preflight，不保存或调用模型。补证按题保存，不迁移整图。进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。发送前生成并保存 operation_id（UUID）。断线后使用 reassess_business_graph_gaps、相同图谱、原 operation_id 和 status_only=true 查询核实。回包给出 review_operation_id 时以它为准。仅保存时回读缺口，勿重复提交。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -20257,6 +20393,11 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Gap Id",
             "type": "string"
+          },
+          "preflight_only": {
+            "default": false,
+            "title": "Preflight Only",
+            "type": "boolean"
           },
           "operation_id": {
             "anyOf": [
@@ -20890,6 +21031,74 @@
                 ],
                 "default": null,
                 "title": "Auto Updated"
+              },
+              "source_preflight": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "snapshot_misses": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Snapshot Misses",
+                        "type": "array"
+                      },
+                      "pending_question_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Pending Question Keys",
+                        "type": "array"
+                      },
+                      "workspace_context_only_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Workspace Context Only Keys",
+                        "type": "array"
+                      },
+                      "workspace_unresolved_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "Workspace Unresolved Keys",
+                        "type": "array"
+                      },
+                      "pending_other_count": {
+                        "minimum": 0,
+                        "title": "Pending Other Count",
+                        "type": "integer"
+                      },
+                      "new_keys": {
+                        "items": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        "title": "New Keys",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "snapshot_misses",
+                      "pending_question_keys",
+                      "workspace_context_only_keys",
+                      "workspace_unresolved_keys",
+                      "pending_other_count",
+                      "new_keys"
+                    ],
+                    "title": "GapSourceCheck",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
               },
               "review_hold": {
                 "anyOf": [
@@ -22648,6 +22857,74 @@
                             ],
                             "default": null,
                             "title": "Auto Updated"
+                          },
+                          "source_preflight": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "snapshot_misses": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Snapshot Misses",
+                                    "type": "array"
+                                  },
+                                  "pending_question_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Pending Question Keys",
+                                    "type": "array"
+                                  },
+                                  "workspace_context_only_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Workspace Context Only Keys",
+                                    "type": "array"
+                                  },
+                                  "workspace_unresolved_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "Workspace Unresolved Keys",
+                                    "type": "array"
+                                  },
+                                  "pending_other_count": {
+                                    "minimum": 0,
+                                    "title": "Pending Other Count",
+                                    "type": "integer"
+                                  },
+                                  "new_keys": {
+                                    "items": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    "title": "New Keys",
+                                    "type": "array"
+                                  }
+                                },
+                                "required": [
+                                  "snapshot_misses",
+                                  "pending_question_keys",
+                                  "workspace_context_only_keys",
+                                  "workspace_unresolved_keys",
+                                  "pending_other_count",
+                                  "new_keys"
+                                ],
+                                "title": "GapSourceCheck",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
                           },
                           "review_hold": {
                             "anyOf": [

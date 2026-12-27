@@ -1370,8 +1370,14 @@ class GraphGenerator:
                         removed = {r.key for r in original.graph.scenarios} - {r.key for r in proposal.graph.scenarios}
                         check_inbound(self.service, session, pid, tree, root, key, removed)
                         validate_branches(proposal.graph, original.graph)
+                        from .graph_gap_materials import carry, composed
+
+                        selection["gap_ids"] = gap_identities or track_gaps(original.graph, proposal.graph, record_before)
+                        carry(original.graph, proposal.graph, record_before, selection)
+                        source_graph = composed(original.graph, record_before)
+                        next_graph = composed(proposal.graph, selection)
                         retained = retained_gap_proofs(
-                            original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps, equivalent=equivalent,
+                            source_graph, next_graph, proof_map(record_before), session=session, incoming=resolved_gaps, equivalent=equivalent,
                         )
                         # Keep the original AI input boundary. Never transfer a decision to
                         # different passages or expose it through a smaller set of citations.
@@ -1380,12 +1386,12 @@ class GraphGenerator:
                             from .graph_gap_context import inheritance_view
                             from .graph_review_sources import same_review_input
 
-                            old_refs = {e.key: e for e in original.graph.evidence}
-                            new_refs = {e.key: e for e in proposal.graph.evidence}
-                            old_scope = review_contexts(original.graph)
-                            new_scope = review_contexts(proposal.graph)
-                            comparison = inheritance_view(original.graph, proposal.graph)
-                            inherited = new_scope if comparison is proposal.graph else review_contexts(comparison)
+                            old_refs = {e.key: e for e in source_graph.evidence}
+                            new_refs = {e.key: e for e in next_graph.evidence}
+                            old_scope = review_contexts(source_graph)
+                            new_scope = review_contexts(next_graph)
+                            comparison = inheritance_view(source_graph, next_graph)
+                            inherited = new_scope if comparison is next_graph else review_contexts(comparison)
                             keep = {}
                             for gap_key, decision in judgments.items():
                                 if gap_key in (resolved_gaps or {}):
@@ -1422,7 +1428,7 @@ class GraphGenerator:
                             kept = selection.get("gap_judgments", {})
                             require(all(k in kept for k, v in judgments.items() if v["answerability"] == "answerable"),
                                     "核实依据已变化，不能采用本次定向调整")
-                        reviews = gap_reviews(original.graph, proposal.graph, record_before, retained | (resolved_gaps or {}))
+                        reviews = gap_reviews(source_graph, next_graph, record_before, retained | (resolved_gaps or {}))
                         for gap_key, decision in selection.get("gap_judgments", {}).items():
                             if decision["answerability"] == "answerable":
                                 reviews.pop(gap_key, None)
@@ -1439,14 +1445,14 @@ class GraphGenerator:
                                 raise DomainError("VKS_INVALID_INPUT", "不可交换或复用其他问题的核实范围", 422)
                             if new_key not in prior_ids:
                                 selection.setdefault("gap_reviews", {})[new_key] = "scope_changed"
-                    selection["gap_ids"] = gap_identities or track_gaps(
-                        original.graph if previous else None, proposal.graph, record_before if previous else {},
-                    )
+                    if not previous:
+                        selection["gap_ids"] = track_gaps(None, proposal.graph, {})
+                        next_graph = proposal.graph
                     if resolved_gaps is not None or (previous and proof_map(record_before)):
                         from .business_graphs import graph_gap_key
 
                         current = {graph_gap_key(key, gap) for gap in proposal.graph.gaps}
-                        evidence = {ref.key: ref for ref in proposal.graph.evidence}
+                        evidence = {ref.key: ref for ref in next_graph.evidence}
                         verified = combine(retained, resolved_gaps or {}, evidence)
                         if any(gap not in current or not visible_proof(value, evidence)
                                for gap, value in verified.items()):
@@ -1538,6 +1544,9 @@ class GraphGenerator:
         require(after.gaps[:len(before.gaps)] == before.gaps and
                 all(g.target_key in local for g in after.gaps[len(before.gaps):]),
                 "调整会影响其他场景的缺口，请重新生成")
+        from .graph_gap_materials import preview_pair
+
+        before, after = preview_pair(before, after, record)
         old, new = review_contexts(before), review_contexts(after)
         require(all(old.get(k) == new.get(k) for k in
                     (graph_gap_key(before.graph_key, g) for g in before.gaps if g.target_key not in local)),

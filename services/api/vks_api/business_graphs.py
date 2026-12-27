@@ -234,6 +234,8 @@ def selected_gap_status(record, gap, evidence, *, frozen):
         return "已核实"
     if frozen and gap.key in record.get("gap_statuses", {}):
         return record["gap_statuses"][gap.key]
+    if not record.get("gap_reviews", {}).get(gap.key) and record.get("gap_materials", {}).get(gap.key, {}).get("evidence"):
+        return "待验证"
     reason = record.get("gap_reviews", {}).get(gap.key)
     if reason == "proof_changed":
         return "待验证"
@@ -1169,6 +1171,11 @@ class BusinessGraphService:
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         analysis, release, choices, _, projection = loaded
+        if selection and not revision_id and not update_job_id:
+            from .graph_gap_materials import project as project_materials
+
+            tree, root = selection
+            projection = project_materials(self, s, actor, pid, tree.record(tree.find(pid, root, "graphs", graph_key)), projection)
         scene = next((item for item in projection.scenarios() if item.key == scenario_key), None)
         if not scene:
             raise missing()

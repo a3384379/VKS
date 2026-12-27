@@ -358,7 +358,9 @@ def _graph_changes(service, s, actor, tree, pid, current, source, target):
     stored = graph_revision(service, s, pid, record)
     graphs = BusinessGraphService(service)
     _, release, source_choices = graph_origin(graphs, s, actor, pid, record["release_id"])
-    graph = stored.graph
+    from ..graph_gap_materials import composed
+
+    graph = composed(stored.graph, record)
     active = {key: row["id"] for key, row in tree.records(pid, current.root_hash, "entities")}
     evidence = graphs._evidence(s, actor, pid, active, graph.evidence)
     original_menu = graphs._menu_page(s, actor, pid, source_choices, graph.menu)

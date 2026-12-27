@@ -261,8 +261,11 @@ def predecessor_pins(service, s, actor, pid, record, graph=None):
             return {}
         if not prior.get("gap_ids") and not proof_map(record):
             return {}
-        before = graph_revision(service, s, pid, prior).graph
-        after = graph or graph_revision(service, s, pid, record).graph
+        from .graph_gap_materials import composed
+
+        before = composed(graph_revision(service, s, pid, prior).graph, prior)
+        after = (composed(graph_revision(service, s, pid, record).graph, record)
+                 if record.get("gap_materials") or graph is None else graph)
         from .business_graphs import BusinessGraphService
         from .graph_review_sources import write_equivalence
         from .versioning.graphs import graph_origin

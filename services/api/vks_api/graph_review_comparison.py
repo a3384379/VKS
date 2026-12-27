@@ -355,7 +355,9 @@ def _diagnostic_bindings(graphs, s, actor, pid, aid, record, key, prepared):
         candidates[alias] = name
     if not candidates:
         return index, proof, unproven
-    graph = graph_revision(graphs.links.service, s, pid, record).graph
+    from .graph_gap_materials import composed
+
+    graph = composed(graph_revision(graphs.links.service, s, pid, record).graph, record)
     refs = {r.key: r for r in graph.evidence}
     analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
     choices, _ = graphs.reading.selections(s, analysis, None)

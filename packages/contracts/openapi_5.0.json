@@ -12649,6 +12649,22 @@
       },
       "GraphReplayPacket": {
         "properties": {
+          "gap_materials": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "$ref": "#/components/schemas/ReplayGapMaterials"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Materials"
+          },
           "review_history": {
             "anyOf": [
               {
@@ -16059,8 +16075,54 @@
         ],
         "title": "ReferenceTarget"
       },
+      "ReplayGapMaterials": {
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidenceInput"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "evidence"
+        ],
+        "title": "ReplayGapMaterials"
+      },
       "ReplayJudgment": {
         "properties": {
+          "context_only": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Only"
+          },
           "conflict": {
             "anyOf": [
               {

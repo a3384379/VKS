@@ -117,7 +117,8 @@ def equivalent_chapter(s, doc, target, previous, current, blocks):
     return True
 
 
-def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False, changed=None, allowed_pairs=None):
+def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False, changed=None, allowed_pairs=None,
+                    fragments=None):
     """Prior visibility is required. Recheck scope, membership and visibility at the destination."""
     blocks = question_blocks(graphs, s, actor, pid, choices)
     selected = set(choices.values())
@@ -174,6 +175,12 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
             accepted[key] = ref
             if changed is not None:
                 changed.discard(key)
+        elif fragments is not None and not identical_only:
+            from .graph_evolution_repairs import stable_fragments
+
+            if parts := stable_fragments(doc, previous, target, current, old.claim):
+                fragments[key] = parts
+                accepted[key] = ref
     return accepted
 
 

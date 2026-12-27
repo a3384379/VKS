@@ -64,6 +64,37 @@ def same_citation_context(chapter, current, previous, aligned):
     return bool(previous and aligned and local_context(chapter, previous) == local_context(current, aligned))
 
 
+def stable_fragments(doc, chapter, target, current, claim):
+    """Recognize a legacy summary only as pointers into a full review chapter.
+
+    Never convert a discontinuous claim to a Passage. Every complete sentence,
+    its neighbours, order, and the entire intervening original must agree.
+    """
+    if not claim or claim in chapter.content or claim in current.content:
+        return ()
+    parts = re.split(r"(?<=[。！？!?]) +", claim)
+    if not 2 <= len(parts) <= 8 or any(not part.endswith(tuple("。！？!?")) for part in parts):
+        return ()
+    old, new = [], []
+    for part in parts:
+        if not part.strip() or part != part.strip():
+            return ()
+        left, right = unique_passage(doc, chapter, part), unique_passage(target, current, part)
+        if not left or not right or (old and (old[-1].end >= left.start or new[-1].end >= right.start)):
+            return ()
+        if any(p.start and source.content[p.start - 1] not in "。！？!?：:\r\n " for p, source in (
+            (left, chapter), (right, current),
+        )):
+            return ()
+        if local_context(chapter, left) != local_context(current, right):
+            return ()
+        old.append(left)
+        new.append(right)
+    if chapter.content[old[0].start:old[-1].end] != current.content[new[0].start:new[-1].end]:
+        return ()
+    return tuple(new)
+
+
 def affected_fields(graph):
     rows = [(graph, "graph", graph.graph_key, graph.title)]
     rows.extend((row, kind, row.key if kind != "gap" else "gap-" + graph_gap_key(graph.graph_key, row), getattr(row, label))
