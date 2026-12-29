@@ -1256,7 +1256,7 @@ class KnowledgeService:
                 error("VKS_NOT_FOUND", "未找到基线", 404)
             if preconditions:
                 s.refresh(old, with_for_update=True)
-            from .reading import ReadingService
+            from .reading import ReadingService, iter_analysis_evidence
 
             rows = service._revisions(s, aid)
             ReadingService(service).preload(s, rows)
@@ -1305,7 +1305,7 @@ class KnowledgeService:
                         )
                     )
                 evidence_ids = {}
-                for ev in s.scalars(select(Evidence).where(Evidence.analysis_set_id == aid)):
+                for ev in iter_analysis_evidence(s, aid):
                     copy = Evidence(
                         id=uid(),
                         project_id=pid,

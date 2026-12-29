@@ -120,17 +120,24 @@ def project_evidence(graphs, s, actor, pid, refs, rows, facts):
 
 def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids):
     """Prime raw inputs only. Alignment still checks identity, scope, membership and text."""
+    from .documents import DocumentService
     from .graph_material import graph_evidence
+    from .models import Entity
 
     ids = {str(key) for ref in inputs for key in (ref.document_revision_id, ref.section_revision_id)}
     # Use the exact selection already read in this transaction. Fetch only
     # uncached current revisions, with the same ownership checks as history.
     original = live_revisions(s, pid, ids | source_ids)
+    if hasattr(choices, "prefetch"):
+        choices.prefetch(row.entity_id for row in original.values())
     current = live_revisions(s, pid, {choices[row.entity_id] for row in original.values() if row.entity_id in choices})
     rows = original | current
     membership(s, pid, {key for key, row in rows.items() if row.kind == "document"}, facts)
     targets = {choices.get(original[key].entity_id) for key in ids if key in original}
     revisions = graphs.reading.revision_rows(s, (ids | targets) & rows.keys())
+    DocumentService.prefetch_section_members(s, (
+        (s.get(Entity, row.entity_id), row) for row in revisions if rows[row.id].kind == "document"
+    ))
     # Supplemental evidence is grouped by block, so alignment can need
     # siblings that are not direct graph citations.
     siblings = set()

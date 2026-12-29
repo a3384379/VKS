@@ -36,6 +36,27 @@ def test_projection_rebuild_and_coalescing(materials):
     assert cache.get("example", [1]) is None
 
 
+def test_idle_followup_reads_precede_only_their_own_retained_walk(materials, monkeypatch):
+    _, service, _, _, ((pid, aid), (other, second)) = materials
+    cache = service.projections
+    events = []
+    monkeypatch.setattr(cache, "_schedule", lambda: None)
+    monkeypatch.setattr(cache, "_prepare", lambda *args: events.append(args))
+    cache.pending.clear()
+    cache._enqueue("retained", pid, aid)
+    cache._enqueue("retained", other, second)
+    cache._enqueue("comparison", pid, aid)
+    cache._enqueue("document-statuses", pid, aid)
+    cache._enqueue("document-statuses", pid, aid)
+    cache.last_request = 0
+    for _ in range(4):
+        cache.idle()
+    assert events == [
+        ("retained", other, second), ("comparison", pid, aid),
+        ("document-statuses", pid, aid), ("retained", pid, aid),
+    ]
+
+
 def test_idle_refresh_rechecks_scope_and_generation(materials):
     _, service, actor, manager, ((pid, aid), _) = materials
     cases.install(service, actor, manager, pid, aid)

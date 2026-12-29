@@ -637,10 +637,12 @@ def _execute_job(service, jid):
             job.updated_at = now()
             return
         recovered = job.stage == "RECOVERED"
+        queued_at = job.created_at if job.attempt == 1 else job.updated_at
         job.state = "running"
         job.stage = "PARSE"
         job.lease_until = future(60)
         job.updated_at = now()
+        claimed_at = job.updated_at
         if job.kind in TIMED_STUDIO_JOBS:
             started = job.updated_at
             if job.kind == "graph_evolution_scan" and job.attempt > 1:
@@ -778,8 +780,11 @@ def _execute_job(service, jid):
                     Execution(service, jid, attempt, pid, payload).prepare(principal)
                 if kind == "graph_evolution_scan":
                     from .graph_evolution_runs import run_graph_analysis
+                    from .graph_scan_metrics import measure_scan
 
-                    graph_analysis = run_graph_analysis(service, jid, attempt, pid, payload)
+                    mode = "automatic" if payload.get("auto_graph") else "batch"
+                    with measure_scan(service, mode, attempt, queued=queued_at, started=claimed_at):
+                        graph_analysis = run_graph_analysis(service, jid, attempt, pid, payload)
                 if kind == "version_compare":
                     from .versioning.comparison_jobs import build_comparison
 

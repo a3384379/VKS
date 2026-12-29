@@ -140,6 +140,88 @@ def test_large_version_prefix_restart_delta_damage_and_shrink(materials, monkeyp
         compare(expanded | {"0" * 64})
 
 
+def test_idle_membership_repair_after_rollup_hit_keeps_foreground_fast(materials, tmp_path, monkeypatch):
+    from vks_api.models import Analysis
+    from vks_api.versioning.commits import publish
+    from vks_api.versioning.state_tree import StateTree
+    from vks_api.versioning.storage import StorageService, _ClosureBase
+
+    _, service, owner, _, ((pid, aid), _) = materials
+    storage = StorageService(service)
+
+    def append(numbers):
+        with service.db() as s:
+            analysis = s.get(Analysis, aid)
+            tree = StateTree(service.objects, s)
+            for n in numbers:
+                changes = {"workspace": {"settings": tree.put_record({"ruleset_version": str(n)})}}
+                publish(s, service.objects, owner.id, analysis, changes, expected=None, kind="test", tree=tree)
+
+    append(range(64))
+    expected = storage.version_summary(owner, pid, _prepare=True)
+    assert expected["root_count"] >= 64
+    service.projections = Projections(service)
+    service.projections.root = tmp_path / "blank"
+    service._retained_closure = service._storage_projection = None
+    assert storage.version_summary(owner, pid) == expected
+    assert service._retained_closure is None
+    assert storage.version_summary(owner, pid, _prepare=True) == expected
+    assert service._retained_closure[3].base and service.projections.on_disk("closure", ["v2", pid])
+    service._retained_closure = None
+    append([64])
+    monkeypatch.setattr(_ClosureBase, "build", lambda *_: pytest.fail("unneeded rebuild after edit"))
+    extended = storage.version_summary(owner, pid)
+    assert extended["root_count"] == expected["root_count"] + 1
+    assert extended["objects"] > expected["objects"]
+
+
+def test_retained_wide_frontier_restart_and_disk_only_extension(materials, monkeypatch):
+    from vks_api.versioning import storage
+
+    _, service, _, _, ((pid, _), _) = materials
+    totals = storage.StorageService(service)
+    monkeypatch.setattr(storage, "FRONTIER_WINDOW", 3)
+    monkeypatch.setattr(storage, "RETAINED_MEMORY_OBJECTS", 80)
+    monkeypatch.setattr(storage, "RETAINED_DISK_OBJECTS", 84)
+    with service.db() as s:
+        keys = [service.objects.put(s, f"frontier-{i}".encode()).hash for i in range(86)]
+        s.flush()
+        # Overlapping windows, one shared child and a cycle through the roots.
+        for i in range(16):
+            children = sorted({keys[0], keys[64], keys[64 + i]})
+            s.execute(text("INSERT INTO v5_object_link_set(parent_hash,child_hashes) VALUES(:p,:c)"),
+                      {"p": keys[i], "c": bytes.fromhex("".join(children))})
+
+    def compare(roots, *, interrupt=False):
+        service.projections = Projections(service)
+        service._retained_closure = None
+        with ReadingService(service).db() as s:
+            s.info["vks_packed_only"] = True
+            s.info["retained_marker"] = tuple(s.execute(text(
+                "SELECT seq,token FROM retained_change ORDER BY seq DESC LIMIT 1"
+            )).one())
+            if interrupt:
+                s.info["vks_idle_interrupted"] = lambda: True
+            actual = totals._retained_totals(s, pid, generation(s, pid)[1], roots)
+            assert actual == totals._object_totals(s, roots)
+            return actual["objects"]
+
+    roots = set(keys[:64])
+    with pytest.raises(DomainError) as exc:
+        compare(roots, interrupt=True)
+    assert exc.value.code == "VKS_CANCELLED" and not service._retained_closure
+    assert compare(roots) == 80
+    assert service._retained_closure[3].base
+    with monkeypatch.context() as patch:
+        patch.setattr(storage._ClosureBase, "build", lambda *_: pytest.fail("unneeded rebuild"))
+        for end in (81, 81, 84, 85):
+            assert compare(roots | set(keys[80:end])) == end
+            assert service._retained_closure is None
+    # Beyond the disk bound only the last bounded prefix may be reused.
+    assert compare(roots | {keys[80]}) == 81
+    assert service._retained_closure is None
+
+
 def test_mapped_corpus_append_replace_and_rollback(materials):
     from vks_api.models import Entity, uid
 

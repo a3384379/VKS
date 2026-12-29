@@ -32,7 +32,7 @@ def cited_item(s, gap, context, index, linked, context_only):
 
 
 def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *, allowed_pairs=None, diagnostics=None,
-                lookup=None, materials=None, collect=False):
+                lookup=None, materials=None, collect=False, selected_ids=None):
     """Recheck only visible claims against the selected revisions. Never promote a historical claim.
 
     Read-only callers need neither model credentials nor edit permission. A pinned snapshot uses
@@ -62,7 +62,8 @@ def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *
     # A legacy proof lists only the members, not the surrounding rule inputs.
     # Resolve the latter against this selection before indexing: two revisions
     # of one document can share a section, but never two permission scopes.
-    selected = set(choices.values())
+    # The overview already enumerated this exact selection once for all modules.
+    selected = selected_ids if selected_ids is not None else set(choices.values())
     previous = {name: evidence[name] for k in wanted if k not in judgments
                 for name in scopes[k][1] if name in evidence and (
                     str(evidence[name].document_revision_id) not in selected
@@ -70,7 +71,7 @@ def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *
     unresolved_inputs = set()
     if previous:
         aligned = aligned_sources(graphs, s, actor, pid, choices, previous,
-                                  identical_only=True, allowed_pairs=allowed_pairs)
+                                  identical_only=True, allowed_pairs=allowed_pairs, selected_ids=selected)
         unresolved_inputs = previous.keys() - aligned.keys()
         evidence = evidence | aligned
     refs = [evidence[name] for name in names if name in evidence]

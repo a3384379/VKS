@@ -22,19 +22,31 @@ def state(x):
 
 
 @fixture.pytestmark
-def test_source_preflight_and_question_only_write(x):
+def test_source_preflight_and_question_only_write(x, monkeypatch):
+    from vks_api import graph_gap_materials
+
     rid = x.frozen["release_id"]
     x.change(rid, x.public)
     ev, _ = x.add_doc()
     before, record = state(x)
     operation = str(uuid4())
+    observed = []
+    preflight = graph_gap_materials.preflight
+
+    def check(graphs, s, *args, **kwargs):
+        observed.append(bool(s.info.get("vks_read_only")))
+        return preflight(graphs, s, *args, **kwargs)
+
+    monkeypatch.setattr(graph_gap_materials, "preflight", check)
     preview, form = x.submit(rid, ev, operation_id=operation, preflight_only=True)
+    assert observed == [True]
     assert not x.calls and state(x)[0] == before
     check = preview["source_preflight"]
     assert check["snapshot_misses"] == check["new_keys"] == [ev["key"]]
     assert not check["workspace_unresolved_keys"]
     form.pop("preflight_only")
     saved = data(x.w.post(x.path + "evidence", headers=x.h, json=form))
+    assert observed == [True, False]
     assert saved["status"] == "已核实" and len(x.calls) == 1
     after, updated = state(x)
     assert after != before

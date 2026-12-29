@@ -85,6 +85,11 @@ class ObjectCatalog(Base):
     created_at: Mapped[str] = mapped_column(String(40))
     last_verified_at: Mapped[str] = mapped_column(String(40))
 
+    @classmethod
+    def read_fields(cls):
+        return (cls.hash, cls.state, cls.location, cls.codec, cls.raw_size, cls.stored_size,
+                cls.stored_sha256, cls.storage_generation, cls.inline_data)
+
 
 @dataclass(frozen=True)
 class WriteReceipt:
@@ -293,13 +298,25 @@ class ObjectStore:
         """Fetch catalogue rows in bounded batches and apply a total byte budget."""
         keys = list(dict.fromkeys(_valid(key) for key in keys))
         output = {}
-        from .reading import lookup_batches
+        from sqlalchemy import literal_column
+
+        from .reading import lookup_batches, lookup_ids
 
         for batch in lookup_batches(session, keys):
             prepared = session.info.get("vks_graph_catalog", {})
             rows = {key: prepared[key] for key in batch if key in prepared}
             missing = [key for key in batch if key not in rows]
-            if missing:
+            if len(missing) > 128 and session.bind.dialect.name == "sqlite":
+                # Resolve keys in the covering index before visiting body pages
+                # in rowid order. A read session holds ORM instances until it
+                # ends, so keep large batches of inline bodies in tuples only.
+                src = ObjectCatalog.__table__.alias("object_ids")
+                ids = select(literal_column("object_ids.rowid")).select_from(src).where(
+                    src.c.hash.in_(lookup_ids(session, missing))
+                )
+                query = select(*ObjectCatalog.read_fields()).where(literal_column("v5_object_catalog.rowid").in_(ids))
+                rows.update((row.hash, row) for row in session.execute(query))
+            elif missing:
                 rows.update((row.hash, row) for row in session.scalars(
                     select(ObjectCatalog).where(ObjectCatalog.hash.in_(missing))
                 ))

@@ -109,6 +109,8 @@ def affected_fields(graph):
 def inspect_citations(evolution, s, actor, pid, base, origin, target):
     ids = {str(value) for item in base.evidence for value in (item.document_revision_id, item.section_revision_id)}
     original = {row.id: (entity.id, row) for entity, row in evolution._rows(s, actor, pid, origin.choices, ids)}
+    if hasattr(target.choices, "prefetch"):
+        target.choices.prefetch(entity for entity, _ in original.values())
     wanted = {target.choices.get(entity) for entity, _ in original.values()} - {None}
     visible = {row.id for _, row in evolution.graphs.links._rows(
         s, actor, pid, target.choices, types={"document", "section"}, revision_ids=wanted,

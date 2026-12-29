@@ -159,7 +159,7 @@ def _contexts(service, s, actor, pid, graph_key, key, aid, release):
     def scope(selection):
         if not selection:
             return None
-        loaded = graphs._load_selection(s, actor, pid, selection, graph_key)
+        loaded = graphs._load_selection(s, actor, pid, selection, graph_key, narrow=True)
         if not loaded:
             return None
         from .graph_gap_materials import project
@@ -230,7 +230,7 @@ def compare_receipt(service, s, actor, pid, graph_key, gap, aid):
     )
 
 
-def recovery_reason(graphs, s, actor, pid, form, gap):
+def recovery_reason(graphs, s, actor, pid, form, gap, *, view=None):
     """Explain a disputed recovery only when all competing records can be read."""
     from collections import Counter
 
@@ -248,7 +248,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap):
 
     def prepare_visible(query, config):
         try:
-            return prepare(graphs, s, actor, pid, query, config)
+            return prepare(graphs, s, actor, pid, query, config, view=view)
         except DomainError as error:
             if error.code == "VKS_EVIDENCE_STALE":
                 gap.recovery_checks = list(dict.fromkeys((*gap.recovery_checks, "evidence_changed")))

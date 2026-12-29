@@ -368,6 +368,10 @@ class ProjectTools:
                 values = form.model_dump(mode="json", exclude_unset=True)
                 del values["document_id"], values["row_version"]
                 values["locked_section_ids"] = locks
+                if validate is None:
+                    from .versioning.tracking import track_document
+
+                    track_document(service, s, pid, form.analysis_set_id)
                 return DocumentService(service).save_draft(
                     actor,
                     form.document_id,

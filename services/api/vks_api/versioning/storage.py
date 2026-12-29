@@ -55,6 +55,11 @@ AGE = timedelta(hours=24)
 QUARANTINE = timedelta(hours=24)
 PLAN_LIFETIME = 15 * 60
 MAX_PLAN_OBJECTS = 2000
+RETAINED_MEMORY_OBJECTS = 320_000
+# A disposable 32-byte-per-object queue plus a header still fits in the
+# projection store's 24 MiB file limit. Never retain a large queue between reads.
+RETAINED_DISK_OBJECTS = 640_000
+FRONTIER_WINDOW = 8192
 
 
 def write_fence(session):
@@ -191,7 +196,8 @@ class _ClosureBase:
         if not all(HASH.fullmatch(key) for key in roots):
             raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现无效对象标识", 409)
         seen = set(map(bytes.fromhex, roots))
-        batch, children = list(seen), set()
+        batch, children, following = list(seen), set(), []
+        interrupt = s.info.get("vks_idle_interrupted")
         overflow = False
         error = None
 
@@ -206,17 +212,22 @@ class _ClosureBase:
                 except CorruptObject as exc:
                     error = exc
                     return None
-            if len(children) > 131072:
-                overflow = True
-                return None
-            if not batch and children:
+            # Wide levels share many children. Deduplicate bounded windows
+            # into the next frontier without abandoning the work already done.
+            if not batch or len(children) >= FRONTIER_WINDOW:
+                if interrupt and interrupt():
+                    error = DomainError("VKS_CANCELLED", "前台请求需要优先读取", 409)
+                    return None
                 children.difference_update(seen)
-                if len(seen) + len(children) > 320000:
+                if len(seen) + len(children) > RETAINED_MEMORY_OBJECTS:
                     overflow = True
                     return None
-                batch.extend(children)
+                following.extend(children)
                 seen.update(children)
                 children.clear()
+            if not batch and following:
+                batch.extend(following)
+                following.clear()
                 batch.sort(reverse=True)
             return batch.pop().hex() if batch else None
 
@@ -229,7 +240,7 @@ class _ClosureBase:
             raise error
         if overflow:
             return None
-        if batch or children or count != len(seen):
+        if batch or children or following or count != len(seen):
             raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
         ordered = sorted(seen)
         seen.clear()
@@ -280,6 +291,7 @@ class _DigestQueue:
         from .object_links import decode_children, packed_hashes
 
         offset, batch, error = start, [], None
+        interrupt = s.info.get("vks_idle_interrupted")
         # Many version roots share subtrees. Deduplicate one bounded window
         # in C before probing the full, exact queue for each distinct child.
         children = set()
@@ -296,7 +308,10 @@ class _DigestQueue:
                 except CorruptObject as exc:
                     error = exc
                     return None
-            if children and (not batch or len(children) >= 8192):
+            if not batch and interrupt and interrupt():
+                error = DomainError("VKS_CANCELLED", "前台请求需要优先读取", 409)
+                return None
+            if children and (not batch or len(children) >= FRONTIER_WINDOW):
                 for digest in children:
                     self.add(digest)
                 children.clear()
@@ -693,6 +708,15 @@ class StorageService:
                 )
                 if epoch:
                     self.service._storage_projection = key, totals
+            cache = self.service.projections
+            if (_prepare and epoch and not commit_id and not release_id and cache.enabled
+                    and not cache.running and not self.service.stop.is_set() and s.info.get("vks_packed_only")
+                    and 64 <= len(roots) <= 4096 and totals["objects"] <= RETAINED_DISK_OBJECTS
+                    and not cache.on_disk("closure", ["v2", pid])):
+                # A valid SQL rollup can outlive the disposable membership
+                # file. Build that file at idle, before an append needs it.
+                s.info["vks_idle_interrupted"] = lambda: cache.running or self.service.stop.is_set()
+                totals = self._retained_totals(s, pid, epoch, roots)
         if (_prepare and epoch and not commit_id and not release_id
                 and self.service.projections.enabled and not self.service.projections.running):
             self._publish_totals(key, totals)
@@ -778,7 +802,7 @@ class StorageService:
         if extend and prior[1] != epoch:
             extend = marker and prior[5] and self._unchanged(s, prior[3], prior[5], marker)
         if extend and prior[2] == roots:
-            self.service._retained_closure = prior
+            self.service._retained_closure = prior if prior[4]["objects"] <= RETAINED_MEMORY_OBJECTS else None
             return dict(prior[4])
         # Exclusive accounting lock. A failed extension must not leave a
         # partially populated queue reachable by the next request.
@@ -795,8 +819,9 @@ class StorageService:
             delta = queue.extend_roots(s, roots - prior[2] if extend else roots, sizes=True, stream=True)
         result = {k: n + (prior[4][k] if extend else 0) for k, n in delta.items()}
         result["root_count"] = len(roots)
-        if result["objects"] <= 320000 and len(roots) <= 4096:
-            self.service._retained_closure = (pid, epoch, frozenset(roots), queue, result, marker)
+        if result["objects"] <= RETAINED_DISK_OBJECTS and len(roots) <= 4096:
+            if result["objects"] <= RETAINED_MEMORY_OBJECTS:
+                self.service._retained_closure = (pid, epoch, frozenset(roots), queue, result, marker)
             if marker:
                 prefix = [queue.base.identity] if queue.base else []
                 header = json.dumps([epoch, sorted(roots), result, marker, *prefix]).encode()

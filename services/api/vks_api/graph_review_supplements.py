@@ -141,6 +141,15 @@ def page_registration(graphs, s, actor, pid, graph, choices):
     """Check the registered menu in both archives and in the current authorized selection."""
     package = str(graph.menu.package_key)
 
+    def registered_pages(selected):
+        # Reuse only authorized pages of an identical selection in this read
+        # transaction. Slot ambiguity is still checked for each reference.
+        key = graphs.links._read_key(s, actor, pid, selected)
+        memo = s.info.setdefault("vks_review_pages", {}) if key is not None else {}
+        if (key, package) not in memo:
+            memo[key, package] = tuple(graphs.previews._html_pages(s, actor, pid, selected, package_key=package))
+        return memo[key, package]
+
     @cache
     def pages(release_id):
         selected = choices
@@ -150,14 +159,16 @@ def page_registration(graphs, s, actor, pid, graph, choices):
             digest = release.manifest_sha256
             # A registered prototype is identified by its package root. Avoid
             # materializing every document in each historical source version.
-            if getattr(release, "graph_read", False) and s.info.get("vks_read_only"):
+            if getattr(release, "graph_read", False) and (
+                s.info.get("vks_read_only") or "vks_review_selection_facts" in s.info
+            ):
                 service = graphs.links.service
                 roots = release.selections_for(release.state_tree, package_root_ids(service, s, pid))
                 prefetch_menu_roots(service, s, pid, [roots])
                 if selected_roots(service, s, pid, roots, prototype_only=True):
-                    return digest, tuple(graphs.previews._html_pages(s, actor, pid, roots, package_key=package))
+                    return digest, registered_pages(roots)
             selected, _ = graphs.reading.selections(s, analysis, release)
-        return digest, tuple(graphs.previews._html_pages(s, actor, pid, selected, package_key=package))
+        return digest, registered_pages(selected)
 
     @cache
     def page(release, ref):

@@ -55,6 +55,7 @@ from .graph_evolution_window import (
     window_id,
     window_step,
 )
+from .graph_scan_metrics import scan_stage
 from .jobs import current_actor
 from .models import Job, Project, Revision, now, uid
 from .prototype_contracts import PrototypeEnvelope
@@ -311,16 +312,20 @@ class GraphScanService:
             park_window_job(s, job)
         return row
 
-    def choices(self, s, actor, pid, row):
+    def choices(self, s, actor, pid, row, *, revision_ids=None):
         form = GraphRunInput.model_validate(row.scope["form"])
         self.evolution._analysis(s, actor, pid, form.analysis_set_id)
         if "source_choices" in row.scope:
             return row.scope["source_choices"]
         if commit_id := _scope_commit(row):
-            return self.commit_choices(s, pid, form.analysis_set_id, commit_id)
+            return self.commit_choices(s, pid, form.analysis_set_id, commit_id, revision_ids=revision_ids)
+        if revision_ids is not None and form.target_release_id:
+            # A named version has the same immutable trie as a commit. The
+            # bounded _sources call resolves only the requested identities.
+            return self.evolution._release(s, actor, pid, form.target_release_id, by_entity=True)[2]
         return self.evolution._source_scope(s, actor, pid, form.analysis_set_id, form.target_release_id)
 
-    def commit_choices(self, s, pid, aid, commit_id):
+    def commit_choices(self, s, pid, aid, commit_id, *, revision_ids=None):
         from .versioning.export import selected_entities
         from .versioning.service import VersionService
         from .versioning.state_tree import StateTree
@@ -329,18 +334,34 @@ class GraphScanService:
         if commit.analysis_set_id != str(aid):
             raise missing()
         tree = StateTree(self.service.objects, s)
+        if revision_ids is not None:
+            # The worker resolves a bounded batch against an immutable commit.
+            # Keep the exact document and chapter selections. Membership and
+            # actor visibility still run against the complete chapter map.
+            from .graph_read_facts import selections_for
+
+            entities = {eid for batch in chunks(revision_ids) for eid in s.scalars(
+                select(Revision.entity_id).where(Revision.project_id == pid, Revision.id.in_(batch))
+            )}
+            return selections_for(tree, pid, commit.root_hash, entities)
         return {key: row[0] for key, row in selected_entities(self.service, tree, pid, commit.root_hash).items()}
 
-    def _visible_manifest(self, s, actor, pid, row):
+    def _visible_manifest(self, s, actor, pid, row, *, progress=None):
         form = GraphRunInput.model_validate(row.scope["form"])
         choices = self.choices(s, actor, pid, row)
         commit = _scope_commit(row)
         visible = {}
-        for doc, entity, section in self.evolution._sources(s, actor, pid, choices):
+        # Progress only consumes IDs. The inspection reader checks ownership
+        # and falls back to the policy reader for partial visibility.
+        inspecting = progress is not None
+        for doc, entity, section in self.evolution._sources(s, actor, pid, choices, inspection=inspecting):
             visible[entity.id, section.id] = ManifestSource(doc, section, form.target_release_id, UUID(commit) if commit else None)
         previous_commit = row.scope.get("previous_commit")
         previous = row.scope.get("previous_release")
-        if (previous and previous != str(form.target_release_id)) or (previous_commit and previous_commit != commit):
+        include_previous = not inspecting or any(entry.state == "removed" for entry in progress)
+        if include_previous and (
+            previous and previous != str(form.target_release_id) or previous_commit and previous_commit != commit
+        ):
             try:
                 if previous_commit:
                     earlier = self.commit_choices(s, pid, form.analysis_set_id, previous_commit)
@@ -350,7 +371,7 @@ class GraphScanService:
                 if error.status not in (403, 404, 409):
                     raise
             else:
-                for doc, entity, section in self.evolution._sources(s, actor, pid, earlier):
+                for doc, entity, section in self.evolution._sources(s, actor, pid, earlier, inspection=inspecting):
                     visible.setdefault((entity.id, section.id), ManifestSource(
                         doc, section, UUID(previous) if previous else None, UUID(previous_commit) if previous_commit else None,
                     ))
@@ -367,7 +388,13 @@ class GraphScanService:
         from .graph_evolution_schedule import review_allowed
 
         form = GraphRunInput.model_validate(row.scope["form"])
-        visible = self._visible_manifest(s, actor, pid, row)
+        # Progress needs no extracted statements or facts. Only a removal
+        # may count a chapter visible solely in the previous source scope.
+        chapter = GraphEvolutionChapter
+        entries = s.execute(work_rows(s, row.id).with_only_columns(
+            chapter.section_id, chapter.section_revision_id, chapter.document_revision_id, chapter.state,
+        ).order_by(chapter.section_id)).all()
+        visible = self._visible_manifest(s, actor, pid, row, progress=entries)
         automatic = row.scope.get("automatic")
         commit_id = _scope_commit(row)
         scope_id = UUID(commit_id) if commit_id else form.target_release_id
@@ -375,7 +402,7 @@ class GraphScanService:
         readable = []
         next_chapter = None
         shared = row.actor_id != actor.id
-        for entry in s.scalars(work_rows(s, row.id).order_by(GraphEvolutionChapter.section_id)):
+        for entry in entries:
             source = visible.get((entry.section_id, entry.section_revision_id))
             if source is None or str(source.document.id) != entry.document_revision_id:
                 continue
@@ -518,11 +545,12 @@ class ScanWorker:
             require_active_schedule(s, run)
         return run, job, actor
 
+    @scan_stage("read")
     def _source(self, s, run, actor, entry):
-        choices = self.scan.choices(s, actor, self.pid, run)
+        revisions = {entry.document_revision_id, entry.section_revision_id}
+        choices = self.scan.choices(s, actor, self.pid, run, revision_ids=revisions)
         dependencies = (run.scope.get("automatic") or {}).get("dependencies", {})
-        candidates = self.scan.evolution._sources(s, actor, self.pid, choices,
-                                                 {entry.document_revision_id, entry.section_revision_id})
+        candidates = self.scan.evolution._sources(s, actor, self.pid, choices, revisions)
         for doc, entity, section in candidates:
             if (doc.id, entity.id, section.id, chapter_digest(section, dependencies.get(entity.id))) == (
                 entry.document_revision_id, entry.section_id, entry.section_revision_id, entry.body_sha256,
@@ -547,6 +575,7 @@ class ScanWorker:
             return window_config(s, actor, self.pid, run.scope["window"])
         return model_config(s, self.pid)
 
+    @scan_stage("validation")
     def _prepare(self, section_id):
         with self.service.db() as s:
             run, _, actor = self.active(s)
@@ -582,6 +611,7 @@ class ScanWorker:
                 return None
             return actor, config, chapter.content, key
 
+    @scan_stage("write")
     def _persist(self, section_id, key, claims, coverage, complete, *, usage_id, counts, config):
         with self.service.db() as s:
             run, job, actor = self.active(s)
@@ -605,59 +635,87 @@ class ScanWorker:
             job.stage = "MATCHING"
             job.updated_at = now()
 
-    def _save_claims(self, s, chapter, key, claims, coverage, complete):
-        cached = s.get(GraphEvolutionExtraction, (self.pid, key))
+    def _save_facts(self, s, facts):
+        for batch in chunks(facts):
+            existing = set(s.scalars(select(GraphEvolutionFactRevision.digest).where(
+                GraphEvolutionFactRevision.project_id == self.pid,
+                GraphEvolutionFactRevision.digest.in_(batch),
+            )))
+            s.add_all(GraphEvolutionFactRevision(
+                project_id=self.pid, digest=digest, fact_id=fact_identity(facts[digest][0]), statement=facts[digest][1],
+            ) for digest in batch if digest not in existing)
+
+    def _save_claims(self, s, chapter, key, claims, coverage, complete, *, known=None, pending=None):
+        cached = s.get(GraphEvolutionExtraction, (self.pid, key)) if known is None else known.get(key)
         if cached is None:
             by_digest = {}
             for claim in claims:
                 payload = claim.model_dump(mode="json")
                 by_digest[sha(canonical(payload))] = (claim, payload)
-            if by_digest:
-                existing = {digest for batch in chunks(by_digest) for digest in s.scalars(select(GraphEvolutionFactRevision.digest).where(
-                    GraphEvolutionFactRevision.project_id == self.pid,
-                    GraphEvolutionFactRevision.digest.in_(batch),
-                ))}
-                s.add_all(GraphEvolutionFactRevision(
-                    project_id=self.pid, digest=digest, fact_id=fact_identity(claim), statement=payload,
-                ) for digest, (claim, payload) in by_digest.items() if digest not in existing)
+            if pending is None:
+                self._save_facts(s, by_digest)
+            else:
+                pending.update(by_digest)
             cached = GraphEvolutionExtraction(
                 project_id=self.pid, extraction_key=key, fact_keys=list(by_digest),
                 coverage=coverage, complete=complete,
             )
             s.add(cached)
+            if known is not None:
+                known[key] = cached
         chapter.fact_keys = cached.fact_keys
         chapter.state = "analyzed" if cached.complete else "limited"
         chapter.error_code = None if cached.complete else "VKS_ANALYSIS_COVERAGE_LIMIT"
 
+    @scan_stage("read")
+    def _rule_sources(self, s, run, actor, ids):
+        entries = list(s.scalars(work_rows(s, run.id).where(GraphEvolutionChapter.section_id.in_(ids))
+                                 .order_by(GraphEvolutionChapter.section_id)))
+        revisions = {rid for entry in entries for rid in (entry.document_revision_id, entry.section_revision_id)}
+        choices = self.scan.choices(s, actor, self.pid, run, revision_ids=revisions)
+        sources = {(doc.id, entity.id, chapter.id): chapter for doc, entity, chapter in
+                   self.scan.evolution._sources(s, actor, self.pid, choices, revisions)}
+        return entries, sources
+
     def _rule_batch(self, ids):
         require_run_enabled()
-        with self.service.db() as s:
+        with scan_stage("write"), self.service.db() as s:
             run, job, actor = self.active(s)
             s.info["vks_read_batch"] = True
             s.info["vks_completion_batch"] = True
-            entries = list(s.scalars(work_rows(s, run.id).where(GraphEvolutionChapter.section_id.in_(ids))
-                                     .order_by(GraphEvolutionChapter.section_id)))
-            revisions = {rid for entry in entries for rid in (entry.document_revision_id, entry.section_revision_id)}
-            choices = self.scan.choices(s, actor, self.pid, run)
+            entries, sources = self._rule_sources(s, run, actor, ids)
             dependencies = (run.scope.get("automatic") or {}).get("dependencies", {})
             extract = partial(rule_claims, graph_actions_only=True) if run.scope.get("graph_actions_only") else rule_claims
             if run.scope.get("graph_actions_only") and run.scope["config_hash"] == "graph-actions-v1":
                 extract = partial(extract, legacy_graph_actions=True)
-            sources = {(doc.id, entity.id, chapter.id): chapter for doc, entity, chapter in
-                       self.scan.evolution._sources(s, actor, self.pid, choices, revisions)}
+            valid = []
             for entry in entries:
                 chapter = sources.get((entry.document_revision_id, entry.section_id, entry.section_revision_id))
-                if chapter is None or chapter_digest(chapter, dependencies.get(entry.section_id)) != entry.body_sha256:
+                with scan_stage("validation"):
+                    verified = chapter is not None and chapter_digest(chapter, dependencies.get(entry.section_id)) == entry.body_sha256
+                if not verified:
                     entry.state = "failed"
                     entry.error_code = "VKS_EVIDENCE_UNAVAILABLE"
                     continue
-                key = self._cache_key(run, entry, chapter.name)
-                if cached := s.get(GraphEvolutionExtraction, (self.pid, key)):
+                valid.append((entry, chapter, self._cache_key(run, entry, chapter.name)))
+            # Resolve only authorized, digest-checked chapters. Reuse the first
+            # extraction for equal inputs in this transaction, including misses.
+            with scan_stage("read"):
+                known = {row.extraction_key: row for batch in chunks({key for _, _, key in valid})
+                         for row in s.scalars(select(GraphEvolutionExtraction).where(
+                             GraphEvolutionExtraction.project_id == self.pid,
+                             GraphEvolutionExtraction.extraction_key.in_(batch),
+                         ))}
+            pending = {}
+            for entry, chapter, key in valid:
+                if cached := known.get(key):
                     entry.fact_keys = cached.fact_keys
                     entry.state = "reused" if cached.complete else "limited"
                     continue
-                claims, complete = extract(chapter.content, chapter.name)
-                self._save_claims(s, entry, key, claims, len(chapter.content), complete)
+                with scan_stage("validation"):
+                    claims, complete = extract(chapter.content, chapter.name)
+                self._save_claims(s, entry, key, claims, len(chapter.content), complete, known=known, pending=pending)
+            self._save_facts(s, pending)
             job.stage = "MATCHING"
             job.updated_at = now()
 
@@ -748,12 +806,14 @@ class ScanWorker:
                 call.update(_plan_before_send=dispatched, _plan_check=check_window)
             else:
                 dispatched()
-            response = ai_gateway.request_model(call, body)
+            with scan_stage("model"):
+                response = ai_gateway.request_model(call, body)
             try:
                 input_tokens, output_tokens = usage(response)
             except (AttributeError, ValueError):
                 pass
-            claims, counts, verified = extract_response(config, response, excerpt)
+            with scan_stage("validation"):
+                claims, counts, verified = extract_response(config, response, excerpt)
             self._persist(section_id, key, claims, len(excerpt), verified and len(excerpt) == full_length,
                           usage_id=usage_id, counts=counts, config=config)
         except ai_gateway.ModelNotSent:

@@ -174,14 +174,14 @@ def supplement_refs(record):
             for ref in judgment.get("supplements", ())]
 
 
-def review_evidence(graphs, s, actor, pid, choices, record, evidence, *, changed=None, selection=None):
+def review_evidence(graphs, s, actor, pid, choices, record, evidence, *, changed=None):
     from .graph_review_sources import resolve_review_refs
 
     refs = supplement_refs(record)
     if not refs:
         return evidence
     return evidence | resolve_review_refs(
-        graphs, s, actor, pid, choices, refs, changed=changed, selection=selection,
+        graphs, s, actor, pid, choices, refs, changed=changed,
     )
 
 
@@ -476,6 +476,8 @@ class BusinessGraphService:
             from .graph_progress_evidence import live_revisions, project_evidence
 
             current = live_revisions(s, pid, ids)
+            if hasattr(choices, "prefetch"):
+                choices.prefetch(row.entity_id for row in current.values())
             selected = {rid: row for rid, row in current.items() if choices.get(row.entity_id) == rid}
             verified = project_evidence(self, s, actor, pid, {ref.key: ref for ref in refs}, selected, facts)
             return {key: row[2] for key, row in verified.items()}
@@ -569,6 +571,10 @@ class BusinessGraphService:
                 prefetch_menu_roots(service, s, pid, [scoped])
                 if selected_roots(service, s, pid, scoped, prototype_only=True):
                     choices = scoped
+            if choices is None:
+                # Bindings may touch siblings outside the graph. This mapping
+                # can still enumerate the complete immutable selection.
+                choices = release.origin_selections
         if choices is None:
             choices, _ = self.reading.selections(s, analysis, release)
 
@@ -588,7 +594,10 @@ class BusinessGraphService:
         if selection:
             return self._load_selection(s, actor, pid, selection, graph_key, entry_target=entry_target, narrow=narrow)
         analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
-        choices, _ = self.reading.selections(s, analysis, release)
+        if narrow and getattr(release, "graph_read", False):
+            choices = release.origin_selections
+        else:
+            choices, _ = self.reading.selections(s, analysis, release)
         loaded = self._project_in_release(
             s, actor, pid, release, choices, graph_key, entry_target=entry_target, include_impacts=include_impacts,
         )

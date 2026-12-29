@@ -922,6 +922,67 @@ def test_document_save_reprojects_evidence_when_its_source_metadata_changes(mate
         assert new_proof in tree._load(relation)["dependencies"]
 
 
+def test_project_document_writes_equal_full_capture_after_removal_and_untracked_edit(materials, monkeypatch):
+    from sqlalchemy import text
+    from vks_api.models import Revision
+    from vks_api.project_tools import DocumentWrite, ProjectTools
+    from vks_api.versioning.models import ProjectHead
+    from vks_api.versioning.projection import WorkspaceProjection
+    from vks_api.versioning.state_tree import StateTree
+    from tests.interactive.test_document_navigation import zip_docs
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    pack = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        zip_docs([("edit.md", "# Edit\n\n## Rule\n\nOld\n\n## Note\n\nRefer to [source](source.md)."),
+                  ("source.md", "# Source\n\n## Other\n\nSame")]), filename="docs.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [pack])
+    documents = {v["name"]: v for v in test_materials.selected(service, owner, pid, aid)["documents"]}
+    document = documents["Edit"]["id"]
+    proof = uid()
+    with service.db() as s:
+        row = s.get(Revision, documents["Source"]["revision_id"])
+        s.add(Evidence(id=proof, project_id=pid, analysis_set_id=aid, artifact_id=row.artifact_id,
+                       stable_key=proof, evidence_kind="manual", content_sha256=row.content_sha256,
+                       excerpt="Same", claim="old"))
+
+    tools = ProjectTools(service)
+    incremental = []
+    original = WorkspaceProjection._changed_entities
+
+    def observe(self):
+        result = original(self)
+        incremental.append(result)
+        return result
+
+    monkeypatch.setattr(WorkspaceProjection, "_changed_entities", observe)
+
+    def save(n, markdown):
+        with service.Session() as s:
+            rid = s.get(Selection, (aid, document)).entity_revision_id
+            version = s.get(Revision, rid).metadata_json.get("row_version", 1)
+        form = DocumentWrite(analysis_set_id=aid, document_id=document, base_revision_id=rid,
+                             row_version=version, markdown=markdown)
+        result = tools.save_document(owner, pid, form, f"document-{n}")
+        assert tools.save_document(owner, pid, form, f"document-{n}") == result
+        with service.db() as s:
+            view = WorkspaceProjection(service, s, s.get(Analysis, aid), s.get(ProjectHead, pid))
+            assert view.changes() == {}
+            tree = StateTree(service.objects, s)
+            return tree.record(tree.find(pid, view.previous, "evidence", proof))["claim"]
+
+    assert save(1, "# Edit\n\n## Rule\n\nNew\n\n## Note\n\nRefer to [source](source.md).") == "old"
+    assert save(2, "# Edit\n\n## Rule\n\nNew") == "old"
+    assert len(incremental) == 1 and document in incremental[0] and documents["Source"]["id"] not in incremental[0]
+    with service.engine.begin() as connection:
+        connection.execute(text("UPDATE evidence SET claim='revised' WHERE id=:proof"), {"proof": proof})
+    assert save(3, "# Edit\n\n## Rule\n\nChanged again") == "revised"
+    assert len(incremental) == 1
+
+
 def test_unchanged_selection_rechecks_revision_and_artifact_before_reusing_state(materials):
     from vks_api.models import Artifact, Revision
     from vks_api.versioning.service import VersionService

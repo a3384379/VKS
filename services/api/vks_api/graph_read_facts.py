@@ -13,7 +13,7 @@ from .service import canonical, sha
 LOG = logging.getLogger(__name__)
 # Workspaces can retain the same graph root across an upgrade. Never
 # deserialize a prior policy's inspection, status or comparison as current.
-_REVIEW_POLICY_VERSION = 4
+_REVIEW_POLICY_VERSION = 5
 _STATE = "vks_graph_read_facts"
 _TOKEN = "SELECT token FROM graph_read_fact_epoch WHERE id=1"
 
@@ -102,7 +102,11 @@ def sidecar_stamp(graphs, pid):
             return None
         return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
 
-    return stamp(GraphSupplements(graphs)._path(pid)), stamp(graphs.directory / "supplement-coverage" / pid)
+    return (
+        stamp(GraphSupplements(graphs)._path(pid)),
+        stamp(graphs.directory / "supplement-coverage" / pid),
+        stamp(graphs.directory / "projects" / f"{pid}.json"),
+    )
 
 
 def workspace_key(graphs, s, actor, pid, aid):
@@ -267,8 +271,15 @@ class GraphReadFacts:
                 .outerjoin(MaterialTrash, and_(MaterialTrash.kind == "purged_version",
                                               MaterialTrash.project_id == Release.project_id,
                                               MaterialTrash.target_id == Release.id))
-                .where(Release.project_id == self.project, Release.id.in_(
-                    select(text("value")).select_from(text("json_each(:ids)"))))
+                # Resolve the requested identities in the primary-key index
+                # first. Otherwise SQLite may read every large release row
+                # for this project before applying a short JSON membership list.
+                .where(Release.project_id == self.project, text("""
+                    knowledge_release.rowid IN (
+                        SELECT rowid FROM knowledge_release
+                        WHERE id IN (SELECT value FROM json_each(:ids))
+                    )
+                """))
                 .options(defer(Release.manifest_json)))
         requested = set(release_ids)
         known = requested & self.releases.keys()

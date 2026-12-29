@@ -41,6 +41,7 @@ from .graph_evolution_repairs import inspect_citations, unique_passage
 from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
+from .graph_scan_metrics import scan_stage
 from .graph_outcomes import OutcomeSources, existing_outcomes, matches_effect
 from .graph_proofs import _gap_passage
 from .graph_scenario_discovery import ScenarioSources, related_changes, scene_writes
@@ -1130,7 +1131,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
 
     evolution = scan.evolution
     if decision := payload["auto_graph"].get("decision"):
-        with evolution.authoring.generator._write_session(pid) as s:
+        with scan_stage("write"), evolution.authoring.generator._write_session(pid) as s:
             job = s.get(Job, jid, with_for_update=True)
             if job.attempt != attempt or job.state != "running" or job.cancel_requested:
                 raise DomainError("VKS_CANCELLED", "图谱更新已停止。", 409)
@@ -1152,7 +1153,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
     inspection = preview_only or analyze_only
     keys = payload["auto_graph"]["graph_keys"]
     inspection_targets = set(keys) if inspection else set()
-    with evolution.authoring.generator._write_session(pid) as s:
+    with scan_stage("read"), evolution.authoring.generator._write_session(pid) as s:
         job = s.get(Job, jid, with_for_update=True)
         if job.attempt != attempt or job.state != "running" or job.cancel_requested:
             raise DomainError("VKS_CANCELLED", "图谱更新已停止。", 409)
@@ -1199,7 +1200,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         _, job, _ = worker.active(s)
         job.stage = "GRAPH_UPDATING"
         job.updated_at = now()
-    with scan.graphs.reading.db() as s:
+    with scan_stage("validation"), scan.graphs.reading.db() as s:
         run, _, actor = worker.active(s, lock=False)
         s.info["vks_read_batch"] = True
         menus = {}
@@ -1210,15 +1211,17 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             by_key[target.step_key].add(position)
             for word in words:
                 by_term[word].add(position)
-        choices = scan.choices(s, actor, pid, run)
-        chapters = list(s.scalars(work_rows(s, run.id).order_by(GraphEvolutionChapter.section_id)))
+        with scan_stage("read"):
+            choices = scan.choices(s, actor, pid, run)
+            chapters = list(s.scalars(work_rows(s, run.id).order_by(GraphEvolutionChapter.section_id)))
         failed = Counter(row.state for row in chapters)
         analyzed = [row for row in chapters if row.state in ("analyzed", "reused") or (
             row.state == "limited" and row.fact_keys and row.error_code in (None, "VKS_ANALYSIS_COVERAGE_LIMIT")
         )]
         revisions = {rid for row in analyzed for rid in (row.document_revision_id, row.section_revision_id)}
-        sources = {(doc.id, chapter.id): (doc, chapter)
-                   for doc, _, chapter in evolution._sources(s, actor, pid, choices, revisions)} if revisions else {}
+        with scan_stage("read"):
+            sources = {(doc.id, chapter.id): (doc, chapter)
+                       for doc, _, chapter in evolution._sources(s, actor, pid, choices, revisions)} if revisions else {}
         discoveries = {}
         if inspection:
             selected = [graph for key, graph in menus.items() if not inspection_targets or key in inspection_targets]
@@ -1329,7 +1332,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
     for graph_key, changes in sorted(planned.items()):
         for attempt_index in range(2):
             try:
-                with evolution.authoring.generator._write_session(pid) as s:
+                with scan_stage("write"), evolution.authoring.generator._write_session(pid) as s:
                     run, _, actor = worker.active(s)
                     with s.begin_nested() as savepoint:
                         result, questions = _apply_graph(

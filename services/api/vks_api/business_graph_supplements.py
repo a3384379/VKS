@@ -410,6 +410,7 @@ class GraphSupplements:
     def _scope_reader(self, s, actor, pid, workspace=None):
         @cache
         def scopes(key, rid):
+            narrow = bool(s.info.get("vks_graph_read_facts") and s.info.get("vks_read_only"))
             selection = self.graphs._selected_graphs(s, actor, pid, rid, None) if rid else workspace
             if selection:
                 tree, root = selection
@@ -417,10 +418,10 @@ class GraphSupplements:
                 if not pointer:
                     return {}
                 record = tree.record(pointer)
-                loaded = self.graphs._load_selection(s, actor, pid, selection, key)
+                loaded = self.graphs._load_selection(s, actor, pid, selection, key, narrow=narrow)
             else:
                 record = {}
-                loaded = self.graphs._load(s, actor, pid, rid, key)
+                loaded = self.graphs._load(s, actor, pid, rid, key, narrow=narrow)
             return self._scopes(loaded[4].graph, record) if loaded else {}
         return scopes
 

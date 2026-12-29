@@ -618,6 +618,60 @@ def test_reference_columns_need_only_owned_chapter_ids_for_full_document_reads(m
     assert _data(_post(web, url, header, body)) == result
 
 
+def test_idle_status_preparation_yields_before_library_work(materials, monkeypatch):
+    from vks_api.knowledge_views import PropertyQuery, query_views
+
+    _, service, owner, pid, aid, _, work = _fixture(materials)
+    install(work, {"one.md": "# One\n\n[Two](two.md#Two)", "two.md": "# Two"})
+    cache = service.projections
+    cache._prepare("keywords", pid, aid)
+    slot = "document-statuses", pid, aid
+    assert slot in cache.pending
+    monkeypatch.setattr(cache, "running", 1)
+    cache.pending.pop(slot)()
+    assert slot in cache.pending and not cache.stats["document-statuses", "miss"]
+    monkeypatch.setattr(cache, "running", 0)
+    cache.pending.pop(slot)()
+    assert cache.stats["document-statuses", "miss"] == 1
+    form = PropertyQuery(analysis_set_id=aid, definition={"columns": ["title", "references.content_status"]})
+    page = query_views(service, owner, pid, form)
+    assert any(item["values"]["references.content_status"] for item in page["items"])
+    assert cache.stats["document-statuses", "hit"] == 1
+
+
+def test_cached_document_statuses_skip_the_section_join_only_for_a_current_owner(materials, monkeypatch):
+    from sqlalchemy import text
+    from vks_api.knowledge_views import PropertyQuery, query_views
+    from vks_api.reading import ReadingService
+
+    _, service, owner, pid, aid, _, work = _fixture(materials)
+    install(work, {"one.md": "# One\n\n[Two](two.md#Two)", "two.md": "# Two"})
+    form = PropertyQuery(analysis_set_id=aid, definition={"columns": ["title", "references.resolution_status"]})
+    joins = []
+    original = ReadingService._owned_revisions
+
+    def owned(project):
+        joins.append(project)
+        return original(project)
+
+    monkeypatch.setattr(ReadingService, "_owned_revisions", staticmethod(owned))
+    initial = query_views(service, owner, pid, form)
+    assert any(row["values"]["references.resolution_status"] for row in initial["items"])
+    assert joins
+    joins.clear()
+    assert query_views(service, owner, pid, form) == initial
+    assert not joins
+    cache = service.projections
+    hits = cache.stats["document-statuses", "hit"]
+    with service.Session.begin() as s:
+        s.execute(text("UPDATE artifact SET sensitivity=sensitivity WHERE project_id=:pid"), {"pid": pid})
+    assert query_views(service, owner, pid, form) == initial
+    assert joins and cache.stats["document-statuses", "hit"] == hits
+    monkeypatch.setattr(ReadingService, "permissions", lambda *_: (False, False))
+    assert query_views(service, owner, pid, form) == initial
+    assert cache.stats["document-statuses", "hit"] == hits
+
+
 def test_document_reference_status_cache_tracks_in_place_edits(materials):
     from sqlalchemy import text
     from vks_api.knowledge_views import PropertyQuery, query_views

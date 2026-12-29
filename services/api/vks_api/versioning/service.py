@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from itertools import batched
 from urllib.parse import urlencode
 
@@ -11,7 +10,7 @@ from sqlalchemy.orm import aliased, defer, load_only
 
 from ..documents import DocumentService
 from ..materials import ROOT, MaterialService, MaterialTrash, StudioWorkspace, TrashMaterial
-from ..models import Analysis, Artifact, Entity, Release, Revision, Selection, uid
+from ..models import Analysis, Artifact, Entity, Release, Revision, uid
 from ..reading import ReadingService
 from ..service import DomainError, sha
 from .commits import commit_dto, locked_head, publish, working_analysis
@@ -122,7 +121,8 @@ def _tree_change_domain(tree, change):
 
 
 def capture_workspace(
-    service, s, actor_id, pid, *, kind, expected=None, relation_changes=None, evidence_additions=None
+    service, s, actor_id, pid, *, kind, expected=None, relation_changes=None, evidence_additions=None,
+    document_base=None, check_document=False,
 ):
     head = locked_head(s, pid, expected)
     write_fence(s)
@@ -134,6 +134,8 @@ def capture_workspace(
 
         archive_workspace_graphs(service, s, pid)
     projection = WorkspaceProjection(service, s, analysis, head)
+    if document_base and not projection.use_document_base(document_base):
+        relation_changes = evidence_additions = None
     changes = projection.changes(relation_changes=relation_changes, evidence_additions=evidence_additions)
     receipt = publish(
         s,
@@ -145,6 +147,8 @@ def capture_workspace(
         kind=kind,
         tree=projection.tree,
     )
+    if check_document:
+        projection.remember(receipt["root_hash"])
     s.info.setdefault("v5_captured_projects", set()).add(pid)
     return receipt
 
@@ -494,7 +498,10 @@ class VersionService:
         return self.save_named(actor, pid, payload, None, key, session=session, intermediate=intermediate)
 
     def save_named(self, actor, pid, payload, expected, key, *, session=None, intermediate=False):
-        with nullcontext(session) if session is not None else self.service.db() as s:
+        from .checkpoint import check_document_pins, workspace_session
+
+        with workspace_session(self.service, actor, pid, payload, key, session=session,
+                               expected=expected, intermediate=intermediate) as s:
             self._authorize(s, actor, pid, "knowledge:edit")
             # Keep one lock order for operations manipulating a project's head.
             locked_head(s, pid)
@@ -516,29 +523,32 @@ class VersionService:
                         self.service._version(analysis.selection_version, selection)
                     if not intermediate:
                         require_settled(s, pid, aid, actor)
-                    expected_docs = payload.get("expected_documents", [])
-                    for start in range(0, len(expected_docs), 400):
-                        batch = expected_docs[start:start + 400]
-                        # Check all pins against this workspace inside the same write fence.
-                        pins = dict(s.execute(
-                            select(Entity.id, Selection.entity_revision_id)
-                            .join(Selection, Selection.entity_id == Entity.id)
-                            .where(
-                                Entity.project_id == pid, Entity.type == "document", Selection.analysis_set_id == aid,
-                                Entity.id.in_([item["document_id"] for item in batch]),
-                            )
-                        ).all())
-                        if any(pins.get(item["document_id"]) != item["revision_id"] for item in batch):
-                            raise DomainError("VKS_VERSION_CONFLICT", "待保存的文档修订已变化，请重新读取当前资料", 412)
+                    check_document_pins(s, pid, aid, payload.get("expected_documents", ()))
                     s.flush()
+                    unchanged = False
                     if managed_graphs:
-                        capture_graph_gap_statuses(self.service, s, actor, pid, analysis, head)
+                        prepared = s.info.pop("vks_checkpoint_review", None)
+                        review = None
+                        if prepared and prepared[0] == (
+                            actor, pid, aid, analysis.selection_version, head.head_commit_id, root,
+                        ):
+                            _, review, unchanged = prepared
+                        capture_graph_gap_statuses(self.service, s, actor, pid, analysis, head, review=review)
                     elif head is not None:
                         archive_workspace_graphs(self.service, s, pid)
-                    captured = capture_workspace(
-                        self.service, s, actor.id, pid, kind="workspace.checkpoint",
-                        expected=head.workspace_generation if head else 0,
-                    )
+                    if unchanged:
+                        # Graph publication above may have advanced the head.
+                        # Preserve the normal observed-commit sync receipt.
+                        captured = publish(
+                            s, self.service.objects, actor.id, analysis, {},
+                            expected=head.workspace_generation, kind="workspace.checkpoint",
+                        )
+                        s.info.setdefault("v5_captured_projects", set()).add(pid)
+                    else:
+                        captured = capture_workspace(
+                            self.service, s, actor.id, pid, kind="workspace.checkpoint",
+                            expected=head.workspace_generation if head else 0,
+                        )
                     commit = self._commit(s, pid, captured["commit_id"])
                 elif cid := payload.get("commit_id"):
                     commit = self._commit(s, pid, cid)
@@ -929,8 +939,7 @@ class VersionService:
                         pid,
                         kind="document.save",
                         expected=generation,
-                        relation_changes=None if changes.rewrote_evidence else changes.relations,
-                        evidence_additions=None if changes.rewrote_evidence else changes.new_evidence,
+                        **changes.projection_options(),
                     )
                 finally:
                     s.info.pop("v5_document_changes", None)

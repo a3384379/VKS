@@ -18,6 +18,7 @@ from .graph_review_candidates import passage_hints, scope_instruction
 from .graph_review_citations import MAX_SUPPORTS, CitationError, ReplyRejected, Support, resolve
 from .graph_review_focus import overlooked, prioritized
 from .graph_source_text import informative
+from .read_metrics import observe, stage
 from .reading import ReadingService
 from .service import DomainError
 from .token_budget import request_input_tokens
@@ -294,6 +295,16 @@ def check_denial(item, decision):
         )
 
 
+@stage("gap_gateway")
+def _review_request(pid, transport, body, revalidate):
+    # This measures a gateway invocation including any transport recovery.
+    # The durable provider usage ledger remains authoritative for billing.
+    from .model_recovery import request_with_recovery
+
+    observe("gap_gateway_requests")
+    return request_with_recovery(pid, transport, body, revalidate)
+
+
 def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False,
                            on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None, on_dispatch=None,
                            review_slot_id=None):
@@ -370,7 +381,6 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 preflight()
             sent = True
             tokens = (None, None)
-            from .model_recovery import request_with_recovery
 
             def revalidate():
                 check_policy()
@@ -379,7 +389,7 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 elif preflight is not None:
                     preflight()
 
-            response = request_with_recovery(pid, transport, body, revalidate)
+            response = _review_request(pid, transport, body, revalidate)
             if trace and isinstance(response, dict):
                 trace.note("provider_response_id", response.get("id"))
             try:

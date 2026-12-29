@@ -419,8 +419,8 @@ class StateTree:
             depth += 1
         return found
 
-    def _entity_records(self, ref):
-        """Read a complete snapshot in trie order without one round trip per branch."""
+    def _level_entries(self, ref):
+        """Read a bounded collection in trie order without a round trip per branch."""
         level = [((), ref)]
         buckets = {}
         depth = 0
@@ -436,15 +436,28 @@ class StateTree:
                         children.extend((path + (key,), NodeRef(*value)) for key, value in content.items())
             level = children
             depth += 1
-        entries = (pair for path in sorted(buckets) for pair in buckets[path])
-        for batch in batched(entries, 2048):
+        for path in sorted(buckets):
+            yield from map(tuple, buckets[path])
+
+    def member_map(self, project_id, root, collection):
+        ref = self._collections(project_id, root).get(collection)
+        if ref is None:
+            return {}
+        if ref.members <= 60000:
+            return dict(self._level_entries(ref))
+        return dict(self._entries(ref, 0))
+
+    def _entity_records(self, ref):
+        for batch in batched(self._level_entries(ref), 2048):
             values = self.record_values((key for _, key in batch), batch_size=2048)
             for identity, key in batch:
                 yield identity, values[key]
 
     def records(self, project_id, root, collection):
         """Read scoped records with bounded catalogue queries and exact object verification."""
-        if collection == "entities" and self.session.info.get("vks_read_only"):
+        if collection == "entities" and (
+            self.session.info.get("vks_read_only") or "vks_review_selection_facts" in self.session.info
+        ):
             ref = self._collections(project_id, root).get(collection)
             if ref and ref.members <= 60000:
                 yield from self._entity_records(ref)

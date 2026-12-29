@@ -48,6 +48,17 @@ def install(connection):
             AFTER {op} ON document_reference_index BEGIN
             UPDATE read_generation SET token=hex(randomblob(16)) WHERE project='@reference-rows';
             END""")
+    # Named checkpoints also depend on payload bindings, relation membership
+    # and evidence, including bulk SQL, REPLACE and writes by other processes.
+    for table in ("relation", "evidence", "v5_revision_payload"):
+        key = "@checkpoint-" + table
+        connection.exec_driver_sql("INSERT OR IGNORE INTO read_generation(project,token) VALUES (?,hex(randomblob(16)))",
+                                   (key,))
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS checkpoint_inputs_{table}_{op}
+                AFTER {op} ON {table} BEGIN
+                UPDATE read_generation SET token=hex(randomblob(16)) WHERE project='{key}';
+                END""")
     # Dependencies for a successful text read cannot include a future object.
     # Unlike storage totals, those reads survive unrelated append-only writes.
     # BEFORE INSERT covers SQLite REPLACE even with recursive triggers disabled.
@@ -143,6 +154,7 @@ class Projections:
         self.stats = Counter()
         self.pending = OrderedDict()
         self.samples = deque(maxlen=128) if os.getenv("VKS_READ_METRICS") == "1" else None
+        self.scan_samples = deque(maxlen=128) if self.samples is not None else None
         self.inspections = {}
         self.running = 0
         self.last_request = time.monotonic()
@@ -176,6 +188,13 @@ class Projections:
     def defer(self, key, action):
         with self.lock:
             self.pending[key] = action
+            # Inspection and keyword preparation can discover more work after
+            # the initial schedule. Keep the large membership walk behind
+            # those interactive reads, without postponing another project.
+            if isinstance(key, tuple) and key and key[0] in ("comparison", "document-statuses"):
+                retained = ("retained", *key[1:])
+                if retained in self.pending:
+                    self.pending.move_to_end(retained)
             if len(self.pending) > 24:
                 self.pending.popitem(last=False)
 
@@ -309,6 +328,15 @@ class Projections:
             elif stage == "keywords":
                 from .knowledge_search import prepare_keyword_index
                 prepare_keyword_index(reader, actor, pid, aid)
+                # Separate idle slot so a foreground read can interrupt after
+                # indexing. Recheck the workspace, permissions and busy gate.
+                self._enqueue("document-statuses", pid, aid)
+            elif stage == "document-statuses":
+                from .knowledge_views import PropertyQuery, query_views
+
+                query_views(service, actor, pid, PropertyQuery(
+                    analysis_set_id=aid, limit=1, definition={"columns": ["references.resolution_status"]},
+                ))
             elif stage == "inspection":
                 from .business_graphs import BusinessGraphService, management_summary
                 from .graph_read_facts import read_facts
@@ -350,7 +378,7 @@ class Projections:
                 from .versioning.storage import StorageService
                 StorageService(service).version_summary(actor, pid, _prepare=True)
         except DomainError as exc:
-            if stage == "keywords" and exc.code == "VKS_CANCELLED" and not service.stop.is_set():
+            if stage in ("keywords", "retained") and exc.code == "VKS_CANCELLED" and not service.stop.is_set():
                 # Completed partitions are immutable. Retry through the same
                 # idle queue, rechecking permissions and generation on resume.
                 self._enqueue(stage, pid, aid, *args)

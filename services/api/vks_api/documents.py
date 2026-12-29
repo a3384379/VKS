@@ -317,12 +317,17 @@ class DocumentService:
         # Bound the JSON input for large manuals while combining small ones.
         size = 400 if sum(len(row["ids"]) for row in pending.values()) <= 20000 else 200
         for batch in chunks(pending, size):
+            # Keep the per-document join predicates small. Including the
+            # whole ID array in values.c.value makes SQLite parse a long
+            # manual again for every single chapter.
+            headers = [{k: v for k, v in pending[key].items() if k != "ids"} for key in batch]
             values = (
-                func.json_each(canonical([pending[key] for key in batch]))
+                func.json_each(canonical(headers))
                 .table_valued("key", "value")
                 .alias("documents")
             )
-            ids = func.json_each(func.json_extract(values.c.value, "$.ids")).table_valued("value").alias("members")
+            groups = canonical([pending[key]["ids"] for key in batch])
+            ids = func.json_each(groups, func.printf("$[%d]", values.c.key)).table_valued("value").alias("members")
             pid = func.json_extract(values.c.value, "$.pid")
             artifact = func.json_extract(values.c.value, "$.artifact")
             key = func.json_extract(values.c.value, "$.key")
@@ -924,12 +929,13 @@ class DocumentService:
         from .reading import chunks
 
         query = select(Relation).where(Relation.analysis_set_id == analysis.id, Relation.relation_type != "references")
+        # Each direction has a covering prefix. An OR here can make SQLite
+        # scan the entire analysis. A moved pair must still advance only once.
         relations = {
             relation.id: relation
             for ids in chunks(affected)
-            for relation in s.scalars(query.where(
-                (Relation.from_revision_id.in_(ids)) | (Relation.to_revision_id.in_(ids)),
-            ))
+            for column in (Relation.from_revision_id, Relation.to_revision_id)
+            for relation in s.scalars(query.where(column.in_(ids)))
         }
         preserved = False
         for relation in relations.values():
@@ -970,6 +976,10 @@ class DocumentService:
                 self.service._version(analysis.selection_version, expected)
             if validate:
                 validate(s)
+            if session is None and not validate:
+                from .versioning.tracking import track_document
+
+                track_document(self.service, s, analysis.project_id, analysis.id)
             edit = self.prepare_draft(s, actor, analysis, document, old, payload, generation=generation)
             metadata = self.validate_draft(s, actor, analysis, edit)
             from .versioning.models import ProjectHead

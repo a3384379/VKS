@@ -745,7 +745,16 @@ def _reference_statuses(visible, rows, details):
 
 
 def _references(service, s, actor, analysis, release, visible, documents, *, ids_only):
-    from .read_projections import owner
+    from .read_projections import generation as read_generation, owner
+
+    def include_sections():
+        if ids_only:
+            visible.update(s.scalars(
+                ReadingService._owned_revisions(analysis.project_id)
+                .join(Selection, Selection.entity_revision_id == Revision.id)
+                .where(Selection.analysis_set_id == analysis.id, Selection.entity_id == Entity.id,
+                       Entity.type == "section")
+            ))
 
     cache = service.projections
     if ids_only and cache.enabled and owner(service, actor) and s.bind.dialect.name == "sqlite":
@@ -754,16 +763,27 @@ def _references(service, s, actor, analysis, release, visible, documents, *, ids
         _, generation, _, _ = _index_data(service, s, analysis, None, metadata_only=True)
         if generation is None:
             return {}, None
-        token = s.scalar(text("SELECT token FROM read_generation WHERE project='@reference-rows'"))
-        key = [RESOLVER_VERSION, actor.id, sorted(actor.scopes), analysis.project_id, analysis.id,
-               generation, token, sha(canonical([sorted(documents), sorted(visible)]))] if token else None
+        # Only the full-access owner reaches this path. The project generation
+        # covers selection and ownership changes. The corpus token also covers
+        # an implicit REPLACE of an existing identity from another project.
+        stamp = read_generation(s, analysis.project_id, material=True)
+        token, corpus = s.execute(text("""
+            SELECT (SELECT token FROM read_generation WHERE project='@reference-rows'),
+                   (SELECT token FROM read_generation WHERE project='@mapped-corpus')
+        """)).one()
+        key = None
+        if stamp and token and corpus:
+            key = [RESOLVER_VERSION, actor.id, sorted(actor.scopes), analysis.project_id, analysis.id,
+                   generation, token, stamp, corpus, s.info["vks_source_token"], sha(canonical(sorted(documents)))]
 
         def compute():
+            include_sections()
             statuses = _reference_statuses(visible, *_draft_index_rows(s, analysis.id))
             return {rid: {field: sorted(values) for field, values in fields.items()}
                     for rid, fields in statuses.items() if rid in documents}
 
         return cache.read("document-statuses", key, compute), generation
+    include_sections()
     _, generation, rows, details = _index_data(service, s, analysis, release)
     return _reference_statuses(visible, rows, details), generation
 
@@ -815,13 +835,6 @@ def _project_matches(service, s, actor, pid, analysis, release, definition, sche
     refs, generation = {}, None
     if needs_refs:
         visible = documents.keys() | sections.keys()
-        if ids_only:
-            visible.update(s.scalars(
-                reader._owned_revisions(pid)
-                .join(Selection, Selection.entity_revision_id == Revision.id)
-                .where(Selection.analysis_set_id == analysis.id, Selection.entity_id == Entity.id,
-                       Entity.type == "section")
-            ))
         refs, generation = _references(service, s, actor, analysis, release, visible, documents, ids_only=ids_only)
     query = definition["query"].casefold()
     results, child_revisions = [], {}

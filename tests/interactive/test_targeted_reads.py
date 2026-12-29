@@ -104,13 +104,18 @@ def test_targeted_binding_preserves_partial_and_orphan_citation_status(interacti
     assert len(body["section_revision_ids"]) == 2
     saved = links.save(owner, pid, InteractiveBinding.model_validate(body), catalog["selection_version"], "two")
     locator = DOMTarget.model_validate(body["target"])
-    removed = body["section_revision_ids"][0]
+    removed, sibling = body["section_revision_ids"]
+    expected = links.bindings(owner, pid, aid)
+    assert links.bindings(owner, pid, aid, section_ids={sibling}) == expected
+    assert links.bindings(owner, pid, aid, section_ids={removed, sibling}) == expected
+    assert links.bindings(owner, pid, aid, section_ids=set()) == []
     with service.db() as s:
         chapter = s.get(Revision, removed)
         s.delete(s.get(Selection, (aid, chapter.entity_id)))
         s.get(Analysis, aid).selection_version += 1
     expected = links.bindings(owner, pid, aid)[0]
     assert expected["validity_status"] == "outdated" and len(expected["sections"]) == 1
+    assert links.bindings(owner, pid, aid, section_ids={sibling}) == [expected]
     assert target(links, owner, pid, aid, package, locator) == expected
     doc_info = next(d for d in catalog["documents"] if d["revision_id"] == document["revision_id"])
     DocumentService(service).save_draft(
@@ -138,6 +143,45 @@ def test_targeted_frozen_binding_reads_the_release_manifest(interactive):
         target(links, owner, pid, aid, package, locator, release=release["id"])
         == links.bindings(owner, pid, release_id=release["id"])[0]
     )
+
+
+def test_shared_policy_branch_must_still_fit_the_current_ancestry(monkeypatch):
+    from types import SimpleNamespace
+
+    dependencies = {
+        "root": ["a", "b"], "a": ["shared"], "b": ["shared"], "shared": ["leaf"], "leaf": [],
+        "loop": ["back"], "back": ["loop"],
+    }
+    rows = {
+        key: Artifact(id=key, project_id="p", kind="fixture", relative_path=key, sensitivity="internal",
+                      metadata_json={"prototype_input_artifact_ids": children})
+        for key, children in dependencies.items()
+    }
+    session = SimpleNamespace(info={}, get=lambda model, key: rows[key])
+    calls = []
+    evaluate = reading._artifact_policy
+
+    def observed(s, row, active):
+        calls.append(row.id)
+        return evaluate(s, row, active)
+
+    monkeypatch.setattr(reading, "_artifact_policy", observed)
+    deep = frozenset(str(i) for i in range(63))
+    with reading.review_policy_scope(session):
+        assert not reading.artifact_policy(session, rows["root"])["requires_source_read"]
+        assert calls.count("shared") == calls.count("leaf") == 1
+        # Even an indirect ancestor must invalidate a previously complete branch.
+        for path in (frozenset({"leaf"}), deep):
+            result = reading.artifact_policy(session, rows["a"], path)
+            assert result["requires_source_read"] and result["requires_trace_read"]
+        assert reading.artifact_policy(session, rows["loop"])["requires_trace_read"]
+    with reading.review_policy_scope(session):
+        assert reading.artifact_policy(session, rows["a"], deep)["requires_trace_read"]
+        assert not reading.artifact_policy(session, rows["a"])["requires_trace_read"]
+    rows["leaf"].sensitivity = "confidential"
+    with reading.review_policy_scope(session):
+        assert reading.artifact_policy(session, rows["root"])["requires_source_read"]
+    assert not session.info
 
 
 def test_artifact_policy_reuses_only_the_immutable_read_transaction(interactive, monkeypatch):

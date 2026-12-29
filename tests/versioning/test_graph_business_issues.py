@@ -139,10 +139,19 @@ def test_resumable_chapter_scan_and_identical_content_reuse(notification, monkey
     assert accepted(post(root, form, "analyze-project")) == run
     assert run["coverage"]["total"] >= 3 and run["coverage"]["queued"] == run["coverage"]["total"]
     pending = case["base"] + "/runs/" + run["id"]
-    case["service"].process_job(run["job_id"])
+    with monkeypatch.context() as patch:
+        from vks_api.versioning import export
+
+        patch.setattr(export, "selected_entities", lambda *_: pytest.fail("expanded the entire saved project"))
+        case["service"].process_job(run["job_id"])
     first = data(web.get(pending))
     assert first["state"] == "partial" and first["coverage"]["analyzed"] == 2
     assert first["cursor"]
+    with monkeypatch.context() as patch:
+        from vks_api.reading import ReadingService
+
+        patch.setattr(ReadingService, "inspection_rows", lambda *_: None)
+        assert data(web.get(pending)) == first
     resumed = accepted(post(root + "/" + run["id"] + "/resume", {}, "continue-analysis"))
     data(post(root + "/" + run["id"] + "/cancel", {}, "cancel-analysis"))
     assert data(web.get(pending))["state"] == "cancelled"

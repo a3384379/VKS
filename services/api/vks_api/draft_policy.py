@@ -32,8 +32,9 @@ def _legacy_default(snapshot, artifact, meta, original):
 
 def inherit_draft(s, artifact, meta, active, original, parent):
     from .knowledge import SourceSnapshot
+    from .reading import _policy_record
 
-    snapshot = s.get(SourceSnapshot, artifact.snapshot_id)
+    snapshot = _policy_record(s, SourceSnapshot, artifact.snapshot_id, artifact.project_id)
     prefix = "document-draft-"
     if (not original or original.id in active or len(active) >= 64 or original.project_id != artifact.project_id
             or not snapshot or snapshot.project_id != artifact.project_id or snapshot.provider != "local"
@@ -43,7 +44,9 @@ def inherit_draft(s, artifact, meta, active, original, parent):
         # Different ancestry paths can revisit the same legacy draft. Only
         # the revision witness is path-independent, never the inherited veto.
         key = artifact.project_id, original.id, snapshot.source_key[len(prefix):]
-        witnesses = s.info.setdefault("vks_draft_witnesses", {}) if s.info.get("vks_read_only") else {}
+        witnesses = s.info.setdefault("vks_draft_witnesses", {}) if (
+            s.info.get("vks_read_only") or "vks_review_policy_rows" in s.info
+        ) else {}
         if key not in witnesses:
             witnesses[key] = s.scalar(select(Revision.id).where(
                 Revision.project_id == key[0], Revision.artifact_id == key[1], Revision.entity_id == key[2],

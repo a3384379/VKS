@@ -354,7 +354,7 @@ class Service:
         return target.read_text().strip()
 
     @contextmanager
-    def db(self):
+    def db(self, *, bound=None):
         from .inference_pipeline import WRITE_SESSION
 
         shared = WRITE_SESSION.get()
@@ -365,7 +365,7 @@ class Service:
             self._check_data_volume()
             failure = None
             try:
-                with self.Session.begin() as s:
+                with self.Session(bind=bound if bound is not None else self.engine) as s, s.begin():
                     if self.engine.dialect.name == "sqlite":
                         connection = s.connection()
                         if self.checkpoints is not None:
@@ -992,7 +992,8 @@ class Service:
         from .portable_embed_scope import normal_analysis, normal_release
 
         from .reading import (
-            UNKNOWN, ReadingService, preload_relation_policies, project_prototype_metadata, relation_is_visible,
+            UNKNOWN, ReadingService, iter_analysis_evidence, preload_relation_policies,
+            project_prototype_metadata, relation_is_visible,
         )
 
         reading = ReadingService(self)
@@ -1039,7 +1040,7 @@ class Service:
                 if a
                 else []
             )
-            evidence_rows = list(s.scalars(select(Evidence).where(Evidence.analysis_set_id == a.id))) if a else []
+            evidence_rows = list(iter_analysis_evidence(s, a.id)) if a else []
             reading.preload(s, evidence=evidence_rows)
             evs = [e for e in evidence_rows if self._visible_evidence(s, actor, pid, e)]
             allowed_e = {e.id for e in evs}

@@ -139,10 +139,11 @@ def stale():
 
 
 class GraphEvolution:
-    def __init__(self, graphs):
+    def __init__(self, graphs, *, scoped_origins=False):
         self.graphs = graphs
         self.authoring = GraphAuthoring(graphs)
         self.service = graphs.links.service
+        self.scoped_origins = scoped_origins
 
     def _analysis(self, s, actor, pid, aid):
         self.service.require(s, actor, pid, "knowledge:edit")
@@ -152,10 +153,10 @@ class GraphEvolution:
             raise missing()
         return analysis
 
-    def _release(self, s, actor, pid, rid):
+    def _release(self, s, actor, pid, rid, *, by_entity=False):
         if not s.scalar(select(Release.id).where(Release.project_id == pid, Release.id == str(rid), _active_release())):
             raise missing()
-        return graph_origin(self.graphs, s, actor, pid, str(rid))
+        return graph_origin(self.graphs, s, actor, pid, str(rid), by_entity=by_entity or self.scoped_origins)
 
     def _versioned_base(self, s, actor, pid, selection, graph_key):
         tree, root = selection

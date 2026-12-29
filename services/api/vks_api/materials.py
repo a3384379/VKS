@@ -1736,9 +1736,11 @@ class MaterialService:
             )
 
     def save_workspace_version(self, actor, pid, form, key, *, session=None):
+        from .versioning.checkpoint import workspace_session
+
         values = form.model_dump(mode="json", exclude_none=True)
         aid = values["analysis_set_id"]
-        with nullcontext(session) if session is not None else self.service.db() as s:
+        with workspace_session(self.service, actor, pid, values, key, session=session) as s:
             if self.service.catalogue_writes:
                 from .versioning.service import VersionService
 
