@@ -70,6 +70,28 @@ def test_store_reads_exact_bytes_and_reuses_identity(instance, raw, kind, codec)
             store.read(first.hash, session=s, limit=len(raw) - 1)
 
 
+def test_large_read_keeps_input_order_budget_and_exact_checks(instance):
+    from vks_api.reading import ReadingService
+
+    store = instance.objects
+    contents = [f"row {n}".encode() for n in range(505)]
+    contents.extend([b"x" * 100_000, b"last"])
+    with instance.db() as s:
+        expected = {store.put(s, raw).hash: raw for raw in contents}
+    keys = list(reversed(expected))
+    size = sum(map(len, contents))
+    with ReadingService(instance).db() as s:
+        values = store.read_many(s, [*keys, *keys[:5]], limit=size)
+        assert values == expected and list(values) == keys
+        assert not any(isinstance(r, ObjectCatalog) for r in s.info["vks_retained_rows"])
+        with pytest.raises(ObjectLimitExceeded):
+            store.read_many(s, keys, limit=size - 1)
+    with instance.db() as s:
+        s.get(ObjectCatalog, keys[0]).inline_data = b"lost"
+    with ReadingService(instance).db() as s, pytest.raises(CorruptObject):
+        store.read_many(s, keys, limit=size)
+
+
 def test_store_reuses_legacy_bytes_and_rejects_corruption(instance):
     store = instance.objects
     raw = b"existing file\r\n"

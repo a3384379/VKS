@@ -5,7 +5,7 @@ import json
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import select
+from sqlalchemy import select, text
 from packages.source_snapshots.snapshots import Snapshot, bundle_bytes
 from vks_api.ai_gateway import AiService, ModelPolicy, PolicyInput
 from vks_api.documents import DocumentService
@@ -162,6 +162,37 @@ def test_a02_human_output_inherits_all_sent_input_policies_not_only_citations(au
     with c.s.db() as db:
         provenance = db.get(Artifact, doc["artifact_id"]).metadata_json["input_provenance"]
         assert restricted in {row["artifact_id"] for row in provenance}
+
+
+def test_source_index_preserves_workspace_model_window_and_clone_order(audit_store):
+    c = audit_store
+    # Interleave two sources so an artifact index scan cannot return the
+    # original order by chance, regardless of their generated identifiers.
+    with c.s.db() as s:
+        sources = list(s.scalars(select(Evidence.artifact_id).where(
+            Evidence.analysis_set_id == c.aid,
+        ).distinct().limit(2)))
+        assert len(sources) == 2
+        for artifact in [*sources, sources[0]]:
+            s.add(Evidence(id=uid(), project_id=c.p, analysis_set_id=c.aid, artifact_id=artifact,
+                           stable_key=uid(), evidence_kind="manual", content_sha256=s.get(Artifact, artifact).sha256))
+
+    def original(aid):
+        with c.s.db() as s:
+            return list(s.execute(select(Evidence.id, Evidence.stable_key).where(
+                Evidence.analysis_set_id == aid,
+            ).order_by(text("evidence.rowid"))))
+
+    before = original(c.aid)
+    workspace, inputs = AiService(c.s).context(c.owner, c.p, c.aid)
+    assert [r["id"] for r in workspace["evidence"]] == [r.id for r in before]
+    referenced = {k for relation in workspace["relations"] for k in relation["evidence_ids"]}
+    assert len(inputs) > 20
+    assert [r["id"] for r in inputs[:20]] == [
+        r.id for r in before if r.id in referenced
+    ][:20]
+    clone = KnowledgeService(c.s).clone(c.owner, c.p, c.aid, "Same evidence", "clone-order")
+    assert [r.stable_key for r in original(clone["id"])] == [r.stable_key for r in before]
 
 
 def test_a02_unsent_source_does_not_taint_output(audit_store, monkeypatch):

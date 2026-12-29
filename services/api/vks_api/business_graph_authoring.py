@@ -202,6 +202,7 @@ class GraphAuthoring:
         evidence = self.graphs._evidence(s, actor, pid, target.choices, graph.evidence)
         resolve, resolve_impact = self.graphs.reference_resolvers(
             s, actor, pid, target.analysis, target.release, target.choices, selection=selection,
+            narrow=bool(selection and existing),
         )
 
         def matches_impact(impact):
@@ -230,7 +231,7 @@ class GraphAuthoring:
         # A named snapshot pins a graph revision whose sources may predate the snapshot.
         from .graph_evolution import GraphEvolution, inspect_citations
 
-        evolution = GraphEvolution(self.graphs)
+        evolution = GraphEvolution(self.graphs, scoped_origins=True)
         base, origin, revision = evolution._versioned_base(s, actor, pid, selection, key)
         target = evolution._target(s, actor, pid, base, origin, rid, evolution._version(base, revision))
         aligned = inspect_citations(evolution, s, actor, pid, base, origin, target)
@@ -312,7 +313,9 @@ class GraphAuthoring:
         return result
 
     def read(self, actor, pid, key, release_id):
-        with self.graphs.reading.db() as s:
+        from .graph_read_facts import read_facts
+
+        with self.graphs.reading.db() as s, read_facts(s, pid, actor=actor):
             _, result = self._read(s, actor, pid, key, release_id)
             return self._checked(s, actor, pid, key, result)
 

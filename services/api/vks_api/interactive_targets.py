@@ -130,7 +130,10 @@ def selected_roots(service, s, pid, choices, *, prototype_only=False):
     from .materials import ROOT
     from .reading import ReadingService
 
-    wanted = tuple((eid, choices[eid]) for eid in package_root_ids(service, s, pid) if eid in choices)
+    packages = package_root_ids(service, s, pid)
+    if hasattr(choices, "prefetch"):
+        choices.prefetch(packages)
+    wanted = tuple((eid, choices[eid]) for eid in packages if eid in choices)
     if prototype_only and (known := s.info.get("vks_menu_packages", {}).get(pid)):
         # Keep the legacy fallback unchanged unless a real prototype root
         # exists. Unknown or mismatched rows always take the ordinary path.

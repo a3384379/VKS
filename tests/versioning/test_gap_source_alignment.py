@@ -11,6 +11,56 @@ x, auto, materials, pilot = fixtures.x, fixtures.auto, fixtures.materials, fixtu
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_frozen_review_resolves_the_entire_supplement_block_after_a_sibling_edit(x):
+    from vks_api.business_graph_overview import gap_overview
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.graph_read_facts import read_facts
+    from vks_api.versioning.graphs import update_graph_workspace
+
+    from tests.versioning.test_gap_incremental import template, two
+
+    two(x)
+    template(x, [(0, ANSWER)], "first")
+    data(x.review(gap_ids=[x.read()["gap_id"]]))
+    reviewed = x.read()
+    assert reviewed["status"] == "已核实"
+    graphs = BusinessGraphService(x.s)
+
+    def selected(s):
+        tree, root = graphs._selected_graphs(s, x.o, x.pid, None, x.aid)
+        return tree.record(tree.find(x.pid, root, "graphs", "example"))
+
+    key = reviewed["key"]
+    with x.s.db() as s:
+        original = selected(s)["gap_judgments"][key]
+    template(x, [(1, "审核完成后通知用户。")], "second")
+    with x.s.db() as s:
+        record = selected(s)
+        assert record["gap_judgments"][key]["supplements"] != original["supplements"]
+        # Older snapshots may pin an earlier physical revision of the answer.
+        # Its question heading and all its children still have to be authorized.
+        record["gap_judgments"][key] = original
+        record.setdefault("gap_statuses", {})[key] = reviewed["status"]
+        commit = update_graph_workspace(x.s, s, x.pid, x.o.id, [record])
+    # Name this historical commit directly. A new live checkpoint would
+    # refresh its pins before the frozen-reader regression is exercised.
+    rid = x.auto[5].save_named(
+        x.o, x.pid, {"name": "pinned-block", "commit_id": commit["commit_id"]}, None, "pinned-block",
+    )["release_id"]
+
+    def snapshot(scoped):
+        with graphs.reading.db() as s, read_facts(s, x.pid, enabled=scoped, actor=x.o):
+            view = gap_overview(graphs, x.o, x.pid, rid, None, graph_keys={"example"},
+                                session=s, expand_evidence=False)
+            return next(g for m in view.modules for g in m.gaps if g.key == key)
+
+    control = snapshot(False)
+    assert control.status == "已核实" and control.verification_evidence
+    assert snapshot(True) == control
+    assert len(x.calls) == 1
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
 @pytest.mark.parametrize("change", ["other_section", "new_condition", "removed", "distant_paragraph", "ambiguous"])
 def test_reassess_against_current_revision_without_background_write(x, change):
     initial = ANSWER + "\n\n处理结束。\n\n另一个流程。"

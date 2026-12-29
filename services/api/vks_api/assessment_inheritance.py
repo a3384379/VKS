@@ -295,7 +295,7 @@ def changed_proof_history(graphs, s, actor, pid, before, after, prior, record, i
         for g, row in ((before, prior), (after, record)):
             if row["graph_key"] != graph or row["project_id"] != pid or str(g.release_id) != row["release_id"]:
                 return {}
-            _, _, choices = graph_origin(graphs, s, actor, pid, row["release_id"])
+            _, _, choices = graph_origin(graphs, s, actor, pid, row["release_id"], by_entity=True)
             available = list(graphs.previews._html_pages(s, actor, pid, choices, package_key=str(g.menu.package_key)))
             matches = [p for p in available if p.page["page_ref"] == g.menu.page_ref]
             if len(matches) != 1 or sum(graphs._same_menu_slot(p, matches[0]) for p in available) != 1:
@@ -389,7 +389,7 @@ def predecessor_pins(service, s, actor, pid, record, graph=None, *, include_chan
         from .versioning.graphs import graph_origin
 
         graphs = BusinessGraphService(service)
-        _, _, choices = graph_origin(graphs, s, actor, pid, rid)
+        _, _, choices = graph_origin(graphs, s, actor, pid, rid, by_entity=True)
         equivalent = write_equivalence(graphs, s, actor, pid, choices)
         pins = {}
         if prior.get("gap_ids") or proof_map(record):

@@ -492,6 +492,9 @@ def test_full_workspace_reassessment_reaches_unlinked_documents(auto):
 
 
 def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkeypatch):
+    from collections import deque
+    from sqlalchemy import event
+
     pilot, pid, aid, base, csrf, _, _ = auto
     service, web = pilot["service"], pilot["web"]
     chapters = 6001
@@ -499,8 +502,14 @@ def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkey
     document_job = import_document(auto, text + "## 审批退款\n\n审批退款时必须核对原实收单。\n")
     service.cancel_job(pilot["owner"], document_job, pid=pid)
 
-    batches = []
+    batches, lookups = [], []
+    samples = deque(maxlen=128)
+    monkeypatch.setattr(service.projections, "scan_samples", samples)
     rule_batch = ScanWorker._rule_batch
+
+    def observe(_conn, _cursor, statement, *_):
+        if "FROM graph_evolution_extraction" in statement:
+            lookups.append(statement)
 
     def record_batch(worker, section_ids):
         batches.append(len(section_ids))
@@ -509,11 +518,22 @@ def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkey
     monkeypatch.setattr(ScanWorker, "_rule_batch", record_batch)
     run = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
                             headers={"Idempotency-Key": "reassess-large-workspace", "X-CSRF-Token": csrf}))
-    service.process_job(run["id"])
+    event.listen(service.engine, "before_cursor_execute", observe)
+    try:
+        service.process_job(run["id"])
+    finally:
+        event.remove(service.engine, "before_cursor_execute", observe)
 
     status = data(web.get(base + "/automatic/" + run["id"]))
     assert status["state"] == "applied", status
     assert len(batches) > 1 and max(batches) <= 200
+    assert 0 < len(lookups) <= 2 * len(batches)
+    sample, = samples
+    assert sample["completed"] and sample["mode"] == "automatic" and sample["queue_ms"] >= 0
+    assert sample["model_ms"] == 0 and min(sample[k] for k in ("read_ms", "validation_ms", "write_ms")) > 0
+    assert sum(sample[k + "_ms"] for k in ("read", "validation", "model", "write", "other")) == pytest.approx(
+        sample["elapsed_ms"]
+    )
     with service.Session() as s:
         processed = s.scalar(select(func.count()).select_from(GraphEvolutionChapter).where(
             GraphEvolutionChapter.run_id == run["id"], GraphEvolutionChapter.state.in_(("analyzed", "reused")),

@@ -54,6 +54,38 @@ def test_management_query_budget_and_unbatched_equivalence(auto, monkeypatch):
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_history_prefetch_seeks_requested_versions_and_keeps_the_project_filter(auto):
+    from sqlalchemy import event
+    from vks_api.graph_read_facts import read_facts
+    from vks_api.service import uid
+
+    case, pid, _, _, _, _, frozen = auto
+    service = case["service"]
+    rid = frozen["release_id"]
+    if service.engine.dialect.name != "sqlite":
+        pytest.skip("SQLite query plan")
+    plans = []
+
+    def plan(connection, cursor, statement, parameters, context, many):
+        if "FROM knowledge_release" in statement and "json_each" in statement:
+            raw = connection.connection.driver_connection
+            plans.append([row[3] for row in raw.execute("EXPLAIN QUERY PLAN " + statement, parameters)])
+
+    event.listen(service.engine, "before_cursor_execute", plan)
+    try:
+        for project in (pid, uid()):
+            with ReadingService(service).db() as s, read_facts(s, project) as facts:
+                facts.prepare_history(s, [rid, uid(), uid()])
+                assert set(facts.releases) == ({rid} if project == pid else set())
+    finally:
+        event.remove(service.engine, "before_cursor_execute", plan)
+    assert plans
+    for steps in plans:
+        assert any("SEARCH knowledge_release " in step and "id=?" in step for step in steps)
+        assert not any("SEARCH knowledge_release " in step and step.endswith("(project_id=?)") for step in steps)
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
 def test_prefetched_management_history_rechecks_purge_and_retention(auto):
     from vks_api.materials import MaterialTrash
     from vks_api.models import Release

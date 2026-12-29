@@ -150,7 +150,7 @@ def preflight(graphs, s, actor, pid, form, target, ctx, origin, record, choices)
         required.update(proof_keys(proof_map(record).get(form.gap_key)))
         loaded = graphs._load_selection(s, actor, pid, graphs._selected_graphs(
             s, actor, pid, None, str(form.analysis_set_id),
-        ), form.graph_key)
+        ), form.graph_key, narrow=True)
         if not loaded:
             raise DomainError("VKS_NOT_FOUND", "请重新读取工作区问题", 404)
         source = project(graphs, s, actor, pid, record, loaded[4])
@@ -176,7 +176,7 @@ def step_candidates(graphs, s, actor, pid, form, gap):
     selection = graphs._selected_graphs(s, actor, pid, None, str(form.analysis_set_id))
     if not selection:
         return []
-    loaded = graphs._load_selection(s, actor, pid, selection, form.graph_key)
+    loaded = graphs._load_selection(s, actor, pid, selection, form.graph_key, narrow=True)
     if not loaded:
         return []
     projection = loaded[4]

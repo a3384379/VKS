@@ -34,6 +34,7 @@ from .graph_review_supplements import linked_materials
 from .graph_review_validation import cited_item, validate_answer
 from .models import Entity, Idempotency, Revision
 from .prototype_contracts import PrototypeEnvelope
+from .read_metrics import observe, stage
 from .service import Actor, DomainError
 from .versioning.graphs import update_graph_workspace
 
@@ -65,11 +66,13 @@ class GapReview(GraphRecord):
     gap_ids: list[GraphDigest] = Field(default_factory=list, max_length=120)
 
 
-def overview(graphs, s, actor, pid, form):
+def overview(graphs, s, actor, pid, form, *, include_checklist=True):
+    from .graph_read_facts import read_facts
     from .reading import review_policy_scope
 
-    with review_policy_scope(s):
-        return gap_overview(graphs, actor, pid, None, str(form.analysis_set_id), session=s, graph_keys={form.graph_key})
+    with review_policy_scope(s), read_facts(s, pid, actor=actor, aid=str(form.analysis_set_id)):
+        return gap_overview(graphs, actor, pid, None, str(form.analysis_set_id), session=s,
+                            graph_keys={form.graph_key}, include_checklist=include_checklist)
 
 
 def find_gap(view, form):
@@ -116,6 +119,24 @@ def _guard_materials(before, after, form, additions):
         raise DomainError("VKS_VERSION_CONFLICT", "补证导致其他问题变化或原有证据丢失，已回滚", 412)
 
 
+@contextmanager
+def _submission_session(authoring, actor, pid, form):
+    from .graph_read_facts import read_facts
+    from .inference_pipeline import WRITE_SESSION
+    from .integration_requests import REQUEST
+
+    request = REQUEST.get()
+    # A sync operation needs its transactional receipt even for an observation.
+    if (form.preflight_only and not (request and request.sync) and not WRITE_SESSION.get()
+            and authoring.graphs.links.service.engine.dialect.name == "sqlite"):
+        with authoring.graphs.reading.db() as s, read_facts(s, pid, actor=actor, aid=str(form.analysis_set_id)):
+            yield s
+    else:
+        with authoring.generator._write_session(pid) as s:
+            yield s
+
+
+@stage("gap_evidence")
 def submit(authoring, actor, pid, form):
     from uuid import uuid4
 
@@ -130,12 +151,13 @@ def submit(authoring, actor, pid, form):
 
     graphs = authoring.graphs
     service = graphs.links.service
+    observe("gap_preflight_requests" if form.preflight_only else "gap_submission_requests")
     bind_write_target(form.release_id)
     payload = form.model_dump(mode="json", exclude_none=True)
     request_key = str(form.operation_id) if form.operation_id else sha(canonical(payload))
     dispatch = False
-    with authoring.generator._write_session(pid) as s:
-        before = overview(graphs, s, actor, pid, form)
+    with _submission_session(authoring, actor, pid, form) as s:
+        before = overview(graphs, s, actor, pid, form, include_checklist=False)
         item = find_gap(before, form)
         target, ctx = authoring._read(s, actor, pid, form.graph_key, form.release_id)
         if not ctx.graph or item.key != form.gap_key:
@@ -192,7 +214,7 @@ def submit(authoring, actor, pid, form):
                 if not update_graph_workspace(service, s, pid, actor.id, [proposed], kind="graph.gap_evidence",
                                               review_entries=entries):
                     raise DomainError("VKS_VERSION_CONFLICT", "工作区已变化，未保存补证", 412)
-                _guard_materials(before, overview(graphs, s, actor, pid, form), form, additions)
+                _guard_materials(before, overview(graphs, s, actor, pid, form, include_checklist=False), form, additions)
                 _, updated = authoring._read(s, actor, pid, form.graph_key, form.release_id, writing=not ctx.write_conflict)
                 saved_version = updated.graph_version
             if not form.reassess:
@@ -243,10 +265,12 @@ class PreparedReview(NamedTuple):
         return self.record["gap_ids"]
 
 
+@stage("gap_prepare")
 def prepare(graphs, s, actor, pid, form, config, *, view=None):
+    from .graph_read_facts import read_facts
     from .reading import review_policy_scope
 
-    with review_policy_scope(s):
+    with review_policy_scope(s), read_facts(s, pid, actor=actor, aid=str(form.analysis_set_id)):
         return _prepare(graphs, s, actor, pid, form, config, view=view)
 
 
@@ -261,7 +285,7 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
     if not selected:
         raise DomainError("VKS_INVALID_SCOPE", "请先将图谱接入版本管理", 409)
     tree, root = selected
-    loaded = graphs._load_selection(s, actor, pid, selected, form.graph_key)
+    loaded = graphs._load_selection(s, actor, pid, selected, form.graph_key, narrow=True)
     if not loaded:
         raise missing()
     record = tree.record(tree.find(pid, root, "graphs", form.graph_key))
@@ -773,10 +797,14 @@ def _replay(graphs, s, actor, pid, form, view, row, run):
     return run.attach(view)
 
 
+@stage("gap_status")
 def review_status(authoring, actor, pid, form):
+    from .graph_read_facts import read_facts
+
+    observe("gap_status_requests")
     if not form.operation_id:
         raise DomainError("VKS_INVALID_INPUT", "查核实状态需要 operation_id", 422)
-    with authoring.graphs.reading.db() as s:
+    with authoring.graphs.reading.db() as s, read_facts(s, pid, actor=actor, aid=str(form.analysis_set_id)):
         authoring.graphs.links.service.require(s, actor, pid, "knowledge:edit")
         row = s.scalar(select(Idempotency).filter_by(
             project_id=pid, actor_id=actor.id, operation="graph.gaps.review", key=str(form.operation_id),
@@ -805,6 +833,7 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
         raise DomainError("VKS_INVALID_INPUT", "续跑需要原操作编号，不能与状态查询同时使用。", 422)
     if form.status_only:
         return review_status(authoring, actor, pid, form)
+    observe("gap_queue_requests" if queue_only else "gap_reassessment_requests")
     run = ReviewRun(form.operation_id or uuid4())
     run.scope = scope(form)
     run.queue_only = queue_only
@@ -950,6 +979,7 @@ def reassess(authoring, actor, pid, form, *, queue_only=False):
     return result
 
 
+@stage("gap_reassessment")
 def _reassess(authoring, actor, pid, form, run):
     graphs = authoring.graphs
     service = graphs.links.service
@@ -1444,19 +1474,21 @@ def install_review(app, authoring, envelope, actor):
 
     @app.post(prefix + "detail", response_model=PrototypeEnvelope[GraphGapOverviewItem])
     def detail(pid: UUID, form: GapQuery, request: Request, a: Principal):
-        with authoring.graphs.reading.db() as s:
+        from .graph_read_facts import read_facts
+
+        with authoring.graphs.reading.db() as s, read_facts(s, str(pid), actor=a, aid=str(form.analysis_set_id)):
             from .assessment_diagnostics import compare_receipt, recovery_reason
             from .graph_gap_materials import step_candidates
             from .graph_review_dispatch import describe_hold, mark_review_holds
 
-            view = overview(authoring.graphs, s, a, str(pid), form)
+            view = overview(authoring.graphs, s, a, str(pid), form, include_checklist=False)
             mark_review_holds(s, str(pid), view)
             gap = find_gap(view, form)
             if gap.review_hold:
                 describe_hold(s, a, str(pid), form, gap)
             elif gap.status != "已核实" and (keys := step_candidates(authoring.graphs, s, a, str(pid), form, gap)):
                 gap.review_notice = "相关步骤可核对的原文引用（未计入直接依据）：" + "、".join(keys[:16])
-            gap.recovery_reason = recovery_reason(authoring.graphs, s, a, str(pid), form, gap)
+            gap.recovery_reason = recovery_reason(authoring.graphs, s, a, str(pid), form, gap, view=view)
             gap.receipt_comparison = compare_receipt(authoring.graphs.links.service, s, a, str(pid), form.graph_key, gap, str(form.analysis_set_id))
             return envelope(request, gap)
 

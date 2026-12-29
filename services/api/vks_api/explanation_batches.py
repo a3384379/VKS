@@ -22,7 +22,7 @@ from .materials import MaterialService
 from .models import Analysis, Artifact, Job, Project, now
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref, _artifact, version
-from .reading import ReadingService, chunks, revision_policy
+from .reading import ReadingService, chunks, review_policy_scope, revision_policy
 from .reassociation_batches import MIGRATION_BLOCKED, pending_migration
 from .service import DomainError, future
 
@@ -96,8 +96,19 @@ def store_bound_explanation(service, s, actor, pid, item, data, *, checked_secti
     ids = [item["point_revision_id"], *item["section_ids"]]
     by_id = {row.id: row for row in ReadingService(service).revision_rows(s, ids)}
     rows = [by_id.get(rid) for rid in ids]
-    if not all(service._visible_revision(s, actor, pid, row) for row in rows):
-        raise DomainError("VKS_VERSION_CONFLICT", "讲解依据的读取权限已变化", 412)
+    # A single answer can cite hundreds of chapters sharing the same draft
+    # ancestry. Load that closure once, expire the scope before writing.
+    with review_policy_scope(s):
+        ReadingService._preload_policy_records(s, pid, {r.artifact_id for r in rows if r and r.artifact_id})
+        if not all(service._visible_revision(s, actor, pid, row) for row in rows):
+            raise DomainError("VKS_VERSION_CONFLICT", "讲解依据的读取权限已变化", 412)
+        provenance = [{
+            "revision_id": row.id,
+            "entity_id": row.entity_id,
+            "sha256": row.content_sha256,
+            "artifact_id": row.artifact_id,
+            **((checked_sections or {}).get(row.id) or revision_policy(s, row)),
+        } for row in rows]
     pack = s.get(Artifact, item["package_id"])
     _artifact(
         s, service, pid, pack.snapshot_id, "prototype-explanations", canonical(data),
@@ -106,13 +117,7 @@ def store_bound_explanation(service, s, actor, pid, item, data, *, checked_secti
             "anchor_digest": anchor_digest(item),
             "point_revision_id": item["point_revision_id"],
             "section_ids": item["section_ids"],
-            "input_revision_provenance": [{
-                "revision_id": row.id,
-                "entity_id": row.entity_id,
-                "sha256": row.content_sha256,
-                "artifact_id": row.artifact_id,
-                **((checked_sections or {}).get(row.id) or revision_policy(s, row)),
-            } for row in rows],
+            "input_revision_provenance": provenance,
         },
     )
     return True

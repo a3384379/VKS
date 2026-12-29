@@ -1,6 +1,7 @@
 """Package a verified project state as a self-contained offline library."""
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from functools import cached_property
 from threading import RLock
 from types import SimpleNamespace
@@ -194,6 +195,47 @@ def selected_entities(service, tree, pid, root):
     return result
 
 
+class _OriginSelections(Mapping):
+    """Look up individual ancestors without expanding an entire historical project.
+
+    Whole-document checks may enumerate the selection. They must see the full
+    immutable mapping, including siblings which were never looked up by key.
+    """
+
+    def __init__(self, release):
+        self.release = release
+        self.state_root_hash = release.state_root_hash
+        self._members = {}
+
+    def prefetch(self, keys):
+        missing = set(keys) - self._members.keys()
+        if missing and "selections" not in vars(self.release):
+            selected = self.release.selections_for(self.release.state_tree, missing)
+            self._members.update((key, selected.get(key)) for key in missing)
+
+    def for_revisions(self, ids):
+        from ..business_graphs import _document_entities
+
+        pairs = list(_document_entities(self.release.state_tree.session, self.release.project_id, ids))
+        self.prefetch(eid for _, eid in pairs)
+        return [(eid, rid) for rid, eid in pairs if self.get(eid) == rid]
+
+    def __getitem__(self, key):
+        if "selections" in vars(self.release):
+            return self.release.selections[key]
+        if key not in self._members:
+            self.prefetch([key])
+        if self._members[key] is None:
+            raise KeyError(key)
+        return self._members[key]
+
+    def __iter__(self):
+        return iter(self.release.selections)
+
+    def __len__(self):
+        return len(self.release.selections)
+
+
 class _GraphRelease(SimpleNamespace):
     def _snapshot_fact(self, name, read):
         return snapshot_fact(self.service, self.state_tree, self.project_id, self.state_root_hash, name, read)
@@ -211,6 +253,10 @@ class _GraphRelease(SimpleNamespace):
         from ..graph_read_facts import selections_for
 
         return selections_for(tree, self.project_id, self.state_root_hash, entity_ids)
+
+    @cached_property
+    def origin_selections(self):
+        return _OriginSelections(self)
 
     @cached_property
     def binding_edges(self):

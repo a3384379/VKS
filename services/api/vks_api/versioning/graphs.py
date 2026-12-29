@@ -206,9 +206,11 @@ def graph_workspace(tree, pid, root):
     return bool(root and tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
 
 
-def graph_origin(graphs, s, actor, pid, rid):
+def graph_origin(graphs, s, actor, pid, rid, *, by_entity=False):
     """Load an exact origin, including a named state-root version."""
     analysis, release = graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
+    if by_entity and analysis and getattr(release, "graph_read", False):
+        return analysis, release, release.origin_selections
     choices, _ = graphs.reading.selections(s, analysis, release)
     return analysis, release, choices
 
@@ -468,8 +470,24 @@ def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.
     return receipt
 
 
-def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
+def review_graph_gap_statuses(service, s, actor, pid, aid):
     from ..business_graph_overview import gap_overview
+    from ..graph_read_facts import read_facts
+    from ..reading import review_policy_scope
+
+    # Checklist labels and the expanded response are presentation only.
+    # Keep every authorization, supplement, proof and historical receipt check.
+    reasons, citations, mappings = {}, {}, {}
+    with review_policy_scope(s), read_facts(s, pid, actor=actor, aid=aid):
+        overview = gap_overview(
+            BusinessGraphService(service), actor, pid, None, aid, session=s,
+            invalidation_sink=reasons, citation_sink=citations, assessment_sink=mappings,
+            include_checklist=False, expand_evidence=False,
+        )
+    return overview, reasons, citations, mappings
+
+
+def capture_graph_gap_statuses(service, s, actor, pid, analysis, head, *, review=None):
     from .commits import publish
     from .models import ProjectCommit
     from .state_tree import StateTree
@@ -481,12 +499,8 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
     from ..assessment_inheritance import review_index, review_pins, update_index
 
     index = review_index(tree, pid, root)
-    reasons, citations, mappings, entries = {}, {}, {}, {}
-    from ..reading import review_policy_scope
-
-    with review_policy_scope(s):
-        overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s,
-                                invalidation_sink=reasons, citation_sink=citations, assessment_sink=mappings)
+    entries = {}
+    overview, reasons, citations, mappings = review or review_graph_gap_statuses(service, s, actor, pid, analysis.id)
     changes = {}
     for module in overview.modules:
         ref = tree.find(pid, root, "graphs", module.graph_key)

@@ -253,8 +253,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         outlines = {}
         # A frozen module or comparison needs menu roots and exact cited
         # revisions. Construction still checks the entire selection.
-        scoped_release = bool(index and managed and (graph_keys is not None or not expand_evidence) and not construction
-                              and getattr(release, "graph_read", False))
+        scoped_release = bool(index and managed and not construction and getattr(release, "graph_read", False))
         if scoped_release:
             service = graphs.links.service
             choices = release.selections_for(tree, package_root_ids(service, s, pid))
@@ -495,7 +494,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def source_ids():
             return {str(key) for doc, section, _ in unique_references for key in (doc, section)}
 
-        if batch and full_source_access and pinned and aid and not directory:
+        if batch and full_source_access and pinned and (aid or scoped_release) and not directory:
+            from .graph_gap_materials import references as material_refs
             from .graph_progress_evidence import prepare_reviews
             from .graph_review_sources import required_inputs
 
@@ -503,11 +503,17 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             for plan in plans:
                 if plan.key in pinned:
                     record = pinned[plan.key]
-                    required = required_inputs(record)
-                    proposal, _ = files(record["release_id"], plan.key)
-                    inputs.extend(ref for ref in proposal.graph.evidence if ref.key in required)
+                    if aid:
+                        required = required_inputs(record)
+                        proposal, _ = files(record["release_id"], plan.key)
+                        inputs.extend(ref for ref in proposal.graph.evidence if ref.key in required)
                     inputs.extend(supplement_refs(record))
-            prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids())
+                    if record.get("gap_materials") and (not scene_keys or plan.key in scene_keys):
+                        inputs.extend(material_refs(record))
+            if aid:
+                prepare_reviews(graphs, s, pid, choices, inputs, index, source_ids())
+            elif inputs:
+                prepare_reviews(graphs, s, pid, release.origin_selections, inputs, index, set())
 
         @cache
         def current_sources():
@@ -707,16 +713,17 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 from .graph_review_sources import needs_recheck, resolve_review_refs
 
                 changed = set()
-                selection = partial(snapshot_choices, release_id, release) if scoped_release else None
+                # Supplement equivalence may require every sibling of the
+                # cited block, including chapters not present in the pins.
+                review_choices = release.origin_selections if scoped_release else choices
                 evidence = review_evidence(
-                    graphs, s, actor, pid, choices, record, projection.evidence, changed=changed,
-                    selection=selection,
+                    graphs, s, actor, pid, review_choices, record, projection.evidence, changed=changed,
                 )
                 if current_ids is not None:
                     from .graph_review_sources import proof_evidence
 
                     original_refs = evidence
-                    evidence = proof_evidence(graphs, s, actor, pid, choices, record, evidence)
+                    evidence = proof_evidence(graphs, s, actor, pid, choices, record, evidence, selected_ids=current_ids)
                     if citation_sink is not None:
                         # A restricted reader must not erase unrelated, unobserved
                         # historical pins on this exact graph revision. Frozen reads
@@ -740,7 +747,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         # An automatic snapshot may still carry the previous selection's
                         # pins. Validate both ends against this snapshot, not the live head.
                         evidence.update(resolve_review_refs(
-                            graphs, s, actor, pid, choices, refs, changed=changed, selection=selection,
+                            graphs, s, actor, pid, review_choices, refs, changed=changed,
                         ))
                 pending = supplements.pending_reviews(
                     s, actor, pid, projection.graph, record, choices, lookup=lookup,
@@ -750,6 +757,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 failures = live_checks(
                     graphs, s, actor, pid, projection.graph, record, choices, evidence, gaps,
                     diagnostics=coverage_sink, lookup=lookup, materials=review_materials, collect=summary,
+                    selected_ids=current_ids,
                 ) if aid else {}
                 proofs = proof_map(record)
                 for gap in gaps:

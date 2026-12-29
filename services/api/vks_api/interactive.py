@@ -256,6 +256,10 @@ class InteractiveKnowledgeService:
         # must see changes made earlier in its own transaction.
         if not s.info.get("vks_read_only"):
             return None
+        if root := getattr(choices, "state_root_hash", None):
+            # Only the immutable full mapping has this key. Interning it as
+            # a dict would expand the full project for a single citation.
+            return actor, pid, root
         # Many graph modules have different filters over one identical selection.
         # Intern by exact mapping equality, never by mutable object identity.
         snapshots = s.info.setdefault("vks_selection_keys", [])
@@ -275,9 +279,12 @@ class InteractiveKnowledgeService:
         cache = s.info.setdefault("vks_interactive_rows", {})
         if key is not None and key in cache:
             return list(cache[key])
-        candidates = choices.items()
-        if requested is not None:
-            candidates = [(eid, rid) for eid, rid in candidates if rid in requested]
+        if requested is not None and hasattr(choices, "for_revisions"):
+            candidates = choices.for_revisions(requested)
+        else:
+            candidates = choices.items()
+            if requested is not None:
+                candidates = [(eid, rid) for eid, rid in candidates if rid in requested]
         if wanted == {"document"} and "vks_catalog_documents" in s.info:
             documents = s.info["vks_catalog_documents"]
             candidates = [(eid, rid) for eid, rid in candidates if eid in documents]
@@ -325,6 +332,16 @@ class InteractiveKnowledgeService:
             joined=metadata_only and bool(s.info.get("vks_read_only")) and len(missing) <= 500,
         )
         retained.update({(Revision, r.id): r for r in revisions})
+        if s.info.get("vks_graph_read_facts") and s.info.get("vks_read_only"):
+            # Alignment may have loaded just the old revision metadata. Batch
+            # its owner and source too, before the per-row visibility checks.
+            owners = [
+                row for eid, rid in candidates
+                if (row := retained.get((Revision, rid))) is not None and row.entity_id == eid
+                and ((Entity, eid) not in retained or row.artifact_id and (Artifact, row.artifact_id) not in retained)
+            ]
+            if owners:
+                self.reader.reading.preload(s, owners)
         complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
         result = []
         for eid, rid in candidates:
@@ -941,19 +958,19 @@ class InteractiveKnowledgeService:
 
     def bindings(
         self, actor, pid, aid=None, release_id=None, *, session=None,
-        document_revision_id=None, binding_id=None, prototype_page=None, metadata_only=False,
+        document_revision_id=None, binding_id=None, prototype_page=None, metadata_only=False, section_ids=None,
     ):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
             analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             if binding_id or prototype_page:
                 return self._scoped_bindings(s, actor, pid, analysis, release, choices, binding_id, prototype_page)
-            section_ids = None
             if document_revision_id:
                 documents = self._rows(s, actor, pid, choices, types={"document"}, revision_ids={document_revision_id})
                 if not documents:
                     raise missing()
                 entity, revision = documents[0]
-                section_ids = {row.id for row in self.documents._sections(s, entity, revision, analysis.id)}
+                members = {row.id for row in self.documents._sections(s, entity, revision, analysis.id)}
+                section_ids = members if section_ids is None else members.intersection(section_ids)
             relations = self._binding_relations(s, analysis, release, section_ids=section_ids)
             projected = self._project_bindings(s, actor, pid, choices, relations, metadata_only=metadata_only)
             if document_revision_id:

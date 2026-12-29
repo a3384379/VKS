@@ -33,6 +33,10 @@ def install_endpoint_indexes(connection):
         ON knowledge_release(project_id, created_at DESC, id, analysis_set_id, storage_format, release_no, change_note)""")
     connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_relation_incoming
         ON relation(analysis_set_id, to_revision_id, from_revision_id)""")
+    # Group a workspace's evidence by source without fetching excerpts or
+    # claims. The same prefix locates a chapter's existing prototype proof.
+    connection.exec_driver_sql("""CREATE INDEX IF NOT EXISTS ix_evidence_analysis_artifact
+        ON evidence(analysis_set_id, artifact_id)""")
     # Avoid pulling two content hashes per revision into a cold ownership
     # check. Instance counts only need one small entry per row.
     if not connection.exec_driver_sql(

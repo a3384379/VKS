@@ -118,14 +118,18 @@ def equivalent_chapter(s, doc, target, previous, current, blocks):
 
 
 def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=False, changed=None, allowed_pairs=None,
-                    fragments=None):
+                    fragments=None, selected_ids=None):
     """Prior visibility is required. Recheck scope, membership and visibility at the destination."""
     blocks = question_blocks(graphs, s, actor, pid, choices)
-    selected = set(choices.values())
     from .document_references import _revisions_without_body
 
-    deferred = {str(rid) for ref in visible.values()
-                for rid in (ref.document_revision_id, ref.section_revision_id) if str(rid) not in selected}
+    requested = {str(rid) for ref in visible.values() for rid in (ref.document_revision_id, ref.section_revision_id)}
+    if selected_ids is None:
+        selected_ids = ({rid for _, rid in choices.for_revisions(requested)} if hasattr(choices, "for_revisions")
+                        else set(choices.values()))
+    deferred = requested - selected_ids
+    if not deferred:
+        return {}
     rows = _revisions_without_body(s, deferred)
     current_rows = _revisions_without_body(s, {choices[row.entity_id] for row in rows.values() if row.entity_id in choices})
     section_ids = {str(ref.section_revision_id) for ref in visible.values()}
@@ -135,7 +139,7 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
     candidates = {}
     for key, ref in visible.items():
         did, sid = str(ref.document_revision_id), str(ref.section_revision_id)
-        if did in selected and sid in selected:
+        if did in selected_ids and sid in selected_ids:
             continue
         doc, section = s.get(Revision, did), s.get(Revision, sid)
         if not doc or not section:
@@ -184,7 +188,7 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
     return accepted
 
 
-def resolve_review_refs(graphs, s, actor, pid, choices, refs, *, changed=None, selection=None, allowed_pairs=None):
+def resolve_review_refs(graphs, s, actor, pid, choices, refs, *, changed=None, allowed_pairs=None):
     """Resolve stored review anchors against this workspace or this exact snapshot."""
     from .document_references import _revisions_without_body
 
@@ -197,12 +201,6 @@ def resolve_review_refs(graphs, s, actor, pid, choices, refs, *, changed=None, s
         if by_key.setdefault(ref.key, ref) != ref:
             ambiguous.add(ref.key)
     refs = [v for k, v in by_key.items() if k not in ambiguous]
-    if selection is not None:
-        # Narrow frozen reads load only menu roots. Resolve these identities
-        # from the same immutable root, never from the live workspace.
-        ids = {str(r) for ref in refs for r in (ref.document_revision_id, ref.section_revision_id)}
-        rows = _revisions_without_body(s, ids)
-        choices = selection({row.entity_id for row in rows.values() if row.project_id == pid})
     direct = graphs._evidence(s, actor, pid, choices, refs)
     if allowed_pairs is not None:
         direct = {k: ref for k, ref in direct.items()
@@ -240,10 +238,12 @@ def required_inputs(record):
     return required
 
 
-def proof_evidence(graphs, s, actor, pid, choices, record, visible):
+def proof_evidence(graphs, s, actor, pid, choices, record, visible, *, selected_ids=None):
     """An unchanged section still belongs to the new document only after membership verification."""
     subset = {key: visible[key] for key in required_inputs(record) if key in visible}
-    return visible | aligned_sources(graphs, s, actor, pid, choices, subset, identical_only=True) if subset else visible
+    return visible | aligned_sources(
+        graphs, s, actor, pid, choices, subset, identical_only=True, selected_ids=selected_ids,
+    ) if subset else visible
 
 
 def same_review_input(s, gap, key, old, new, pins, *, equivalent=None):

@@ -16,7 +16,7 @@ from itertools import batched, chain, groupby, repeat
 from operator import itemgetter
 from threading import RLock
 
-from sqlalchemy import Text, case, cast, func, inspect, literal, or_, select
+from sqlalchemy import Text, case, cast, func, inspect, literal, literal_column, or_, select
 from sqlalchemy.orm import Bundle, defer, load_only, undefer
 
 from .read_metrics import stage
@@ -38,6 +38,18 @@ PUBLIC_FIELDS = (
 )
 LEGACY_MODEL_RELATION_PREFIX = "AI 语义候选："
 FULL_RELATION_POLICY = {"requires_source_read": True, "requires_trace_read": True}
+
+
+def iter_analysis_evidence(s, aid):
+    """Keep the original SQLite scan order for a workspace and its clones.
+
+    An index grouping sources changes which rows precede the model's input
+    limit. Callers still have to filter visibility before applying any limit.
+    """
+    query = select(Evidence).where(Evidence.analysis_set_id == aid)
+    if s.bind.dialect.name == "sqlite":
+        query = query.order_by(literal_column("evidence.rowid"))
+    return s.scalars(query)
 
 
 def prototype_surface(s, pid, artifact_id, state):
@@ -146,14 +158,16 @@ def scenario_source_required(s, pid, metadata):
 def review_policy_scope(s):
     """One non-mutating projection within a locked review or snapshot.
 
-    Keep the ancestry in every policy cache key. Never carry loaded rows or
-    decisions across a retry, model call, write or transaction boundary.
+    Never carry loaded rows or decisions across a retry, model call, write
+    or transaction boundary.
     """
-    keys = ("vks_policy_traversal", "vks_review_policy_rows", "vks_review_selection_facts")
+    keys = ("vks_policy_traversal", "vks_review_policy_rows", "vks_review_selection_facts",
+            "vks_draft_witnesses", "vks_relation_policy_records")
     prior = {key: s.info[key] for key in keys if key in s.info}
     try:
         for key in keys:
             s.info[key] = {}
+        s.info["vks_policy_traversal"] = _PolicyWalk(share=True)
         yield
     finally:
         for key in keys:
@@ -279,22 +293,63 @@ def artifact_policy(s, artifact, _active=None):
     return _traverse_policy(s, artifact, _active)
 
 
+class _PolicyWalk:
+    """Reuse a complete branch only if neither traversal guard can change.
+
+    A path through an acyclic branch is at most as long as its set of
+    visited artifacts. Keep the exact ancestry key for truncated, cyclic
+    or large branches, and propagate that restriction to every parent.
+    """
+
+    def __init__(self, *, share):
+        self.paths = {}
+        self.branches = {} if share else None
+        self.visited = None
+
+    def evaluate(self, s, artifact, active):
+        key = artifact.id, active
+        entry = self.paths.get(key)
+        if entry is None and self.branches:
+            candidate = self.branches.get(artifact.id)
+            if candidate:
+                members = candidate[1]
+                if len(members) + len(active) < 64 and members.isdisjoint(active):
+                    entry = candidate
+        if entry is None:
+            parent = self.visited
+            self.visited = {artifact.id} if self.branches is not None and artifact.id not in active else None
+            try:
+                result = _artifact_policy(s, artifact, active or None)
+                members = None
+                if self.visited and len(active) + len(self.visited) < 64:
+                    members = frozenset(self.visited)
+                entry = self.paths[key] = result, members
+                if members and len(self.branches) < 2048:
+                    self.branches[artifact.id] = entry
+            finally:
+                self.visited = parent
+        result, members = entry
+        if self.visited is not None:
+            if members and len(self.visited) < 64:
+                self.visited.update(members)
+            else:
+                self.visited = None
+        return dict(result)
+
+
 def _traverse_policy(s, artifact, _active):
     if artifact is None:
         return _artifact_policy(s, artifact, _active)
-    # One call may traverse the same immutable document through hundreds of
-    # sibling sections. Cache by traversal path to retain cycle/depth guards.
     bucket = "vks_policy_traversal"
-    root = bucket not in s.info
-    cache = s.info.setdefault(bucket, {})
-    key = (artifact.id, frozenset(_active or ()))
+    active = frozenset(_active or ())
+    if bucket in s.info:
+        return s.info[bucket].evaluate(s, artifact, active)
+    share = s.info.get("vks_read_only") and not (s.dirty or s.new or s.deleted)
+    walk = s.info[bucket] = _PolicyWalk(share=share)
     try:
-        if key not in cache:
-            cache[key] = _artifact_policy(s, artifact, _active)
-        return dict(cache[key])
+        return walk.evaluate(s, artifact, active)
     finally:
-        if root:
-            s.info.pop(bucket, None)
+        s.info.pop(bucket, None)
 
 
 def _artifact_policy(s, artifact, _active=None):
@@ -315,7 +370,7 @@ def _artifact_policy(s, artifact, _active=None):
     ):
         from .knowledge import SourceSnapshot
 
-        snapshot = s.get(SourceSnapshot, artifact.snapshot_id)
+        snapshot = _policy_record(s, SourceSnapshot, artifact.snapshot_id, artifact.project_id)
         if snapshot and snapshot.project_id == artifact.project_id and snapshot.source_key.startswith("material."):
             # Earlier material imports retained the exact uploads beside their
             # extracted Markdown without writing the provenance reference. Read
@@ -342,7 +397,7 @@ def _artifact_policy(s, artifact, _active=None):
 
         from .knowledge import SourceSnapshot
 
-        snapshot = s.get(SourceSnapshot, artifact.snapshot_id)
+        snapshot = _policy_record(s, SourceSnapshot, artifact.snapshot_id, artifact.project_id)
         if snapshot and snapshot.source_key in ("charge-offline-handbook", "charge-offline-prototype"):
             members = list(
                 s.scalars(
@@ -837,12 +892,12 @@ class ReadingService:
         self.service = service
 
     @contextmanager
-    def db(self):
+    def db(self, *, bound=None):
         # A bounded preparation batch shares one current read snapshot.
         from .inference_pipeline import READ_SESSION
 
         shared = READ_SESSION.get()
-        if shared is not None and shared[0] is self.service:
+        if bound is None and shared is not None and shared[0] is self.service:
             yield shared[1]
             return
         # Reads do not take the process mutation lock or SQLite's write lock.
@@ -850,10 +905,14 @@ class ReadingService:
         from .owner_snapshot import take
 
         with ExitStack() as lifetime:
-            snapshot = take(self.service)
+            snapshot = take(self.service) if bound is None else None
             if snapshot:
                 lifetime.callback(snapshot.close)
                 session = snapshot.session
+            elif bound is not None:
+                # Closing this short-lived session always rolls back the read
+                # transaction before reusing the connection as a writer.
+                session = lifetime.enter_context(self.service.Session(bind=bound))
             else:
                 session = lifetime.enter_context(self.service.Session.begin())
             from sqlalchemy import event
@@ -2048,7 +2107,10 @@ class ReadingService:
             else {}
         )
         search_metadata = Revision.metadata_json
-        if query is None and s.bind.dialect.name == "sqlite" and kinds and kinds <= {"section", "document"}:
+        documents_only = query is None and s.bind.dialect.name == "sqlite" and bool(kinds) and kinds <= {
+            "section", "document",
+        }
+        if documents_only:
             from sqlalchemy import type_coerce
 
             # Match _search_metadata, without constructing private sidecar
@@ -2084,6 +2146,11 @@ class ReadingService:
                 .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
                 .where(selected)
             )
+            if documents_only:
+                # Keep the revision-ID plan, even if SQLite also has an index
+                # on entity type. Corpus observers need BOTH kinds to validate
+                # membership. Unobserved IDs retain the full embed checks.
+                statement = statement.where(cast(Entity.type, Text).in_(("document", "section")))
             if query is not None:
                 statement = statement.where(
                     Revision.project_id == pid,
@@ -2150,11 +2217,7 @@ class ReadingService:
                 key = case((Entity.type != "document", key))
             # A read transaction retains all ORM identities until it closes.
             # Stream descriptor tuples so inline bytes leave with each batch.
-            descriptor_fields = Bundle(
-                "object_descriptor", ObjectCatalog.hash, ObjectCatalog.state, ObjectCatalog.location,
-                ObjectCatalog.codec, ObjectCatalog.raw_size, ObjectCatalog.stored_size, ObjectCatalog.stored_sha256,
-                ObjectCatalog.storage_generation, ObjectCatalog.inline_data,
-            )
+            descriptor_fields = Bundle("object_descriptor", *ObjectCatalog.read_fields())
             embeds = (func.json_type(Revision.metadata_json, "$.document_embeds")
                       if s.info.get("vks_collect_corpus") else literal(None))
             statement = statement.add_columns(Revision.artifact_id, embeds, descriptor_fields).outerjoin(

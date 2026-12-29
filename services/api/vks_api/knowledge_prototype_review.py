@@ -366,7 +366,7 @@ def carry_explanations(service, s, actor, pid, aid, pairs):
     from .document_embeds import may_have_embeds
     from .explanation_batches import store_bound_explanation
     from .interactive import InteractiveKnowledgeService
-    from .reading import ReadingService, revision_policy
+    from .reading import ReadingService, review_policy_scope, revision_policy
 
     reader = ReadingService(service)
     previous = {}
@@ -387,11 +387,15 @@ def carry_explanations(service, s, actor, pid, aid, pairs):
     if not previous:
         return 0
     links = InteractiveKnowledgeService(service)
-    current = {
-        b["id"]: binding_reference(b) for b in links.bindings(actor, pid, aid, session=s)
-        if not b["excluded"] and b["validity_status"] == "valid"
-        and any(section["revision_id"] in previous for section in b["sections"])
-    }
+    # Select points by the moved chapters, then project *all* citations of each
+    # point. Missing siblings, exclusions and permissions still decide validity.
+    with review_policy_scope(s):
+        candidates = links.bindings(actor, pid, aid, session=s, section_ids=previous.keys(), metadata_only=True)
+        current = {
+            b["id"]: binding_reference(b) for b in candidates
+            if not b["excluded"] and b["validity_status"] == "valid"
+            and any(section["revision_id"] in previous for section in b["sections"])
+        }
     if not current:
         return 0
     caps = readable_capabilities(service, s, actor, pid)

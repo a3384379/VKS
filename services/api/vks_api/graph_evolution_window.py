@@ -120,8 +120,11 @@ def window_step(scan, actor, pid, identity, token, key):
         receipt = scan.service.idem(s, actor, pid, "graph.evolution.window.step", key, {"id": run.id}, claim)
         job_id, run_id = job.id, run.id
     if claimed:
+        from .graph_scan_metrics import measure_scan
+
         try:
-            ScanWorker(scan, pid, run_id, job_id, receipt["attempt"], window=True).prepare()
+            with measure_scan(scan.service, "window", receipt["attempt"]):
+                ScanWorker(scan, pid, run_id, job_id, receipt["attempt"], window=True).prepare()
         finally:
             with scan.service.db() as s:
                 job = s.scalar(select(Job).where(Job.id == job_id).with_for_update())
