@@ -1,7 +1,7 @@
 """Release-scoped prototype references and explicitly captured preview derivatives."""
 
-from contextlib import nullcontext
 from base64 import b64encode
+from contextlib import nullcontext
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Annotated, Literal
@@ -219,7 +219,8 @@ class PrototypePreviews:
             *self.reader.reading.permissions(s, actor, pid),
         )
 
-    def _html_pages(self, s, actor, pid, choices, package_id=None, *, package_key=None):
+    def _html_pages(self, s, actor, pid, choices, package_id=None, *, package_key=None, shared_targets=None,
+                    page_ref=None):
         indexes = s.info.setdefault("vks_prototype_page_indexes", {}) if s.info.get("vks_read_only") else {}
         packages = sorted(
             self.links._packages(s, actor, pid, choices, kind="prototype", package_id=package_id),
@@ -235,8 +236,26 @@ class PrototypePreviews:
             )
             if identity not in indexes:
                 indexes[identity] = self._registered_pages(s, package)
-            for page in indexes[identity]:
-                yield PreviewTarget(package, dict(page, frame_path=list(page["frame_path"])), None)
+            pages = indexes[identity]
+            if page_ref is not None:
+                # A menu lookup needs only its matching registered pages. Keep
+                # duplicates and never populate a package-wide cache with a subset.
+                yield from self._page_targets(package, (p for p in pages if p["page_ref"] == page_ref))
+            elif shared_targets is not None and s.info.get("vks_read_only"):
+                # Caller-local and read-only. Package discovery and visibility
+                # checks above always run against the requested selection.
+                previous = shared_targets.get(identity)
+                if previous is None or previous[0] != package:
+                    previous = package, tuple(self._page_targets(package, pages))
+                    shared_targets[identity] = previous
+                yield from previous[1]
+            else:
+                yield from self._page_targets(package, pages)
+
+    @staticmethod
+    def _page_targets(package, pages):
+        for page in pages:
+            yield PreviewTarget(package, dict(page, frame_path=list(page["frame_path"])), None)
 
     def _registered_pages(self, s, package):
         from .bulk_association import inventory

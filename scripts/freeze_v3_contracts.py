@@ -4,9 +4,10 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, TypeAdapter, create_model
 
 if __package__:
     from .freeze_v2_contracts import ROOT, document
@@ -15,12 +16,23 @@ else:
 
 
 def mcp_document():
-    from vks_api.business_graph_authoring import GraphAuthoringContext, GraphAuthoringRead, GraphAuthoringSave, GraphPatchReceipt
-    from vks_api.business_graph_contracts import GraphDigest, GraphGapOverview, GraphKey
+    from vks_api.business_graph_authoring import (
+        GraphAuthoringContext,
+        GraphAuthoringRead,
+        GraphAuthoringSave,
+        GraphPatchReceipt,
+    )
+    from vks_api.business_graph_contracts import (
+        GraphDigest,
+        GraphGapOverview,
+        GraphGapOverviewItem,
+        GraphGapOverviewModule,
+        GraphKey,
+        GraphRecord,
+    )
     from vks_api.business_graph_generation import GraphGenerationScope
     from vks_api.business_graph_supplements import GraphSupplementResult, InlineGraphSupplementRequest
     from vks_api.graph_gap_review import EvidenceSubmission, GapQuery, GapReview
-    from vks_api.business_graph_contracts import GraphGapOverviewItem
     from vks_api.graph_inspection import Inspection, InspectionInput
     from vks_api.interactive import InteractiveBinding
     from vks_api.interactive_ai import AssistanceInput
@@ -31,9 +43,9 @@ def mcp_document():
         DocumentWrite,
         FilteredWorkspaceDocuments,
         LegacyDocument,
+        QueryPage,
         ToolContext,
         WorkspaceDocumentList,
-        QueryPage,
         WorkspaceExport,
     )
     from vks_api.prototype_contracts import PrototypeBindingResult, PrototypeContext, PrototypeEnvelope
@@ -106,15 +118,47 @@ def mcp_document():
             },
         }
 
+    # The review projection uses the same required fields, enums, formats and
+    # defaults as the full records for every field it exposes.
+    def subset(model, *fields):
+        return {key: (model.model_fields[key].annotation, model.model_fields[key]) for key in fields}
+
+    review_gap = create_model(
+        "ReviewIndexGap", __base__=GraphRecord,
+        **subset(GraphGapOverviewItem, "key", "gap_id", "question", "status", "assessment_state", "review_reason",
+                 "review_hold", "review_operation_id", "recovery_reason", "auto_updated"),
+    )
+    review_module = create_model(
+        "ReviewIndexModule", __base__=GraphRecord, gaps=(list[review_gap], ...),
+        **subset(GraphGapOverviewModule, "graph_key", "module_label", "has_graph", "release_id", "release_no",
+                 "source_release_id", "source_release_no", "checklist_release_id", "checklist_release_no",
+                 "dependency_status", "workspace_check"),
+    )
+    review_index = create_model(
+        "GraphReviewIndex", __base__=GraphGapOverview, view=(Literal["review"], ...), modules=(list[review_module], ...),
+    )
+    unchanged = create_model(
+        "GraphOverviewUnchanged", __base__=GraphRecord, unchanged=(Literal[True], ...),
+        analysis_set_id=(UUID, ...), graph_read_digest=(GraphDigest, ...),
+    )
+
     graph_overview = tool(
         "list_business_graphs",
         "查找关联图谱和资料缺口",
-        "用 analysis_set_id 查询工作区图谱和当前缺口。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。",
+        "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。",
         GraphGenerationScope,
-        result=GraphGapOverview,
+        result=GraphGapOverview | review_index | unchanged,
+    )
+    graph_overview["description"] += (
+        "复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。"
+        "重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。"
     )
     overview_scope = graph_overview["inputSchema"]
-    overview_scope["properties"].update(analysis_set_id=uuid, release_id=uuid)
+    overview_scope["properties"].update(analysis_set_id=uuid, release_id=uuid, view={"type": "string", "enum": ["full", "review"]})
+    overview_scope["properties"]["if_graph_digest"] = {
+        **TypeAdapter(GraphDigest).json_schema(), "minLength": 64, "maxLength": 64,
+    }
+    overview_scope["dependentRequired"] = {"if_graph_digest": ["analysis_set_id"]}
     overview_scope["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
 
     diagnostics = [

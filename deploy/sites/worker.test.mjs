@@ -1,10 +1,70 @@
 import assert from "node:assert/strict";
-import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gzipSync } from "node:zlib";
 import { test } from "node:test";
-import worker, { createStudioWorker, isStudioApi } from "./worker.mjs";
+import worker, { createStudioWorker, isStudioApi, singleRpcType, spacedRpcType } from "./worker.mjs";
 
 const site = "https://studio.chatgpt.site";
 const user = { "oai-authenticated-user-id": "site-owner" };
+
+test("negotiates lossless MCP transport only with the Mac, and accepts older gateways", async context => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const plain = Buffer.from('{"jsonrpc":"2.0","id":9007199254740993,"result":{"data":"' + "甲乙🚗".repeat(2048) + '"}}');
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 12, method: "tools/list" });
+  const request = path => new Request(site + path, {
+    method: "POST", headers: { ...user, "X-VKS-MCP-Encoding": "forged" }, body,
+  });
+  let packed = true;
+  context.mock.method(globalThis, "fetch", async (_, options) => {
+    if (options.headers.has("x-vks-mcp-encoding") && packed) {
+      assert.equal(options.headers.get("x-vks-mcp-encoding"), "gzip");
+      return new Response(gzipSync(plain), { headers: {
+        "content-type": "application/vnd.vks.mcp-gzip", "x-vks-mcp-size": String(plain.length),
+      } });
+    }
+    return new Response(plain, { headers: { "content-type": "application/json" } });
+  });
+  for (const path of ["/mcp", "/vks-mcp", "/mcp"]) {
+    const response = await worker.fetch(request(path), env);
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal(response.headers.get("x-vks-mcp-size"), null);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), plain);
+    if (path === "/vks-mcp") packed = false;
+  }
+  assert.deepEqual(globalThis.fetch.mock.calls.map(c => c.arguments[1].headers.get("x-vks-mcp-encoding")),
+    ["gzip", null, "gzip"]);
+});
+
+test("truncated, wrongly sized and invalid compressed replies only fail over for safe calls", async context => {
+  const env = { VKS_MAC_GATEWAY: "https://one.example", VKS_MAC_GATEWAY_FALLBACK: "https://two.example",
+    VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const success = JSON.stringify({ jsonrpc: "2.0", id: 3, result: { value: true } });
+  const complete = gzipSync(success);
+  let broken;
+  let calls;
+  context.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push([url.hostname, Buffer.from(options.body).toString()]);
+    if (url.hostname === "two.example") return new Response(success);
+    return new Response(broken[0], { headers: {
+      "content-type": "application/vnd.vks.mcp-gzip", "x-vks-mcp-size": String(broken[1]),
+    } });
+  });
+  for (broken of [[complete.slice(0, -5), success.length], [complete, success.length + 1],
+    [complete, success.length - 1], [complete, 2 ** 30], [gzipSync("{"), 1]]) {
+    for (const name of ["list_business_graphs", "submit_business_graph_gap_evidence"]) {
+      calls = [];
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name } });
+      const response = await worker.fetch(new Request(site + "/mcp", { method: "POST", headers: user, body }), env);
+      if (name === "list_business_graphs") {
+        assert.equal(await response.text(), success);
+        assert.deepEqual(calls, [["one.example", body], ["two.example", body]]);
+      } else {
+        assert.equal((await response.json()).result.isError, true);
+        assert.deepEqual(calls, [["one.example", body]]);
+      }
+    }
+  }
+});
 
 test("passes precompressed prototype entry bytes to the browser as Brotli", async (context) => {
   const plain = Buffer.from("prototype entry fixture");
@@ -522,14 +582,307 @@ const routes = {
   VKS_MAC_GATEWAY_FALLBACK: "https://backup.example",
   VKS_SITES_GATEWAY_TOKEN: "fixture-token",
 };
-const requestTool = (name, args, signal) => worker.fetch(new Request(site + "/mcp", {
+const requestTool = (name, args, signal, instance = worker, env = routes) => instance.fetch(new Request(site + "/mcp", {
   method: "POST", signal,
   headers: {...user, "oai-authenticated-user-email": "owner@example.test", "Content-Type": "application/json"},
   body: JSON.stringify({jsonrpc: "2.0", id: 9, method: "tools/call", params: {
     name, arguments: {project_id: "project", analysis_set_id: "scope", ...args},
   }}),
-}), routes);
+}), env);
 const operation = "70863082-ea83-4f94-87e8-0a015848b708";
+
+test("healthy standby is preferred briefly for reads on this pair only, without replaying writes", async context => {
+  const instance = createStudioWorker();
+  const calls = [];
+  const read = (env = routes) => requestTool("list_business_graphs", {}, undefined, instance, env);
+  context.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  context.mock.method(globalThis, "fetch", async url => {
+    calls.push(url.hostname);
+    if (url.hostname === "primary.example") return new Response(null, { status: 530 });
+    return Response.json({jsonrpc: "2.0", id: 9, result: {isError: false, structuredContent: {count: calls.length}}});
+  });
+  await read();
+  const reply = await (await read()).json();
+  assert.equal(reply.result.structuredContent.count, 3);
+  await requestTool("open_workspace", {}, undefined, instance);
+  await requestTool("save_workspace_document", {}, undefined, instance);
+  await read({ ...routes, VKS_MAC_GATEWAY: "https://new.example" });
+  context.mock.timers.tick(29999);
+  await read();
+  context.mock.timers.tick(1);
+  await read();
+  assert.deepEqual(calls.map(x => x.split(".")[0]), [
+    "primary", "backup", "backup", "primary", "primary", "new", "backup", "primary", "backup",
+  ]);
+});
+
+test("a failed preferred route returns to primary once and invalid results never train routing", async context => {
+  const instance = createStudioWorker();
+  const calls = [];
+  const read = () => requestTool("get_business_graph_gap", {}, undefined, instance);
+  context.mock.method(globalThis, "fetch", async url => {
+    calls.push(url.hostname);
+    if ([1, 3, 5].includes(calls.length)) throw new Error("disconnected");
+    if (calls.length === 7) return new Response(null, { status: 502 });
+    return Response.json({jsonrpc: "2.0", id: calls.length === 2 ? 10 : 9,
+      result: {isError: calls.length === 4, structuredContent: {}}});
+  });
+  for (let i = 0; i < 5; i++) await read();
+  assert.deepEqual(calls.map(x => x.split(".")[0]), [
+    "primary", "backup", "primary", "backup", "primary", "backup", "backup", "primary", "primary",
+  ]);
+});
+
+test("the Worker restores the public MCP result and removes private transport headers", async context => {
+  const data = { data: { body: "引文\n😀".repeat(4096) }, meta: { request_id: "test" } };
+  const envelope = { jsonrpc: "2.0", id: 9, result: { structuredContent: data, isError: false } };
+  const expected = JSON.stringify({ ...envelope, result: {
+    content: [{ type: "text", text: JSON.stringify(data) }], ...envelope.result,
+  } });
+  const body = Buffer.from(JSON.stringify(envelope));
+  let size = Buffer.byteLength(expected);
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.headers.get("x-vks-mcp-layout"), "structured-v2");
+    if (url.hostname === "backup.example") return Response.json({ ok: "backup" });
+    return new Response(gzipSync(body), { headers: { "content-type": singleRpcType,
+      "x-vks-mcp-size": String(body.length), "x-vks-mcp-full-size": String(size) } });
+  });
+  const reply = await requestTool("list_business_graphs", {});
+  assert.equal(await reply.text(), expected);
+  assert.equal(reply.headers.get("content-type"), "application/json");
+  for (const name of ["x-vks-mcp-size", "x-vks-mcp-full-size", "content-encoding", "content-length"]) {
+    assert.equal(reply.headers.get(name), null);
+  }
+  size++;
+  assert.equal((await (await requestTool("list_business_graphs", {})).json()).ok, "backup");
+});
+
+test("spaced Python text keeps literal delimiters, escapes and Unicode in a restored read", async context => {
+  const quote = '引文, : "a,b": 🚗\\\n'.repeat(3000);
+  const key = 'a":b,c\\';
+  const data = { [key]: [quote, true, 0, null, { child: [] }], end: {} };
+  const text = '{' + JSON.stringify(key) + ': [' + JSON.stringify(quote) + ', true, 0, null, {"child": []}], "end": {}}';
+  const envelope = { jsonrpc: "2.0", id: 9, result: { structuredContent: data, isError: false } };
+  const full = JSON.stringify({ ...envelope, result: { content: [{ type: "text", text }], ...envelope.result } });
+  const raw = Buffer.from(JSON.stringify(envelope));
+  let original = Buffer.byteLength(full);
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.hostname === "backup.example") return Response.json({ recovered: true });
+    assert.equal(init.headers.get("x-vks-mcp-layout"), "structured-v2");
+    return new Response(gzipSync(raw), { headers: { "content-type": spacedRpcType,
+      "x-vks-mcp-size": String(raw.length), "x-vks-mcp-full-size": String(original) } });
+  });
+  const reply = await requestTool("list_business_graphs", {});
+  assert.equal(reply.headers.get("content-type"), "application/json");
+  assert.equal(reply.headers.get("x-vks-mcp-full-size"), null);
+  assert.equal(await reply.text(), full);
+  original--;
+  assert.equal((await (await requestTool("list_business_graphs", {})).json()).recovered, true);
+});
+
+test("an unresponsive primary switches at the header deadline and a late reply is discarded", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  let finish, signal, released = false;
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url.hostname, new TextDecoder().decode(init.body)]);
+    if (url.hostname === "backup.example") return Response.json({ recovered: true });
+    signal = init.signal;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const first = requestTool("get_business_graph_gap", {});
+  await new Promise(resolve => setImmediate(resolve));
+  context.mock.timers.tick(7999);
+  assert.equal(signal.aborted, false);
+  context.mock.timers.tick(1);
+  assert.equal((await (await first).json()).recovered, true);
+  assert.equal(signal.aborted, true);
+  finish(new Response(new ReadableStream({ cancel() { released = true; } })));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(released, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][1], calls[1][1]);
+});
+
+for (const mode of ["working", "stalled", "mismatch", "offline", "cancel"]) {
+  test("slow graph read confirms only its own active attempt: " + mode, async context => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const caller = new AbortController();
+    let finish, attempt, probe, backup = 0, primary = 0;
+    context.mock.method(globalThis, "fetch", async (url, init) => {
+      if (init.method === "HEAD") {
+        probe = { url, init };
+        if (mode === "offline") throw new Error("no gateway");
+        return new Response(null, {status: 204, headers: {
+          "X-VKS-MCP-Active": mode === "mismatch" ? "unrelated" : attempt,
+        }});
+      }
+      if (url.hostname === "backup.example") {
+        backup++;
+        assert.equal(init.headers.has("x-vks-mcp-attempt"), false);
+        return Response.json({ result: "recovered" });
+      }
+      primary++;
+      attempt = init.headers.get("x-vks-mcp-attempt");
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const first = requestTool("list_business_graphs", {}, caller.signal, createStudioWorker());
+    const next = () => new Promise(resolve => setImmediate(resolve));
+    await next();
+    context.mock.timers.tick(3999);
+    assert.equal(probe, undefined);
+    context.mock.timers.tick(1);
+    await next();
+    assert.match(attempt, /^[a-f0-9-]{36}$/);
+    assert.equal(probe.url.href, "https://primary.example/mcp");
+    assert.equal(probe.init.body, undefined);
+    assert.equal(probe.init.redirect, "manual");
+    assert.deepEqual([...probe.init.headers.keys()].sort(),
+      ["x-vks-mcp-attempt", "x-vks-sites-gateway", "x-vks-sites-origin"]);
+    assert.equal(probe.init.headers.get("x-vks-mcp-attempt"), attempt);
+    if (mode === "cancel") caller.abort();
+    context.mock.timers.tick(4000);
+    await next();
+    assert.equal(primary, 1);
+    if (mode === "working" || mode === "stalled") {
+      context.mock.timers.tick(7999);
+      await next();
+      assert.equal(backup, 0);
+      if (mode === "working") finish(Response.json({result: "original"}));
+      else context.mock.timers.tick(1);
+    }
+    const result = (await (await first).json()).result;
+    if (mode === "cancel") assert.equal(result.isError, true);
+    else assert.equal(result, mode === "working" ? "original" : "recovered");
+    assert.equal(backup, ["cancel", "working"].includes(mode) ? 0 : 1);
+    assert.equal(probe.init.signal.aborted, true);
+  });
+}
+
+test("slow headers never trigger a second write, assessment or single-route request", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let finish, requests = 0;
+  context.mock.method(globalThis, "fetch", async (_, init) => {
+    requests++;
+    if (JSON.parse(new TextDecoder().decode(init.body)).params.name !== "list_business_graphs") {
+      assert.equal(init.headers.has("x-vks-mcp-layout"), false);
+    }
+    return new Promise(resolve => { finish = resolve; });
+  });
+  for (const name of ["save_business_graph", "reassess_business_graph_gaps", "list_business_graphs"]) {
+    requests = 0;
+    const pending = name === "list_business_graphs" ? worker.fetch(new Request(site + "/mcp", {
+      method: "POST", headers: user, body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name } }),
+    }), { ...routes, VKS_MAC_GATEWAY_FALLBACK: undefined }) : requestTool(name, { operation_id: operation });
+    await new Promise(resolve => setImmediate(resolve));
+    context.mock.timers.tick(60000);
+    finish(Response.json({ result: "original" }));
+    assert.equal((await (await pending).json()).result, "original");
+    assert.equal(requests, 1);
+  }
+});
+
+test("a stalled packed read switches once after headers, never on caller cancellation", async context => {
+  const attempts = [];
+  let releases = 0;
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    attempts.push([url.hostname, new TextDecoder().decode(init.body)]);
+    if (url.hostname === "backup.example") return Response.json({ result: "recovered" });
+    return new Response(new ReadableStream({ cancel() { releases++; } }), {
+      headers: { "content-type": "application/vnd.vks.mcp-gzip", "x-vks-mcp-size": "2400000" },
+    });
+  });
+  const first = requestTool("list_business_graphs", { view: "review" });
+  await new Promise(resolve => setImmediate(resolve));
+  context.mock.timers.tick(5999);
+  assert.equal(attempts.length, 1);
+  context.mock.timers.tick(1);
+  assert.equal((await (await first).json()).result, "recovered");
+  assert.deepEqual(attempts.map(x => x[0]), ["primary.example", "backup.example"]);
+  assert.equal(attempts[0][1], attempts[1][1]);
+  const caller = new AbortController();
+  const second = requestTool("get_business_graph_gap", {}, caller.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  caller.abort();
+  context.mock.timers.tick(12000);
+  assert.equal((await (await second).json()).result.isError, true);
+  assert.equal(attempts.length, 3);
+  // pipeThrough propagates cancellation upstream asynchronously.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releases, 2);
+});
+
+test("a plain JSON read can progress past the idle limit but cannot stall indefinitely", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let stream;
+  context.mock.method(globalThis, "fetch", async url => {
+    if (url.hostname === "backup.example") return Response.json({ ok: "backup" });
+    return new Response(new ReadableStream({ start(controller) { stream = controller; } }));
+  });
+  const next = () => new Promise(resolve => setImmediate(resolve));
+  const pending = requestTool("get_workspace_document", {});
+  await next();
+  context.mock.timers.tick(5000);
+  stream.enqueue(Buffer.from('{"ok":'));
+  await next();
+  context.mock.timers.tick(5000);
+  stream.enqueue(Buffer.from('true}'));
+  stream.close();
+  assert.equal((await (await pending).json()).ok, true);
+  const stuck = requestTool("get_workspace_document", {});
+  await next();
+  context.mock.timers.tick(6000);
+  assert.equal((await (await stuck).json()).ok, "backup");
+  const trickle = requestTool("get_workspace_document", {});
+  await next();
+  for (let i = 0; i < 2; i++) {
+    context.mock.timers.tick(5000);
+    stream.enqueue(Buffer.from(" "));
+    await next();
+  }
+  context.mock.timers.tick(2000);
+  assert.equal((await (await trickle).json()).ok, "backup");
+});
+
+test("read timing reports only route, layout and durations, without credentials or business fields", async context => {
+  const entries = [];
+  context.mock.method(console, "info", (...args) => entries.push(args));
+  context.mock.method(globalThis, "fetch", async () => Response.json({ result: "private material" }));
+  const request = () => new Request(site + "/mcp", {
+    method: "POST", headers: { ...user, "oai-authenticated-user-email": "owner@example.test" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: "private-id", method: "tools/call", params: {
+      name: "list_business_graphs", arguments: { project_id: "private-project" },
+    } }),
+  });
+  await worker.fetch(request(), routes);
+  assert.equal(entries.length, 0);
+  await worker.fetch(request(), { ...routes, VKS_MCP_TIMINGS: "1" });
+  assert.equal(entries.length, 1);
+  const [label, row] = entries[0];
+  assert.equal(label, "VKS MCP read");
+  assert.deepEqual(Object.keys(row).sort(), ["body_end_ms", "elapsed_ms", "first_chunk_ms", "headers_ms", "layout", "route"]);
+  assert.equal(row.layout, "plain");
+  assert.equal(row.route, "primary");
+  assert.ok(row.headers_ms <= row.first_chunk_ms && row.first_chunk_ms <= row.body_end_ms && row.body_end_ms <= row.elapsed_ms);
+});
+
+test("a slow packed write waits for the original receipt", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let stream;
+  const reply = JSON.stringify({ jsonrpc: "2.0", id: 9, result: { saved: true } });
+  context.mock.method(globalThis, "fetch", async () => new Response(
+    new ReadableStream({ start(controller) { stream = controller; } }),
+    { headers: { "content-type": "application/vnd.vks.mcp-gzip", "x-vks-mcp-size": String(reply.length) } },
+  ));
+  const first = requestTool("save_business_graph", {});
+  await new Promise(resolve => setImmediate(resolve));
+  context.mock.timers.tick(60000);
+  stream.enqueue(gzipSync(reply));
+  stream.close();
+  assert.equal(await (await first).text(), reply);
+  assert.equal(globalThis.fetch.mock.calls.length, 1);
+});
 
 for (const name of ["save_workspace_document", "save_workspace_snapshot", "reassess_business_graph_gaps"]) {
   for (const loss of ["before", "after", "truncated", "offline"]) {

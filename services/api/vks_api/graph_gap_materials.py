@@ -195,5 +195,8 @@ def step_candidates(graphs, s, actor, pid, form, gap):
     analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=str(form.analysis_set_id), graph=True)
     choices, _ = graphs.reading.selections(s, analysis, None)
     visible = graphs._evidence(s, actor, pid, choices, refs)
-    return [r.key for r in reversed(refs) if r.key in visible and r.claim.strip()
-            and (s.get(Revision, str(r.section_revision_id)).content or "").count(r.claim) == 1]
+    candidates = [r for r in reversed(refs) if r.key in visible and r.claim.strip()]
+    if len(candidates) > 1 and s.info.get("vks_read_only"):
+        chapters = graphs.reading.revision_rows(s, (str(r.section_revision_id) for r in candidates))
+        graphs.reading.preload_document_bodies(s, chapters)
+    return [r.key for r in candidates if (s.get(Revision, str(r.section_revision_id)).content or "").count(r.claim) == 1]

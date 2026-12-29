@@ -3575,7 +3575,7 @@
     {
       "name": "list_business_graphs",
       "title": "查找关联图谱和资料缺口",
-      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。",
+      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3590,6 +3590,19 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "full",
+              "review"
+            ]
+          },
+          "if_graph_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
           }
         },
         "title": "GraphGenerationScope",
@@ -3597,6 +3610,11 @@
         "required": [
           "project_id"
         ],
+        "dependentRequired": {
+          "if_graph_digest": [
+            "analysis_set_id"
+          ]
+        },
         "oneOf": [
           {
             "required": [
@@ -4682,6 +4700,165 @@
             "title": "GraphMenuGroup",
             "type": "object"
           },
+          "GraphOverviewUnchanged": {
+            "additionalProperties": false,
+            "properties": {
+              "unchanged": {
+                "const": true,
+                "title": "Unchanged",
+                "type": "boolean"
+              },
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "graph_read_digest": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Graph Read Digest",
+                "type": "string"
+              }
+            },
+            "required": [
+              "unchanged",
+              "analysis_set_id",
+              "graph_read_digest"
+            ],
+            "title": "GraphOverviewUnchanged",
+            "type": "object"
+          },
+          "GraphReviewIndex": {
+            "additionalProperties": false,
+            "properties": {
+              "operation_status": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Operation Status"
+              },
+              "versioned": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Versioned"
+              },
+              "can_analyze": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Can Analyze"
+              },
+              "can_replay": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Can Replay"
+              },
+              "analysis_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analysis Set Id"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Id"
+              },
+              "release_no": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release No"
+              },
+              "module_count": {
+                "title": "Module Count",
+                "type": "integer"
+              },
+              "available_count": {
+                "title": "Available Count",
+                "type": "integer"
+              },
+              "gap_count": {
+                "title": "Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "modules": {
+                "items": {
+                  "$ref": "#/$defs/ReviewIndexModule"
+                },
+                "title": "Modules",
+                "type": "array"
+              },
+              "view": {
+                "const": "review",
+                "title": "View",
+                "type": "string"
+              }
+            },
+            "required": [
+              "module_count",
+              "available_count",
+              "gap_count",
+              "closed_gap_count",
+              "modules",
+              "view"
+            ],
+            "title": "GraphReviewIndex",
+            "type": "object"
+          },
           "GraphReviewReceipt": {
             "additionalProperties": false,
             "properties": {
@@ -5308,6 +5485,284 @@
             "title": "ReviewEvent",
             "type": "object"
           },
+          "ReviewIndexGap": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "gap_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Gap Id"
+              },
+              "question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Question",
+                "type": "string"
+              },
+              "status": {
+                "default": "未补资料",
+                "enum": [
+                  "未补资料",
+                  "待验证",
+                  "待补资料",
+                  "已核实"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "assessment_state": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphAssessmentState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "scope_changed",
+                      "proof_changed",
+                      "missing_answer",
+                      "conflicting_proofs",
+                      "undetermined"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Reason"
+              },
+              "review_hold": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "inflight",
+                      "uncertain_send",
+                      "unknown_scope"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Hold"
+              },
+              "review_operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Operation Id"
+              },
+              "recovery_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "later_receipt",
+                      "order_unproven"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Recovery Reason"
+              },
+              "auto_updated": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Auto Updated"
+              }
+            },
+            "required": [
+              "key",
+              "question"
+            ],
+            "title": "ReviewIndexGap",
+            "type": "object"
+          },
+          "ReviewIndexModule": {
+            "additionalProperties": false,
+            "properties": {
+              "gaps": {
+                "items": {
+                  "$ref": "#/$defs/ReviewIndexGap"
+                },
+                "title": "Gaps",
+                "type": "array"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "module_label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Module Label",
+                "type": "string"
+              },
+              "has_graph": {
+                "title": "Has Graph",
+                "type": "boolean"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Id"
+              },
+              "release_no": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release No"
+              },
+              "source_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Release Id"
+              },
+              "source_release_no": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Release No"
+              },
+              "checklist_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Checklist Release Id"
+              },
+              "checklist_release_no": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Checklist Release No"
+              },
+              "dependency_status": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "current",
+                      "changed",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Dependency Status"
+              },
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "gaps",
+              "graph_key",
+              "module_label",
+              "has_graph"
+            ],
+            "title": "ReviewIndexModule",
+            "type": "object"
+          },
           "VerdictComparison": {
             "additionalProperties": false,
             "properties": {
@@ -5428,7 +5883,18 @@
         },
         "properties": {
           "data": {
-            "$ref": "#/$defs/GraphGapOverview"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GraphGapOverview"
+              },
+              {
+                "$ref": "#/$defs/GraphReviewIndex"
+              },
+              {
+                "$ref": "#/$defs/GraphOverviewUnchanged"
+              }
+            ],
+            "title": "Data"
           },
           "meta": {
             "additionalProperties": true,
@@ -5440,7 +5906,7 @@
           "data",
           "meta"
         ],
-        "title": "PrototypeEnvelope[GraphGapOverview]",
+        "title": "PrototypeEnvelope[Union[GraphGapOverview, GraphReviewIndex, GraphOverviewUnchanged]]",
         "type": "object"
       },
       "annotations": {

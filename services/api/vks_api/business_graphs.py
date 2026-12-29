@@ -42,7 +42,7 @@ from .business_graph_contracts import (
     walk,
 )
 from .graph_read_facts import read_facts
-from .models import Analysis, Release, Revision
+from .models import Analysis, Release, Revision, document_structure
 from .owner_snapshot import graph_snapshot as graph_read_snapshot
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_previews import PrototypePreviews
@@ -460,14 +460,9 @@ class BusinessGraphService:
             raise ValueError("VKS_BUSINESS_GRAPH_DIR 需要绝对路径")
 
     def _menu_page(self, s, actor, pid, choices, menu):
-        return next(
-            (
-                row
-                for row in self.previews._html_pages(s, actor, pid, choices, package_key=str(menu.package_key))
-                if row.page["page_ref"] == menu.page_ref
-            ),
-            None,
-        )
+        return next(self.previews._html_pages(
+            s, actor, pid, choices, package_key=str(menu.package_key), page_ref=menu.page_ref,
+        ), None)
 
     def _evidence(self, s, actor, pid, choices, refs):
         ids = {str(key) for row in refs for key in (row.document_revision_id, row.section_revision_id)}
@@ -488,7 +483,7 @@ class BusinessGraphService:
 
     def _project_evidence(self, s, candidates, refs):
         rows = {revision.id: (entity, revision) for entity, revision in candidates
-                if revision.metadata_json.get("status") != "removed"}
+                if document_structure(revision).get("status") != "removed"}
         wanted = defaultdict(set)
         for ref in refs:
             did, rid = str(ref.document_revision_id), str(ref.section_revision_id)

@@ -4,7 +4,7 @@ import re
 
 from sqlalchemy import select
 
-from .models import Entity, Revision
+from .models import Entity, Revision, document_structure
 
 GRAPH_MATERIAL = "graph_supplement"
 GRAPH_MATERIAL_KEY = "material.graph-supplements"
@@ -13,7 +13,7 @@ LEGACY_PATH = re.compile(r"(?:documents/)?graph-supplements/([0-9a-f]{24})/")
 
 
 def graph_evidence(revision):
-    meta = revision.metadata_json
+    meta = document_structure(revision)
     # Large review batches defer the locator column. Only legacy material
     # without a declared path needs to load it.
     return graph_evidence_fields(meta, None if meta.get("material_path") else revision.locator)

@@ -7,7 +7,7 @@ from uuid import UUID
 from .business_graph_contracts import GraphEvidenceInput
 from .graph_evolution_repairs import same_citation_context, unique_passage
 from .graph_material import graph_evidence
-from .models import Revision
+from .models import Revision, document_structure
 
 
 def anchor_key(gap, key):
@@ -24,7 +24,7 @@ def same_scope(doc, target, previous, current):
             or current.project_id != doc.project_id or doc.entity_id != target.entity_id
             or previous.entity_id != current.entity_id or previous.name != current.name
             or not previous.content or not current.content
-            or any(getattr(row, "metadata_json", {}).get("status") == "removed" for row in (doc, target, previous, current))):
+            or any(document_structure(row).get("status") == "removed" for row in (doc, target, previous, current))):
         return False
     if previous.id == current.id:
         return doc.name == target.name
@@ -136,19 +136,26 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
     section_ids.update(choices[r.entity_id] for r in rows.values() if r.id in section_ids and r.entity_id in choices)
     graphs.reading.preload_document_bodies(s, (r for r in (*rows.values(), *current_rows.values())
                                                if r.project_id == pid and r.id in section_ids))
+    # Keep the already loaded pairs together. One endpoint may still be
+    # selected and therefore absent from both batches.
+    loaded = rows | current_rows if s.info.get("vks_read_only") else {}
+
+    def revision(rid):
+        return loaded.get(rid) or s.get(Revision, rid)
+
     candidates = {}
     for key, ref in visible.items():
         did, sid = str(ref.document_revision_id), str(ref.section_revision_id)
         if did in selected_ids and sid in selected_ids:
             continue
-        doc, section = s.get(Revision, did), s.get(Revision, sid)
+        doc, section = revision(did), revision(sid)
         if not doc or not section:
             continue
         current_doc = choices.get(doc.entity_id)
         current_section = choices.get(section.entity_id)
         if not current_doc or not current_section or (allowed_pairs is not None and (current_doc, current_section) not in allowed_pairs):
             continue
-        latest = s.get(Revision, current_section)
+        latest = revision(current_section)
         if not latest or latest.project_id != pid:
             continue
         candidates[key] = GraphEvidenceInput(
@@ -160,18 +167,19 @@ def aligned_sources(graphs, s, actor, pid, choices, visible, *, identical_only=F
     accepted = {}
     for key, ref in graphs._evidence(s, actor, pid, choices, candidates.values()).items():
         old = visible[key]
-        previous, current = (s.get(Revision, str(item.section_revision_id)) for item in (old, ref))
-        doc, target = (s.get(Revision, str(item.document_revision_id)) for item in (old, ref))
+        previous, current = (revision(str(item.section_revision_id)) for item in (old, ref))
+        doc, target = (revision(str(item.document_revision_id)) for item in (old, ref))
         # Local paragraph equality cannot override changed applicability,
         # heading ancestry or a removed document. Both refs passed _evidence.
         if changed is not None:
             # Both endpoints are authorized members. This is a recheck signal,
             # never permission to use the prior quote as current evidence.
             changed.add(key)
-        if not same_scope(doc, target, previous, current):
-            continue
+        # Whole-chapter equality already checks scope. A partial passage
+        # must independently establish that same scope before relocation.
         equivalent = equivalent_chapter(s, doc, target, previous, current, blocks)
-        if not equivalent and (identical_only or graph_evidence(doc) or graph_evidence(target)):
+        if not equivalent and (identical_only or not same_scope(doc, target, previous, current)
+                               or graph_evidence(doc) or graph_evidence(target)):
             continue
         if equivalent or same_citation_context(
             previous, current, unique_passage(doc, previous, old.claim), unique_passage(target, current, old.claim),

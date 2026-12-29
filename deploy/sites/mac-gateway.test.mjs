@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { expandRpc, packedRpcType, singleRpcType, spacedRpcType } from "./worker.mjs";
 
 test("Mac gateway maps only the configured Site owner to a project credential", { timeout: 15000 }, async () => {
   const tmp = await mkdtemp(join(tmpdir(), "vks-mcp-gateway-"));
@@ -17,11 +19,16 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
   const studioToken = "vks_fixture-project-editor-token";
   const origin = "https://studio.example.test";
   const received = [];
+  let onRead;
+  let rpc = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { text: "回读".repeat(4096) } });
   const studio = createServer((request, response) => {
     received.push({ path: request.url, headers: request.headers });
     request.resume();
     request.on("end", () => {
-      if (request.url.endsWith("/download")) {
+      if (onRead) return onRead(response);
+      if (request.url === "/api/v3/site-mcp" && request.headers.accept === "application/json") {
+        response.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(rpc) }).end(rpc);
+      } else if (request.url.endsWith("/download")) {
         response.writeHead(200, { "X-VKS-File-Size": "4", "Content-Disposition": 'attachment; filename="test"' }).end("data");
       } else response.writeHead(200).end();
     });
@@ -81,6 +88,80 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     assert.equal((await call(status, { "X-CSRF-Token": "csrf" })).status, 200);
     assert.equal(received.at(-1).headers["x-csrf-token"], "csrf");
     assert.equal((await fetch(new URL(status, url))).status, 403);
+    const json = { Accept: "application/json", Authorization: "Bearer vks_fixture-explicit-credential" };
+    const plain = await call("/mcp", json);
+    assert.equal(plain.headers.get("content-type"), "application/json");
+    assert.equal(await plain.text(), rpc);
+    const compressed = await call("/mcp", { ...json, "X-VKS-MCP-Encoding": "gzip" });
+    assert.equal(compressed.headers.get("content-type"), "application/vnd.vks.mcp-gzip");
+    assert.equal(compressed.headers.get("x-vks-mcp-size"), String(Buffer.byteLength(rpc)));
+    assert.equal(compressed.headers.get("content-encoding"), null);
+    assert.equal(compressed.headers.get("cache-control"), "no-store");
+    assert.equal(received.at(-1).headers["x-vks-mcp-encoding"], undefined);
+    const bytes = Buffer.from(await compressed.arrayBuffer());
+    assert.ok(bytes.byteLength < Buffer.byteLength(rpc) / 2);
+    assert.equal(gunzipSync(bytes).toString(), rpc);
+    const structuredContent = { data: { quote: '原文\n"测\\试"🚗'.repeat(5000), active: false, missing: null } };
+    const content = [{ type: "text", text: JSON.stringify(structuredContent) }];
+    const message = { jsonrpc: "2.0", id: 1, result: { content, structuredContent, isError: false } };
+    const canonical = JSON.stringify(message);
+    const text = '{"data": {"quote": ' + JSON.stringify(structuredContent.data.quote) + ', "active": false, "missing": null}}';
+    const spaced = JSON.stringify({ ...message, result: { ...message.result, content: [{ type: "text", text }] } });
+    for (const [raw, optIn, single, layout = "structured-v1"] of [
+      [canonical, true, true],
+      [canonical, true, true, "structured-v2"],
+      [spaced, true, spacedRpcType, "structured-v2"],
+      [spaced, true, false],
+      [spaced, true, false, "unknown"],
+      [spaced.replace("原文", "摘要"), true, false, "structured-v2"],
+      [spaced.replace('"id":1', '"id":9007199254740993'), true, false, "structured-v2"],
+      [canonical, false, false],
+      [canonical.replace('"id":1', '"id":9007199254740993'), true, false],
+      [canonical.replace('"id":1', '"id": 1'), true, false],
+      [canonical.replace("原文", "摘要"), true, false],
+      [canonical.replace('"isError":false', '"isError":true'), true, false],
+    ]) {
+      rpc = raw;
+      const wire = await call("/mcp", {
+        ...json, "X-VKS-MCP-Encoding": "gzip", ...(optIn ? { "X-VKS-MCP-Layout": layout } : {}),
+      });
+      assert.equal(received.at(-1).headers["x-vks-mcp-layout"], undefined);
+      const type = single === true ? singleRpcType : single || packedRpcType;
+      assert.equal(wire.headers.get("content-type"), type);
+      const unpacked = gunzipSync(Buffer.from(await wire.arrayBuffer()));
+      assert.equal(unpacked.length, Number(wire.headers.get("x-vks-mcp-size")));
+      if (single) {
+        assert.equal(Number(wire.headers.get("x-vks-mcp-full-size")), Buffer.byteLength(raw));
+        assert.ok(unpacked.length < Buffer.byteLength(raw) * 0.55);
+        assert.ok(Buffer.from(raw).equals(expandRpc(JSON.parse(unpacked), type)));
+      } else {
+        assert.equal(unpacked.toString(), raw);
+      }
+    }
+    const nonce = crypto.randomUUID();
+    const attempt = { "X-VKS-MCP-Attempt": nonce };
+    const check = patch => fetch(new URL("/mcp", url), {
+      method: "HEAD", headers: { ...headers, ...attempt, ...patch },
+    });
+    const started = new Promise(resolve => { onRead = resolve; });
+    const pending = call("/mcp", { ...json, ...attempt });
+    const local = await started;
+    const count = received.length;
+    try {
+      assert.equal(received.at(-1).headers["x-vks-mcp-attempt"], undefined);
+      assert.equal((await check({ "X-VKS-Sites-Gateway": "invalid" })).status, 403);
+      assert.equal((await check({ "X-VKS-MCP-Attempt": crypto.randomUUID() })).status, 404);
+      const active = await check({});
+      assert.equal(active.status, 204);
+      assert.equal(active.headers.get("x-vks-mcp-active"), nonce);
+      assert.equal(active.headers.get("cache-control"), "no-store");
+    } finally {
+      onRead = null;
+      local.writeHead(200).end("ok");
+    }
+    assert.equal(await (await pending).text(), "ok");
+    assert.equal((await check({})).status, 404);
+    assert.equal(received.length, count);
     for (const endpoint of ["page", "statistics"]) {
       const path = "/api/v5/projects/fixture/history/" + endpoint;
       assert.equal((await fetch(new URL(path + "?limit=10", url), { headers })).status, 200);

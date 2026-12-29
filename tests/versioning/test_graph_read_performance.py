@@ -14,6 +14,80 @@ pilot = graphs.pilot
 auto = graphs.auto
 
 
+def test_graph_archive_cache_bounds_and_refreshes_exact_bytes(monkeypatch):
+    cache = business_graph_generation._ArchiveCache(3, 8)
+    monkeypatch.setattr(business_graph_generation.GRAPH_ARCHIVE, "validate_json", lambda raw: object())
+    first, second = cache(b"aaa"), cache(b"bbb")
+    assert cache(b"aaa") is first
+    cache(b"ccc")
+    assert cache(b"aaa") is first and cache(b"bbb") is not second
+    assert cache(b"oversized") is not cache(b"oversized")
+    entries = {k: cache(k) for k in (b"a", b"b", b"c", b"d")}
+    assert all(cache(k) is entries[k] for k in (b"b", b"c", b"d"))
+    assert cache(b"a") is not entries[b"a"]
+
+
+def test_concurrent_archive_validation_does_not_double_charge_or_cache_failures(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    cache = business_graph_generation._ArchiveCache(3, 6)
+    gate = Barrier(2, timeout=5)
+
+    def parse(raw):
+        if raw == b"bad":
+            raise ValueError
+        if raw == b"one":
+            gate.wait()
+        return object()
+
+    monkeypatch.setattr(business_graph_generation.GRAPH_ARCHIVE, "validate_json", parse)
+    with pytest.raises(ValueError):
+        cache(b"bad")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(cache, (b"one", b"one"))
+    assert a is b
+    cache(b"two")
+    assert cache(b"one") is a and cache._size == 6
+
+
+def test_warm_archive_still_checks_storage_revision_and_origin(monkeypatch):
+    from types import SimpleNamespace as Row
+
+    from vks_api.service import DomainError
+
+    cache = business_graph_generation._ArchiveCache(3, 1024)
+    monkeypatch.setattr(business_graph_generation, "parse_progress_archive", cache)
+    graph = Row(project_id="p", release_id="r", manifest_sha256="m", graph_key="menu")
+    record = Row(preview_id="version", graph=graph)
+    loads, parses = [], []
+
+    def read(key, **kwargs):
+        loads.append(key)
+        return b"revision"
+
+    def parse(raw):
+        parses.append(raw)
+        return record
+
+    monkeypatch.setattr(business_graph_generation.GRAPH_ARCHIVE, "validate_json", parse)
+    session = Row(info={"vks_graph_read_facts": True, "vks_read_only": True})
+    release = Row(project_id="p", id="r", manifest_sha256="m")
+    objects = Row(read=read)
+
+    def fetch(revision="version"):
+        return business_graph_generation.read_graph_object(objects, session, release, "menu", revision, "payload")
+
+    assert fetch() is record
+    with pytest.raises(DomainError) as mismatch:
+        fetch("other")
+    assert mismatch.value.code == "VKS_OBJECT_CORRUPT"
+    release.project_id = "other"
+    with pytest.raises(DomainError):
+        fetch()
+    assert loads == ["payload"] * 3 and parses == [b"revision"]
+
+
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
 def test_management_query_budget_and_unbatched_equivalence(auto, monkeypatch):
     from sqlalchemy import event

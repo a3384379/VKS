@@ -6,7 +6,7 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import cache, lru_cache
+from functools import cache
 from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
@@ -46,6 +46,7 @@ from .business_graph_contracts import (
 )
 from .chatgpt_plan import current_selection, studio_plan
 from .graph_maintenance import adjust, check_inbound, focus, protect, require
+from .graph_parse_cache import ParseCache
 from .graph_proofs import combine, contradictory, proof_keys, proof_map, visible_proof
 from .models import Analysis, Job, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
@@ -324,17 +325,19 @@ def generated_graph_exists(directory, release_id, graph_key, index):
     return bool(index and graph_key in index.revisions) or generated_graph_path(directory, release_id, graph_key).is_file()
 
 
-@lru_cache(maxsize=128)
-def parse_progress_archive(raw):
-    return GRAPH_ARCHIVE.validate_json(raw)
+class _ArchiveCache(ParseCache):
+    def __call__(self, raw):
+        record = self.get(raw)
+        if record is not None:
+            return record
+        return self.remember(raw, GRAPH_ARCHIVE.validate_json(raw), len(raw))
 
 
-# Large knowledge tables dominate repeated node reads. Keep only a bounded
-# number of validated immutable inputs. Every read still checks storage,
-# exact revision identity, permissions and selected evidence.
-@lru_cache(maxsize=8)
-def _parse_large_archive(raw):
-    return GRAPH_ARCHIVE.validate_json(raw)
+# Preserve the previous 128 × 128 KiB and 8 × 2 MiB raw byte ceilings.
+# Small revisions can share a budget without evicting large archives or
+# caching any permissions, workspace choices, assessments or responses.
+parse_progress_archive = _ArchiveCache(256, 16 * 1024 * 1024)
+_parse_large_archive = _ArchiveCache(32, 16 * 1024 * 1024)
 
 
 def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):

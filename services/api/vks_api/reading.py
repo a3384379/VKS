@@ -1479,7 +1479,16 @@ class ReadingService:
             if not frontier:
                 break
 
-    def revision_rows(self, s, ids, *, metadata_only=False, joined=False):
+    @staticmethod
+    def preload_reference_metadata(s, revisions):
+        """Hydrate complete metadata for embed/receipt checks, including declarations."""
+        if not (s.info.get("vks_graph_read_facts") and s.info.get("vks_read_only")):
+            return
+        deferred = {row.id for row in revisions if isinstance(row, Revision) and "metadata_json" not in vars(row)}
+        for batch in lookup_batches(s, deferred):
+            s.scalars(select(Revision).where(Revision.id.in_(batch)).options(load_only(Revision.metadata_json))).all()
+
+    def revision_rows(self, s, ids, *, metadata_only=False, joined=False, graph_documents=False):
         ids = list(dict.fromkeys(ids))
         retained = s.info.get("vks_prefetched", {})
         known = {rid: row for rid in ids if isinstance(
@@ -1488,7 +1497,10 @@ class ReadingService:
         rows = list(known.values())
         batch_projection = joined or s.info.get("vks_read_batch") or s.info.get("vks_completion_batch")
         options = (defer(Revision.inline_content),) if metadata_only else ()
-        if (metadata_only and s.info.get("vks_catalog_only")) or (
+        facts = s.info.get("vks_graph_read_facts")
+        graph_batch = facts and facts.releases and s.info.get("vks_read_only")
+        structure = graph_documents and graph_batch and s.bind.dialect.name == "sqlite"
+        if structure or (metadata_only and s.info.get("vks_catalog_only")) or (
             s.info.get("vks_inspection_batch") and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
         ):
             from sqlalchemy import type_coerce
@@ -1497,43 +1509,43 @@ class ReadingService:
             # Reference sidecars belong to detail/edge reads. They may dwarf
             # the combined titles, paths and section membership of a package.
             meta = Revision.metadata_json
-            options += (with_expression(meta, type_coerce(
-                func.json_remove(meta, "$.reference_sidecar", "$.reference_native_anchors"), meta.type
-            )),)
-        facts = s.info.get("vks_graph_read_facts")
-        graph_batch = facts and facts.releases and s.info.get("vks_read_only")
+            slim = type_coerce(func.json_remove(meta, "$.reference_sidecar", "$.reference_native_anchors"), meta.type)
+            if structure:
+                options += (defer(meta), with_expression(Revision._graph_structure, slim))
+            else:
+                options += (with_expression(meta, slim),)
         for batch in lookup_batches(s, (rid for rid in ids if rid not in known)):
             if batch_projection:
-                # Binding preparation and commit both inspect artifact policy.
-                # Retain the exact joined rows in the current snapshot so every
-                # scheduling batch avoids separate entity and artifact queries.
                 query = (
-                    select(Revision, Entity, Artifact)
+                    select(Revision, Entity)
                     .outerjoin(Entity, Entity.id == Revision.entity_id)
-                    .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
                     .where(Revision.id.in_(batch))
                     .options(*options)
                 )
-                retained = s.info.setdefault("vks_prefetched", {})
-                if metadata_only:
-                    # Repeated joined artifact JSON can dominate memory on a large reference frontier.
-                    query = query.execution_options(yield_per=32)
-                if graph_batch:
-                    if len(batch) <= 500:
+                # Large graph batches contain many chapters of the same
+                # artifact. Let preload fetch each artifact once in that case.
+                if graph_batch and (len(batch) > 500 or structure):
+                    if not structure:
+                        query = query.options(defer(Revision.locator))
+                else:
+                    query = query.add_columns(Artifact).outerjoin(Artifact, Artifact.id == Revision.artifact_id)
+                    if graph_batch:
                         query = (query.add_columns(ObjectCatalog)
                                  .outerjoin(ObjectCatalog, ObjectCatalog.hash == Revision.external_content_hash))
+                retained = s.info.setdefault("vks_prefetched", {})
+                if graph_batch:
                     query = query.execution_options(yield_per=64)
-                    if len(batch) > 500:
-                        # Inspection reads chapter content, not the locator JSON.
-                        query = query.options(defer(Revision.locator))
-                for revision, entity, artifact, *objects in s.execute(query):
-                    if objects and objects[0]:
-                        retained[(ObjectCatalog, objects[0].hash)] = objects[0]
+                elif metadata_only:
+                    # Repeated joined artifact JSON can dominate memory on a large reference frontier.
+                    query = query.execution_options(yield_per=32)
+                for revision, entity, *related in s.execute(query):
                     rows.append(revision)
                     if entity:
                         retained[(Entity, entity.id)] = entity
-                    if artifact:
+                    if related and (artifact := related[0]):
                         retained[(Artifact, artifact.id)] = artifact
+                    if len(related) > 1 and (descriptor := related[1]):
+                        retained[(ObjectCatalog, descriptor.hash)] = descriptor
             else:
                 rows.extend(s.scalars(select(Revision).where(Revision.id.in_(batch)).options(*options)))
         self.preload(s, rows)
@@ -1609,7 +1621,10 @@ class ReadingService:
 
     @staticmethod
     def _preload_policy_records(s, pid, artifact_ids):
+        from .knowledge import SourceSnapshot
+
         records = s.info.setdefault("vks_relation_policy_records", {})
+        graph_read = s.info.get("vks_read_only") and s.info.get("vks_graph_read_facts")
         pending = {Artifact: artifact_ids}
         # Explicit dependencies may be shared across related and selected revisions.
         # Leave legacy snapshot-based discovery to the same policy evaluator.
@@ -1621,9 +1636,16 @@ class ReadingService:
                     records.update({(pid, model, key): None for key in batch})
                     query = select(model).where(model.id.in_(batch))
                     if model is Revision:
+                        # Preload quote identity in graph reads. Provenance
+                        # checks use the artifact, while scenario policy can
+                        # still fetch the original metadata on demand.
+                        extra = (
+                            (Revision.name, Revision.semantic_content_sha256, Revision.external_content_hash)
+                            if graph_read else (Revision.metadata_json,)
+                        )
                         query = query.options(load_only(
                             Revision.id, Revision.project_id, Revision.entity_id, Revision.artifact_id,
-                            Revision.content_sha256, Revision.metadata_json,
+                            Revision.content_sha256, *extra,
                         ))
                     rows = s.scalars(query)
                     for row in rows:
@@ -1634,6 +1656,13 @@ class ReadingService:
                         if model is not Artifact:
                             continue
                         metadata = row.metadata_json or {}
+                        # Resolve the raw legacy snapshot rows together. The
+                        # policy evaluator still checks ownership, type and
+                        # provenance for each artifact in its own traversal.
+                        if (graph_read and row.project_id == pid and row.kind == "markdown"
+                                and row.relative_path.startswith("documents/")
+                                and not metadata.get("prototype_input_artifact_ids")):
+                            following[SourceSnapshot].add(row.snapshot_id)
                         for field in ("prototype_surface_artifact_ids", "prototype_input_artifact_ids",
                                       "journey_input_artifacts", "journey_capture_artifacts"):
                             keys = metadata.get(field)

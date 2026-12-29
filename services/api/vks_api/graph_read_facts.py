@@ -254,7 +254,7 @@ class GraphReadFacts:
                 select(ObjectCatalog).where(ObjectCatalog.hash.in_(keys), ObjectCatalog.stored_size <= 65536)
             )}
 
-    def prepare_history(self, s, release_ids, *, selections=True):
+    def prepare_history(self, s, release_ids, *, selections=True, include_manifests=False):
         """Retain the exact ORM rows used by baseline, _named and _commit.
         Purge status is valid only inside this read transaction.
         """
@@ -323,7 +323,13 @@ class GraphReadFacts:
                         self.complete_roots.add(root)
         # Bound speculative memory. Missing pairs still go through _select,
         # which checks the index and then resolves the actual tree.
-        if selections and (pending := roots - self.prefetched_roots):
+        # Legacy source manifests have the same immutable pair index but
+        # no state root. Keep their keys out of the tree navigation result.
+        manifests = {
+            self._manifest_key(row) for rid in requested & self.releases.keys()
+            if (row := self.releases[rid][0]).storage_format == "legacy_manifest"
+        } if selections and include_manifests else set()
+        if selections and (pending := (roots | manifests) - self.prefetched_roots):
             self.prefetched_roots.update(pending)
             loaded = 0
             for root, entity, revision in s.execute(text("""
@@ -426,9 +432,12 @@ class GraphReadFacts:
 
         return self._select(tree.session, root, entity_ids, resolve)
 
+    @staticmethod
+    def _manifest_key(release):
+        return f"manifest:{release.id}:{release.manifest_sha256}"
+
     def manifest_selections(self, s, release, entity_ids, fallback):
-        key = f"manifest:{release.id}:{release.manifest_sha256}"
-        return self._select(s, key, entity_ids, lambda _: fallback())
+        return self._select(s, self._manifest_key(release), entity_ids, lambda _: fallback())
 
     @staticmethod
     def fingerprint(key):

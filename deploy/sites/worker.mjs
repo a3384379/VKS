@@ -44,6 +44,13 @@ const V5_PROTOTYPE_CONTENT = /^\/api\/v5\/projects\/[A-Za-z0-9_-]+\/prototypes\/
 const PROTOTYPE_CONTENT = /^\/api\/v3\/projects\/[a-z0-9_-]+\/interactive\/packages\/[a-z0-9_-]+\/content$/i;
 const UPLOAD_SESSION = /^\/api\/v1\/projects\/([a-z0-9_-]+)\/upload-sessions$/i;
 export const siteMcpPath = "/mcp";
+// Private negotiation between the Worker and Mac only. Neither proxy relies on
+// the tunnel preserving Content-Encoding or on its automatic decompression.
+export const maxPackedRpcBytes = 16 * 1024 * 1024;
+export const maxSingleRpcBytes = 4 * 1024 * 1024;
+export const packedRpcType = "application/vnd.vks.mcp-gzip";
+export const singleRpcType = "application/vnd.vks.mcp-structured-gzip";
+export const spacedRpcType = "application/vnd.vks.mcp-structured-spaced-gzip";
 export const internalMcpPath = "/api/v3/site-mcp";
 const directMcpPath = "/vks-mcp";
 const STUDIO_REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -133,9 +140,12 @@ async function withSiteUploadPath(response, project) {
   return Response.json(envelope, { status: response.status, headers });
 }
 
-const replayableCalls = new Set([
+const readCalls = new Set([
   "list_projects", "list_workspace_documents", "get_workspace_document", "list_business_graphs", "get_business_graph_gap",
   "inspect_business_graph", "get_business_graph_improvement_plan", "get_business_graph_authoring",
+]);
+const replayableCalls = new Set([
+  ...readCalls,
   "save_business_graph", // Studio checks the original request digest and resulting version.
 ]);
 
@@ -153,6 +163,10 @@ async function readRpc(stream) {
     }
     chunks.push(value);
   }
+  return joinChunks(chunks, size);
+}
+
+function joinChunks(chunks, size) {
   const body = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
@@ -162,29 +176,25 @@ async function readRpc(stream) {
   return body;
 }
 
-function canReplay(body) {
-  try {
-    const rpc = JSON.parse(new TextDecoder().decode(body));
-    if (rpc.method !== "tools/call") {
-      return ["initialize", "ping", "server/discover", "tools/list"].includes(rpc.method);
-    }
-    const {name, arguments: args} = rpc.params || {};
-    if (replayableCalls.has(name)) return true;
-    // Retry only operations with a durable server-side receipt, preserving the
-    // original bytes (including sync metadata). Never manufacture a key here.
-    if (!["string", "number"].includes(typeof rpc.id) || !args?.project_id || !args.analysis_set_id) return false;
-    if (name === "save_workspace_document" || name === "save_workspace_snapshot") {
-      const key = args.idempotency_key;
-      return typeof key === "string" && /^[!-~](?:[ -~]*[!-~])?$/.test(key);
-    }
-    if (name === "reassess_business_graph_gaps") {
-      return typeof args.operation_id === "string" &&
-        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(args.operation_id);
-    }
-    return false;
-  } catch {
-    return false;
+function canReplay(rpc) {
+  if (!rpc) return false;
+  if (rpc.method !== "tools/call") {
+    return ["initialize", "ping", "server/discover", "tools/list"].includes(rpc.method);
   }
+  const {name, arguments: args} = rpc.params || {};
+  if (replayableCalls.has(name)) return true;
+  // Retry only operations with a durable server-side receipt, preserving the
+  // original bytes (including sync metadata). Never manufacture a key here.
+  if (!["string", "number"].includes(typeof rpc.id) || !args?.project_id || !args.analysis_set_id) return false;
+  if (name === "save_workspace_document" || name === "save_workspace_snapshot") {
+    const key = args.idempotency_key;
+    return typeof key === "string" && /^[!-~](?:[ -~]*[!-~])?$/.test(key);
+  }
+  if (name === "reassess_business_graph_gaps") {
+    return typeof args.operation_id === "string" &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(args.operation_id);
+  }
+  return false;
 }
 
 function outage(response) {
@@ -193,37 +203,243 @@ function outage(response) {
     !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "");
 }
 
-async function forward(request, target, headers, body, backup, rpc) {
-  const send = async (address) => {
-    const response = await fetch(address, {
-      method: request.method, headers, body, ...(body ? { duplex: "half" } : {}),
-      redirect: "manual", signal: request.signal,
-    });
-    // Catch a broken response stream before committing the HTTP headers to the caller.
-    if ((rpc === "site" || (rpc && backup)) && response.status === 200) {
-      const bytes = await response.arrayBuffer();
-      JSON.parse(new TextDecoder().decode(bytes));
-      const clean = new Headers(response.headers);
-      clean.delete("content-encoding");
-      clean.delete("content-length");
-      return new Response(bytes, { headers: clean });
+// Match Python's default JSON separators without changing a single character
+// inside quoted keys, values or escape sequences. Input comes from stringify.
+function spacedJson(json) {
+  const parts = [];
+  let quoted = false, start = 0;
+  for (let i = 0; i < json.length; ++i) {
+    const c = json[i];
+    if (c === "\\") ++i;
+    else if (c === '"') quoted = !quoted;
+    else if (!quoted && (c === ":" || c === ",")) {
+      parts.push(json.slice(start, i + 1));
+      start = i + 1;
     }
-    return response;
+  }
+  parts.push(json.slice(start));
+  return parts.join(" ");
+}
+
+// Shared by the Mac (before sending, as a byte-for-byte check) and the Worker.
+// Only the ordinary single text block is derivable from structuredContent.
+export function expandRpc(envelope, type = singleRpcType) {
+  const result = envelope?.result;
+  if (envelope?.jsonrpc !== "2.0" || result?.isError !== false || "content" in result ||
+      !result.structuredContent || typeof result.structuredContent !== "object") {
+    throw new Error("Invalid structured MCP response");
+  }
+  const json = JSON.stringify(result.structuredContent);
+  const content = [{type: "text", text: type === spacedRpcType ? spacedJson(json) : json}];
+  return new TextEncoder().encode(JSON.stringify({ ...envelope, result: { content, ...result } }));
+}
+
+const readHeaderMs = 8000;
+const readIdleMs = 6000;
+const preferStandbyMs = 30000;
+
+// A delayed primary must not consume the whole RPC budget. Keep both timers
+// off for writes, the last route and clients with no standby.
+async function rpcBytes(response, timed, trace) {
+  const type = response.headers.get("content-type");
+  const structured = type === singleRpcType || type === spacedRpcType;
+  const packed = type === packedRpcType || structured;
+  const size = Number(response.headers.get(packed ? "x-vks-mcp-size" : "content-length"));
+  const limit = structured ? maxSingleRpcBytes : maxPackedRpcBytes;
+  if (packed && (!Number.isSafeInteger(size) || size <= 0 || size > limit)) {
+    await response.body?.cancel();
+    throw new Error("Invalid MCP response size");
+  }
+  if (!packed && !timed && !trace) return response.arrayBuffer();
+  const stream = packed ? response.body.pipeThrough(new DecompressionStream("gzip")) : response.body;
+  const reader = stream.getReader();
+  const bytes = packed ? new Uint8Array(size) : null;
+  const chunks = [];
+  let offset = 0, expired = false, idle, deadline;
+  const expire = () => {
+    expired = true;
+    reader.cancel().catch(() => {});
+  };
+  if (timed) {
+    idle = setTimeout(expire, readIdleMs);
+    const declared = Number.isSafeInteger(size) && size > 0 ? Math.min(size, maxPackedRpcBytes) : 0;
+    deadline = setTimeout(expire, Math.max(12000, Math.ceil(declared / (256 * 1024)) * 1000));
+  }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (expired) throw new Error("MCP transfer timeout");
+      if (done) break;
+      if (!value.byteLength) continue;
+      if (trace && !offset) trace.first = Date.now();
+      if (timed) {
+        clearTimeout(idle);
+        idle = setTimeout(expire, readIdleMs);
+      }
+      if (bytes && value.byteLength > size - offset) {
+        await reader.cancel();
+        throw new Error("Oversized MCP response");
+      }
+      if (bytes) bytes.set(value, offset);
+      else chunks.push(value);
+      offset += value.byteLength;
+    }
+  } finally {
+    if (timed) {
+      clearTimeout(idle);
+      clearTimeout(deadline);
+    }
+  }
+  if (bytes && offset !== size) throw new Error("Incomplete MCP response");
+  if (trace) trace.body = Date.now();
+  if (bytes) return bytes;
+  return joinChunks(chunks, offset);
+}
+
+async function rpcResponse(response, read, timed, trace) {
+  let bytes = await rpcBytes(response, timed, trace);
+  const message = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const clean = new Headers(response.headers);
+  const type = clean.get("content-type");
+  const structured = type === singleRpcType || type === spacedRpcType;
+  if (trace) {
+    trace.layout = type === spacedRpcType ? "spaced" : structured ? "structured" : type === packedRpcType ? "gzip" : "plain";
+    trace.accepted = message?.jsonrpc === "2.0" && message.id === trace.id &&
+      message.result?.isError === false && message.result.structuredContent != null;
+  }
+  if (structured) {
+    const original = Number(clean.get("x-vks-mcp-full-size"));
+    if (!read || !Number.isSafeInteger(original) || original > maxSingleRpcBytes || original <= bytes.byteLength) {
+      throw new Error("Invalid original MCP size");
+    }
+    bytes = expandRpc(message, type);
+    if (bytes.byteLength !== original) throw new Error("Changed MCP response size");
+  }
+  if (structured || type === packedRpcType) clean.set("content-type", "application/json");
+  for (const name of ["x-vks-mcp-full-size", "x-vks-mcp-size", "content-encoding", "content-length"]) clean.delete(name);
+  return new Response(bytes, { headers: clean });
+}
+
+// Both routes share one Mac. A second expensive read adds load when the
+// first request is already there. Check only that attempt, with no user data.
+async function confirmActive(address, source, nonce, signal) {
+  const headers = new Headers({ "X-VKS-MCP-Attempt": nonce });
+  for (const key of ["X-VKS-Sites-Gateway", "X-VKS-Sites-Origin", "CF-Access-Client-Id", "CF-Access-Client-Secret"]) {
+    if (source.has(key)) headers.set(key, source.get(key));
+  }
+  const probe = new URL(siteMcpPath, address.origin);
+  const reply = await fetch(probe, { method: "HEAD", headers, redirect: "manual", signal });
+  return reply.status === 204 && reply.headers.get("X-VKS-MCP-Active") === nonce;
+}
+
+async function forward(request, target, headers, body, backup, rpc, read, diagnostics, preference, parsed) {
+  // Remember only the pair of origins, never an RPC or a user's identity. A
+  // worker restart or a new route pair immediately restores the default order.
+  const prior = preference.route;
+  const reversed = read && backup && prior?.primary === target.origin &&
+    prior.standby === backup.origin && Date.now() < prior.until;
+  const [firstRoute, lastRoute] = reversed ? [backup, target] : [target, backup];
+  let accepted = false;
+  const send = async (address) => {
+    const timed = read && lastRoute && address === firstRoute;
+    const trace = read ? { start: Date.now(), id: parsed.id } : null;
+    const controller = timed ? new AbortController() : null;
+    const cancel = () => controller.abort();
+    let deadline, probeTimer, probe;
+    const stopProbe = () => {
+      clearTimeout(probeTimer);
+      probe?.abort();
+    };
+    try {
+      if (request.signal?.aborted) throw new Error("Request aborted");
+      const options = {
+        method: request.method, headers, body, ...(body ? { duplex: "half" } : {}),
+        redirect: "manual", signal: controller?.signal ?? request.signal,
+      };
+      let response;
+      if (timed) {
+        request.signal?.addEventListener("abort", cancel, { once: true });
+        const aborted = new Promise((_, reject) => {
+          controller.signal.addEventListener("abort", () => reject(new Error("MCP request interrupted")), { once: true });
+        });
+        let active = false;
+        if (parsed.params.name === "list_business_graphs") {
+          const nonce = crypto.randomUUID();
+          options.headers = new Headers(headers);
+          options.headers.set("X-VKS-MCP-Attempt", nonce);
+          probeTimer = setTimeout(() => {
+            probe = new AbortController();
+            confirmActive(address, headers, nonce, probe.signal).then(
+              ok => { active = ok; }, () => { /* keep the normal deadline */ },
+            );
+          }, readHeaderMs / 2);
+        }
+        deadline = setTimeout(() => {
+          stopProbe();
+          if (active) deadline = setTimeout(cancel, readHeaderMs);
+          else cancel();
+        }, readHeaderMs);
+        // Some fetch implementations finish a pending request despite abort().
+        // Never accept a late primary reply after switching routes.
+        const pending = fetch(address, options).then(reply => {
+          if (controller.signal.aborted) {
+            reply.body?.cancel().catch(() => {});
+            throw new Error("Late MCP response");
+          }
+          return reply;
+        });
+        response = await Promise.race([pending, aborted]);
+        clearTimeout(deadline);
+        stopProbe();
+      } else {
+        response = await fetch(address, options);
+      }
+      if (trace) trace.headers = Date.now();
+      // Check the whole RPC before committing any HTTP headers to the caller.
+      if ((rpc === "site" || (rpc && backup)) && response.status === 200) {
+        const reply = await rpcResponse(response, read, timed, trace);
+        accepted = trace?.accepted;
+        return reply;
+      }
+      return response;
+    } finally {
+      if (timed) {
+        clearTimeout(deadline);
+        stopProbe();
+        request.signal?.removeEventListener("abort", cancel);
+      }
+      if (trace) {
+        const elapsed = Date.now() - trace.start;
+        if (diagnostics || elapsed >= 3000) {
+          const sinceStart = time => time == null ? null : time - trace.start;
+          console.info("VKS MCP read", {
+            route: address === target ? "primary" : "standby", elapsed_ms: elapsed,
+            layout: trace.layout ?? null,
+            headers_ms: sinceStart(trace.headers), first_chunk_ms: sinceStart(trace.first), body_end_ms: sinceStart(trace.body),
+          });
+        }
+      }
+    }
   };
   try {
-    const first = await send(target);
-    if (!backup || !outage(first)) return first;
+    const first = await send(firstRoute);
+    if (!lastRoute || !outage(first)) return first;
     await first.body?.cancel();
   } catch (error) {
-    if (!backup || request.signal?.aborted) throw error;
+    if (!lastRoute || request.signal?.aborted) throw error;
   }
   if (request.signal?.aborted) throw request.signal.reason || new Error("Request aborted");
-  return send(backup);
+  if (reversed && preference.route === prior) preference.route = null;
+  const last = await send(lastRoute);
+  if (read && !reversed && accepted && !request.signal?.aborted && preference.route === prior) {
+    preference.route = { primary: target.origin, standby: backup.origin, until: Date.now() + preferStandbyMs };
+  }
+  return last;
 }
 
 function tunnelFailure(rpc) {
   if (rpc?.method === "tools/call" && ["number", "string"].includes(typeof rpc.id)) {
-    const read = replayableCalls.has(rpc.params?.name) && rpc.params.name !== "save_business_graph";
+    const read = readCalls.has(rpc.params?.name);
     const error = {
       code: "VKS_DEPENDENCY_UNAVAILABLE", request_id: crypto.randomUUID(), retryable: read,
       message: read ? "读取时隧道中断，请稍后重读。" : "隧道中断，写入结果未知。先回读工作区，核实操作可用原 operation_id 查询状态。",
@@ -239,7 +455,7 @@ function tunnelFailure(rpc) {
   return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
 }
 
-async function upstream(request, env, url, api, mcp) {
+async function upstream(request, env, url, api, mcp, preference) {
   if (!env.VKS_MAC_GATEWAY || !env.VKS_SITES_GATEWAY_TOKEN) {
     return problem(503, "VKS_MAC_NOT_CONFIGURED", "Mac 上的 Studio 连接尚未配置");
   }
@@ -279,14 +495,14 @@ async function upstream(request, env, url, api, mcp) {
     headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
     headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
   }
-  let rpc;
+  let rpc, parsed;
   try {
     let body = request.body;
     if (mcp && body) {
       body = await readRpc(body);
       if (!body) return problem(413, "VKS_LIMIT_EXCEEDED", "MCP 请求超过 8 MiB，请分批提交图谱增量");
       try {
-        const parsed = JSON.parse(new TextDecoder().decode(body));
+        parsed = JSON.parse(new TextDecoder().decode(body));
         if (mcp === "site" && parsed.jsonrpc === "2.0") rpc = parsed;
       } catch { /* Studio validates malformed RPCs. */ }
     }
@@ -298,7 +514,7 @@ async function upstream(request, env, url, api, mcp) {
       }
       let replay = request.method === "GET" || request.method === "HEAD";
       if (mcp && body) {
-        replay = canReplay(body);
+        replay = canReplay(parsed);
       }
       if (replay && secondary.origin !== target.origin) {
         backup = new URL(secondary.origin);
@@ -306,7 +522,13 @@ async function upstream(request, env, url, api, mcp) {
         backup.search = target.search;
       }
     }
-    const response = await forward(request, target, headers, body, backup, mcp);
+    const read = parsed?.method === "tools/call" && readCalls.has(parsed.params?.name);
+    if ((mcp === "site" || (mcp && backup)) && typeof DecompressionStream === "function") {
+      headers.set("X-VKS-MCP-Encoding", "gzip");
+      if (read) headers.set("X-VKS-MCP-Layout", "structured-v2");
+    }
+    const response = await forward(request, target, headers, body, backup, mcp, read,
+      env.VKS_MCP_TIMINGS === "1", preference, parsed);
     if (outage(response)) {
       await response.body?.cancel();
       return tunnelFailure(rpc);
@@ -325,7 +547,7 @@ async function upstream(request, env, url, api, mcp) {
   }
 }
 
-async function serveStudio(request, env, versionedAssets) {
+async function serveStudio(request, env, versionedAssets, preference) {
   const url = new URL(request.url);
   const method = request.method;
   const reading = method === "GET" || method === "HEAD";
@@ -336,7 +558,7 @@ async function serveStudio(request, env, versionedAssets) {
     if (origin && origin !== url.origin) {
       return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
     }
-    return upstream(request, env, url, false, url.pathname === siteMcpPath ? "site" : "direct");
+    return upstream(request, env, url, false, url.pathname === siteMcpPath ? "site" : "direct", preference);
   }
   if (!request.headers.get("oai-authenticated-user-id") && !localPreview(url, env)) {
     return problem(401, "VKS_SITE_SIGN_IN_REQUIRED", "请用站点所有者的 ChatGPT 账号登录");
@@ -345,21 +567,22 @@ async function serveStudio(request, env, versionedAssets) {
     if (!reading && request.headers.get("Origin") !== url.origin) {
       return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
     }
-    return upstream(request, env, url, true);
+    return upstream(request, env, url, true, false, preference);
   }
   if (reading && isStudioAsset(url.pathname)) {
     if (env.ASSETS) {
       const response = await env.ASSETS.fetch(request);
       return withSiteHeaders(response, url.pathname, false, versionedAssets.has(url.pathname));
     }
-    return upstream(request, env, url, false);
+    return upstream(request, env, url, false, false, preference);
   }
   return problem(404, "VKS_SITE_NOT_FOUND", "未找到此页面或接口");
 }
 
 export function createStudioWorker(versionedAssets = []) {
   const assets = new Set(versionedAssets.filter((path) => ASSET.test(path)));
-  return { fetch: (request, env) => serveStudio(request, env, assets) };
+  const preference = { route: null };
+  return { fetch: (request, env) => serveStudio(request, env, assets, preference) };
 }
 
 export default createStudioWorker();

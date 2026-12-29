@@ -14948,7 +14948,7 @@
     {
       "name": "list_business_graphs",
       "title": "查找关联图谱和资料缺口",
-      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。",
+      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14963,6 +14963,19 @@
           "project_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "full",
+              "review"
+            ]
+          },
+          "if_graph_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
           }
         },
         "title": "GraphGenerationScope",
@@ -14970,6 +14983,11 @@
         "required": [
           "project_id"
         ],
+        "dependentRequired": {
+          "if_graph_digest": [
+            "analysis_set_id"
+          ]
+        },
         "oneOf": [
           {
             "required": [
@@ -14986,1314 +15004,1289 @@
       "outputSchema": {
         "properties": {
           "data": {
-            "additionalProperties": false,
-            "properties": {
-              "operation_status": {
-                "anyOf": [
-                  {
-                    "additionalProperties": true,
-                    "type": "object"
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation_status": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Operation Status"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Operation Status"
-              },
-              "versioned": {
-                "anyOf": [
-                  {
-                    "type": "boolean"
+                  "versioned": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Versioned"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Versioned"
-              },
-              "can_analyze": {
-                "anyOf": [
-                  {
-                    "type": "boolean"
+                  "can_analyze": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Can Analyze"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Can Analyze"
-              },
-              "can_replay": {
-                "anyOf": [
-                  {
-                    "type": "boolean"
+                  "can_replay": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Can Replay"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Can Replay"
-              },
-              "analysis_set_id": {
-                "anyOf": [
-                  {
-                    "format": "uuid",
-                    "type": "string"
+                  "analysis_set_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Analysis Set Id"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Analysis Set Id"
-              },
-              "release_id": {
-                "anyOf": [
-                  {
-                    "format": "uuid",
-                    "type": "string"
+                  "release_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Release Id"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Release Id"
-              },
-              "release_no": {
-                "anyOf": [
-                  {
-                    "maxLength": 200,
-                    "minLength": 1,
-                    "type": "string"
+                  "release_no": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Release No"
                   },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "title": "Release No"
-              },
-              "module_count": {
-                "title": "Module Count",
-                "type": "integer"
-              },
-              "available_count": {
-                "title": "Available Count",
-                "type": "integer"
-              },
-              "gap_count": {
-                "title": "Gap Count",
-                "type": "integer"
-              },
-              "closed_gap_count": {
-                "title": "Closed Gap Count",
-                "type": "integer"
-              },
-              "modules": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "workspace_check": {
-                      "anyOf": [
-                        {
+                  "module_count": {
+                    "title": "Module Count",
+                    "type": "integer"
+                  },
+                  "available_count": {
+                    "title": "Available Count",
+                    "type": "integer"
+                  },
+                  "gap_count": {
+                    "title": "Gap Count",
+                    "type": "integer"
+                  },
+                  "closed_gap_count": {
+                    "title": "Closed Gap Count",
+                    "type": "integer"
+                  },
+                  "modules": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "workspace_check": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "analysis_set_id": {
+                                  "format": "uuid",
+                                  "title": "Analysis Set Id",
+                                  "type": "string"
+                                },
+                                "graph_key": {
+                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                  "title": "Graph Key",
+                                  "type": "string"
+                                },
+                                "open_gap_count": {
+                                  "title": "Open Gap Count",
+                                  "type": "integer"
+                                },
+                                "closed_gap_count": {
+                                  "title": "Closed Gap Count",
+                                  "type": "integer"
+                                },
+                                "note": {
+                                  "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                                  "title": "Note",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "analysis_set_id",
+                                "graph_key",
+                                "open_gap_count",
+                                "closed_gap_count"
+                              ],
+                              "title": "GraphWorkspaceCheck",
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null
+                        },
+                        "graph_key": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "title": "Graph Key",
+                          "type": "string"
+                        },
+                        "module_label": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "title": "Module Label",
+                          "type": "string"
+                        },
+                        "menu": {
                           "additionalProperties": false,
                           "properties": {
-                            "analysis_set_id": {
+                            "label": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "title": "Label",
+                              "type": "string"
+                            },
+                            "package_key": {
                               "format": "uuid",
-                              "title": "Analysis Set Id",
+                              "title": "Package Key",
                               "type": "string"
                             },
-                            "graph_key": {
-                              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                              "title": "Graph Key",
-                              "type": "string"
-                            },
-                            "open_gap_count": {
-                              "title": "Open Gap Count",
-                              "type": "integer"
-                            },
-                            "closed_gap_count": {
-                              "title": "Closed Gap Count",
-                              "type": "integer"
-                            },
-                            "note": {
-                              "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
-                              "title": "Note",
+                            "page_ref": {
+                              "pattern": "^[0-9a-f]{64}$",
+                              "title": "Page Ref",
                               "type": "string"
                             }
                           },
                           "required": [
-                            "analysis_set_id",
-                            "graph_key",
-                            "open_gap_count",
-                            "closed_gap_count"
+                            "label",
+                            "package_key",
+                            "page_ref"
                           ],
-                          "title": "GraphWorkspaceCheck",
+                          "title": "GraphMenu",
                           "type": "object"
                         },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null
-                    },
-                    "graph_key": {
-                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                      "title": "Graph Key",
-                      "type": "string"
-                    },
-                    "module_label": {
-                      "maxLength": 200,
-                      "minLength": 1,
-                      "title": "Module Label",
-                      "type": "string"
-                    },
-                    "menu": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "label": {
-                          "maxLength": 200,
-                          "minLength": 1,
-                          "title": "Label",
-                          "type": "string"
+                        "has_graph": {
+                          "title": "Has Graph",
+                          "type": "boolean"
                         },
-                        "package_key": {
-                          "format": "uuid",
-                          "title": "Package Key",
-                          "type": "string"
-                        },
-                        "page_ref": {
-                          "pattern": "^[0-9a-f]{64}$",
-                          "title": "Page Ref",
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "label",
-                        "package_key",
-                        "page_ref"
-                      ],
-                      "title": "GraphMenu",
-                      "type": "object"
-                    },
-                    "has_graph": {
-                      "title": "Has Graph",
-                      "type": "boolean"
-                    },
-                    "release_id": {
-                      "anyOf": [
-                        {
-                          "format": "uuid",
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Release Id"
-                    },
-                    "release_no": {
-                      "anyOf": [
-                        {
-                          "maxLength": 200,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Release No"
-                    },
-                    "source_release_id": {
-                      "anyOf": [
-                        {
-                          "format": "uuid",
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Source Release Id"
-                    },
-                    "source_release_no": {
-                      "anyOf": [
-                        {
-                          "maxLength": 200,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Source Release No"
-                    },
-                    "checklist_release_id": {
-                      "anyOf": [
-                        {
-                          "format": "uuid",
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Checklist Release Id"
-                    },
-                    "checklist_release_no": {
-                      "anyOf": [
-                        {
-                          "maxLength": 200,
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Checklist Release No"
-                    },
-                    "scenarios": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "key": {
-                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                            "title": "Key",
-                            "type": "string"
-                          },
-                          "label": {
-                            "maxLength": 200,
-                            "minLength": 1,
-                            "title": "Label",
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "key",
-                          "label"
-                        ],
-                        "title": "GraphScenarioSummary",
-                        "type": "object"
-                      },
-                      "title": "Scenarios",
-                      "type": "array"
-                    },
-                    "gaps": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "progress_note": {
-                            "anyOf": [
-                              {
-                                "maxLength": 2000,
-                                "minLength": 1,
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Progress Note"
-                          },
-                          "target_key": {
-                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                            "title": "Target Key",
-                            "type": "string"
-                          },
-                          "question": {
-                            "maxLength": 2000,
-                            "minLength": 1,
-                            "title": "Question",
-                            "type": "string"
-                          },
-                          "missing_evidence": {
-                            "maxLength": 2000,
-                            "minLength": 1,
-                            "title": "Missing Evidence",
-                            "type": "string"
-                          },
-                          "key": {
-                            "pattern": "^[0-9a-f]{64}$",
-                            "title": "Key",
-                            "type": "string"
-                          },
-                          "status": {
-                            "default": "未补资料",
-                            "enum": [
-                              "未补资料",
-                              "待验证",
-                              "待补资料",
-                              "已核实"
-                            ],
-                            "title": "Status",
-                            "type": "string"
-                          },
-                          "review_conflict": {
-                            "anyOf": [
-                              {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "cited": {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "text": {
-                                        "title": "Text",
-                                        "type": "string"
-                                      },
-                                      "condition": {
-                                        "title": "Condition",
-                                        "type": "string"
-                                      },
-                                      "actor": {
-                                        "title": "Actor",
-                                        "type": "string"
-                                      },
-                                      "operation": {
-                                        "title": "Operation",
-                                        "type": "string"
-                                      },
-                                      "evidence_key": {
-                                        "anyOf": [
-                                          {
-                                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Evidence Key"
-                                      },
-                                      "target_path": {
-                                        "anyOf": [
-                                          {
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Target Path"
-                                      },
-                                      "document_revision_id": {
-                                        "anyOf": [
-                                          {
-                                            "format": "uuid",
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Document Revision Id"
-                                      },
-                                      "section_revision_id": {
-                                        "anyOf": [
-                                          {
-                                            "format": "uuid",
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Section Revision Id"
-                                      }
-                                    },
-                                    "required": [
-                                      "text",
-                                      "condition",
-                                      "actor",
-                                      "operation"
-                                    ],
-                                    "title": "ConflictSource",
-                                    "type": "object"
-                                  },
-                                  "opposing": {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "text": {
-                                        "title": "Text",
-                                        "type": "string"
-                                      },
-                                      "condition": {
-                                        "title": "Condition",
-                                        "type": "string"
-                                      },
-                                      "actor": {
-                                        "title": "Actor",
-                                        "type": "string"
-                                      },
-                                      "operation": {
-                                        "title": "Operation",
-                                        "type": "string"
-                                      },
-                                      "evidence_key": {
-                                        "anyOf": [
-                                          {
-                                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Evidence Key"
-                                      },
-                                      "target_path": {
-                                        "anyOf": [
-                                          {
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Target Path"
-                                      },
-                                      "document_revision_id": {
-                                        "anyOf": [
-                                          {
-                                            "format": "uuid",
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Document Revision Id"
-                                      },
-                                      "section_revision_id": {
-                                        "anyOf": [
-                                          {
-                                            "format": "uuid",
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ],
-                                        "default": null,
-                                        "title": "Section Revision Id"
-                                      }
-                                    },
-                                    "required": [
-                                      "text",
-                                      "condition",
-                                      "actor",
-                                      "operation"
-                                    ],
-                                    "title": "ConflictSource",
-                                    "type": "object"
-                                  }
-                                },
-                                "required": [
-                                  "cited",
-                                  "opposing"
-                                ],
-                                "title": "GraphConflict",
-                                "type": "object"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null
-                          },
-                          "review_history": {
-                            "items": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "answerability": {
-                                  "enum": [
-                                    "answerable",
-                                    "insufficient",
-                                    "conflicting",
-                                    "unknown"
-                                  ],
-                                  "title": "Answerability",
-                                  "type": "string"
-                                },
-                                "change": {
-                                  "enum": [
-                                    "reassessed",
-                                    "scope_changed",
-                                    "proof_changed"
-                                  ],
-                                  "title": "Change",
-                                  "type": "string"
-                                },
-                                "recorded_at": {
-                                  "title": "Recorded At",
-                                  "type": "string"
-                                },
-                                "first_issue": {
-                                  "anyOf": [
-                                    {
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ],
-                                  "default": null,
-                                  "title": "First Issue"
-                                }
-                              },
-                              "required": [
-                                "answerability",
-                                "change",
-                                "recorded_at"
-                              ],
-                              "title": "ReviewEvent",
-                              "type": "object"
-                            },
-                            "title": "Review History",
-                            "type": "array"
-                          },
-                          "first_issue": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "First Issue"
-                          },
-                          "review_receipt": {
-                            "anyOf": [
-                              {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "first_issue": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "First Issue"
-                                  },
-                                  "operation_id": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "title": "Operation Id"
-                                  },
-                                  "outcome": {
-                                    "enum": [
-                                      "written",
-                                      "rejected",
-                                      "not_sent",
-                                      "unconfirmed",
-                                      "failed"
-                                    ],
-                                    "title": "Outcome",
-                                    "type": "string"
-                                  },
-                                  "model_calls": {
-                                    "minimum": 0,
-                                    "title": "Model Calls",
-                                    "type": "integer"
-                                  },
-                                  "focused_references": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Focused References"
-                                  },
-                                  "chapter_count": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Chapter Count"
-                                  },
-                                  "citation_issue": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Citation Issue"
-                                  },
-                                  "auto_evolution_triggered": {
-                                    "const": false,
-                                    "default": false,
-                                    "title": "Auto Evolution Triggered",
-                                    "type": "boolean"
-                                  }
-                                },
-                                "required": [
-                                  "operation_id",
-                                  "outcome",
-                                  "model_calls"
-                                ],
-                                "title": "GraphReviewReceipt",
-                                "type": "object"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null
-                          },
-                          "review_notice": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Review Notice"
-                          },
-                          "review_detail": {
-                            "anyOf": [
-                              {
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Review Detail"
-                          },
-                          "verification_evidence": {
-                            "items": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "key": {
-                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                  "title": "Key",
-                                  "type": "string"
-                                },
-                                "label": {
-                                  "maxLength": 2000,
-                                  "minLength": 1,
-                                  "title": "Label",
-                                  "type": "string"
-                                },
-                                "document_label": {
-                                  "maxLength": 2000,
-                                  "minLength": 1,
-                                  "title": "Document Label",
-                                  "type": "string"
-                                },
-                                "claim": {
-                                  "maxLength": 2000,
-                                  "minLength": 1,
-                                  "title": "Claim",
-                                  "type": "string"
-                                },
-                                "document_revision_id": {
-                                  "format": "uuid",
-                                  "title": "Document Revision Id",
-                                  "type": "string"
-                                },
-                                "section_revision_id": {
-                                  "format": "uuid",
-                                  "title": "Section Revision Id",
-                                  "type": "string"
-                                },
-                                "citation_id": {
-                                  "pattern": "^[0-9a-f]{64}$",
-                                  "title": "Citation Id",
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "key",
-                                "label",
-                                "document_label",
-                                "claim",
-                                "document_revision_id",
-                                "section_revision_id",
-                                "citation_id"
-                              ],
-                              "title": "GraphVerificationEvidence",
-                              "type": "object"
-                            },
-                            "title": "Verification Evidence",
-                            "type": "array"
-                          },
-                          "gap_id": {
-                            "anyOf": [
-                              {
-                                "pattern": "^[0-9a-f]{64}$",
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Gap Id"
-                          },
-                          "review_reason": {
-                            "anyOf": [
-                              {
-                                "enum": [
-                                  "scope_changed",
-                                  "proof_changed",
-                                  "missing_answer",
-                                  "conflicting_proofs",
-                                  "undetermined"
-                                ],
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Review Reason"
-                          },
-                          "auto_updated": {
-                            "anyOf": [
-                              {
-                                "type": "boolean"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Auto Updated"
-                          },
-                          "source_preflight": {
-                            "anyOf": [
-                              {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "snapshot_misses": {
-                                    "items": {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    "title": "Snapshot Misses",
-                                    "type": "array"
-                                  },
-                                  "pending_question_keys": {
-                                    "items": {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    "title": "Pending Question Keys",
-                                    "type": "array"
-                                  },
-                                  "workspace_context_only_keys": {
-                                    "items": {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    "title": "Workspace Context Only Keys",
-                                    "type": "array"
-                                  },
-                                  "workspace_unresolved_keys": {
-                                    "items": {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    "title": "Workspace Unresolved Keys",
-                                    "type": "array"
-                                  },
-                                  "pending_other_count": {
-                                    "minimum": 0,
-                                    "title": "Pending Other Count",
-                                    "type": "integer"
-                                  },
-                                  "new_keys": {
-                                    "items": {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    "title": "New Keys",
-                                    "type": "array"
-                                  }
-                                },
-                                "required": [
-                                  "snapshot_misses",
-                                  "pending_question_keys",
-                                  "workspace_context_only_keys",
-                                  "workspace_unresolved_keys",
-                                  "pending_other_count",
-                                  "new_keys"
-                                ],
-                                "title": "GapSourceCheck",
-                                "type": "object"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null
-                          },
-                          "review_hold": {
-                            "anyOf": [
-                              {
-                                "enum": [
-                                  "inflight",
-                                  "uncertain_send",
-                                  "unknown_scope"
-                                ],
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Review Hold"
-                          },
-                          "recovery_diagnosis": {
-                            "anyOf": [
-                              {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "primary_blocker": {
-                                    "anyOf": [
-                                      {
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "title": "Primary Blocker"
-                                  },
-                                  "independent_blockers": {
-                                    "items": {
-                                      "type": "string"
-                                    },
-                                    "title": "Independent Blockers",
-                                    "type": "array"
-                                  },
-                                  "original_inputs": {
-                                    "title": "Original Inputs",
-                                    "type": "integer"
-                                  },
-                                  "current_inputs": {
-                                    "title": "Current Inputs",
-                                    "type": "integer"
-                                  },
-                                  "original_quotes": {
-                                    "title": "Original Quotes",
-                                    "type": "integer"
-                                  },
-                                  "located_quotes": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "title": "Located Quotes"
-                                  },
-                                  "missing_scope_requirements": {
-                                    "items": {
-                                      "type": "string"
-                                    },
-                                    "title": "Missing Scope Requirements",
-                                    "type": "array"
-                                  }
-                                },
-                                "required": [
-                                  "primary_blocker",
-                                  "independent_blockers",
-                                  "original_inputs",
-                                  "current_inputs",
-                                  "original_quotes",
-                                  "located_quotes",
-                                  "missing_scope_requirements"
-                                ],
-                                "title": "RecoveryDiagnosis",
-                                "type": "object"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null
-                          },
-                          "verdict_comparisons": {
-                            "items": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "assessment_id": {
-                                  "format": "uuid",
-                                  "title": "Assessment Id",
-                                  "type": "string"
-                                },
-                                "graph_release_id": {
-                                  "format": "uuid",
-                                  "title": "Graph Release Id",
-                                  "type": "string"
-                                },
-                                "order": {
-                                  "enum": [
-                                    "before",
-                                    "later_receipt",
-                                    "order_unproven"
-                                  ],
-                                  "title": "Order",
-                                  "type": "string"
-                                },
-                                "answerability": {
-                                  "enum": [
-                                    "answerable",
-                                    "insufficient",
-                                    "conflicting",
-                                    "unknown"
-                                  ],
-                                  "title": "Answerability",
-                                  "type": "string"
-                                },
-                                "validity": {
-                                  "enum": [
-                                    "current",
-                                    "stale",
-                                    "unknown",
-                                    "unavailable"
-                                  ],
-                                  "title": "Validity",
-                                  "type": "string"
-                                },
-                                "comparable": {
-                                  "title": "Comparable",
-                                  "type": "boolean"
-                                },
-                                "reasons": {
-                                  "items": {
-                                    "type": "string"
-                                  },
-                                  "title": "Reasons",
-                                  "type": "array"
-                                },
-                                "receipt_inputs": {
-                                  "title": "Receipt Inputs",
-                                  "type": "integer"
-                                },
-                                "required_inputs": {
-                                  "title": "Required Inputs",
-                                  "type": "integer"
-                                },
-                                "covered_inputs": {
-                                  "title": "Covered Inputs",
-                                  "type": "integer"
-                                },
-                                "quote_count": {
-                                  "title": "Quote Count",
-                                  "type": "integer"
-                                },
-                                "missing_quotes": {
-                                  "items": {
-                                    "type": "integer"
-                                  },
-                                  "title": "Missing Quotes",
-                                  "type": "array"
-                                },
-                                "chapter_coverage": {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "full": {
-                                      "default": 0,
-                                      "title": "Full",
-                                      "type": "integer"
-                                    },
-                                    "partial": {
-                                      "default": 0,
-                                      "title": "Partial",
-                                      "type": "integer"
-                                    },
-                                    "absent": {
-                                      "default": 0,
-                                      "title": "Absent",
-                                      "type": "integer"
-                                    },
-                                    "unproven": {
-                                      "default": 0,
-                                      "title": "Unproven",
-                                      "type": "integer"
-                                    }
-                                  },
-                                  "title": "ChapterCoverage",
-                                  "type": "object"
-                                },
-                                "quote_checks": {
-                                  "items": {
-                                    "enum": [
-                                      "located",
-                                      "absent_chapter",
-                                      "missing_span",
-                                      "unproven"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "title": "Quote Checks",
-                                  "type": "array"
-                                },
-                                "input_group": {
-                                  "default": 0,
-                                  "title": "Input Group",
-                                  "type": "integer"
-                                }
-                              },
-                              "required": [
-                                "assessment_id",
-                                "graph_release_id",
-                                "order",
-                                "answerability",
-                                "validity",
-                                "comparable",
-                                "reasons",
-                                "receipt_inputs",
-                                "required_inputs",
-                                "covered_inputs",
-                                "quote_count",
-                                "missing_quotes",
-                                "chapter_coverage",
-                                "quote_checks"
-                              ],
-                              "title": "VerdictComparison",
-                              "type": "object"
-                            },
-                            "title": "Verdict Comparisons",
-                            "type": "array"
-                          },
-                          "recovery_checks": {
-                            "items": {
+                        "release_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
                               "type": "string"
                             },
-                            "title": "Recovery Checks",
-                            "type": "array"
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Release Id"
+                        },
+                        "release_no": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Release No"
+                        },
+                        "source_release_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Source Release Id"
+                        },
+                        "source_release_no": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Source Release No"
+                        },
+                        "checklist_release_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Checklist Release Id"
+                        },
+                        "checklist_release_no": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Checklist Release No"
+                        },
+                        "scenarios": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "title": "Key",
+                                "type": "string"
+                              },
+                              "label": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "title": "Label",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "key",
+                              "label"
+                            ],
+                            "title": "GraphScenarioSummary",
+                            "type": "object"
                           },
-                          "recovery_reason": {
-                            "anyOf": [
-                              {
-                                "enum": [
-                                  "later_receipt",
-                                  "order_unproven"
+                          "title": "Scenarios",
+                          "type": "array"
+                        },
+                        "gaps": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "progress_note": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 2000,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
                                 ],
+                                "default": null,
+                                "title": "Progress Note"
+                              },
+                              "target_key": {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "title": "Target Key",
                                 "type": "string"
                               },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Recovery Reason"
-                          },
-                          "review_operation_id": {
-                            "anyOf": [
-                              {
-                                "format": "uuid",
+                              "question": {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "title": "Question",
                                 "type": "string"
                               },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null,
-                            "title": "Review Operation Id"
-                          },
-                          "receipt_comparison": {
-                            "anyOf": [
-                              {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "assessment_id": {
-                                    "format": "uuid",
-                                    "title": "Assessment Id",
+                              "missing_evidence": {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "title": "Missing Evidence",
+                                "type": "string"
+                              },
+                              "key": {
+                                "pattern": "^[0-9a-f]{64}$",
+                                "title": "Key",
+                                "type": "string"
+                              },
+                              "status": {
+                                "default": "未补资料",
+                                "enum": [
+                                  "未补资料",
+                                  "待验证",
+                                  "待补资料",
+                                  "已核实"
+                                ],
+                                "title": "Status",
+                                "type": "string"
+                              },
+                              "review_conflict": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "cited": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": {
+                                            "title": "Text",
+                                            "type": "string"
+                                          },
+                                          "condition": {
+                                            "title": "Condition",
+                                            "type": "string"
+                                          },
+                                          "actor": {
+                                            "title": "Actor",
+                                            "type": "string"
+                                          },
+                                          "operation": {
+                                            "title": "Operation",
+                                            "type": "string"
+                                          },
+                                          "evidence_key": {
+                                            "anyOf": [
+                                              {
+                                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Evidence Key"
+                                          },
+                                          "target_path": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Target Path"
+                                          },
+                                          "document_revision_id": {
+                                            "anyOf": [
+                                              {
+                                                "format": "uuid",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Document Revision Id"
+                                          },
+                                          "section_revision_id": {
+                                            "anyOf": [
+                                              {
+                                                "format": "uuid",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Section Revision Id"
+                                          }
+                                        },
+                                        "required": [
+                                          "text",
+                                          "condition",
+                                          "actor",
+                                          "operation"
+                                        ],
+                                        "title": "ConflictSource",
+                                        "type": "object"
+                                      },
+                                      "opposing": {
+                                        "additionalProperties": false,
+                                        "properties": {
+                                          "text": {
+                                            "title": "Text",
+                                            "type": "string"
+                                          },
+                                          "condition": {
+                                            "title": "Condition",
+                                            "type": "string"
+                                          },
+                                          "actor": {
+                                            "title": "Actor",
+                                            "type": "string"
+                                          },
+                                          "operation": {
+                                            "title": "Operation",
+                                            "type": "string"
+                                          },
+                                          "evidence_key": {
+                                            "anyOf": [
+                                              {
+                                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Evidence Key"
+                                          },
+                                          "target_path": {
+                                            "anyOf": [
+                                              {
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Target Path"
+                                          },
+                                          "document_revision_id": {
+                                            "anyOf": [
+                                              {
+                                                "format": "uuid",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Document Revision Id"
+                                          },
+                                          "section_revision_id": {
+                                            "anyOf": [
+                                              {
+                                                "format": "uuid",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Section Revision Id"
+                                          }
+                                        },
+                                        "required": [
+                                          "text",
+                                          "condition",
+                                          "actor",
+                                          "operation"
+                                        ],
+                                        "title": "ConflictSource",
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "cited",
+                                      "opposing"
+                                    ],
+                                    "title": "GraphConflict",
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "review_history": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "answerability": {
+                                      "enum": [
+                                        "answerable",
+                                        "insufficient",
+                                        "conflicting",
+                                        "unknown"
+                                      ],
+                                      "title": "Answerability",
+                                      "type": "string"
+                                    },
+                                    "change": {
+                                      "enum": [
+                                        "reassessed",
+                                        "scope_changed",
+                                        "proof_changed"
+                                      ],
+                                      "title": "Change",
+                                      "type": "string"
+                                    },
+                                    "recorded_at": {
+                                      "title": "Recorded At",
+                                      "type": "string"
+                                    },
+                                    "first_issue": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "First Issue"
+                                    }
+                                  },
+                                  "required": [
+                                    "answerability",
+                                    "change",
+                                    "recorded_at"
+                                  ],
+                                  "title": "ReviewEvent",
+                                  "type": "object"
+                                },
+                                "title": "Review History",
+                                "type": "array"
+                              },
+                              "first_issue": {
+                                "anyOf": [
+                                  {
                                     "type": "string"
                                   },
-                                  "graph_release_id": {
-                                    "format": "uuid",
-                                    "title": "Graph Release Id",
-                                    "type": "string"
-                                  },
-                                  "original_question": {
-                                    "maxLength": 2000,
-                                    "minLength": 1,
-                                    "title": "Original Question",
-                                    "type": "string"
-                                  },
-                                  "original_missing_evidence": {
-                                    "maxLength": 2000,
-                                    "minLength": 1,
-                                    "title": "Original Missing Evidence",
-                                    "type": "string"
-                                  },
-                                  "question_changed": {
-                                    "title": "Question Changed",
-                                    "type": "boolean"
-                                  },
-                                  "missing_evidence_changed": {
-                                    "title": "Missing Evidence Changed",
-                                    "type": "boolean"
-                                  },
-                                  "original_fingerprint_matches": {
-                                    "title": "Original Fingerprint Matches",
-                                    "type": "boolean"
-                                  },
-                                  "original_context_count": {
-                                    "anyOf": [
-                                      {
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "First Issue"
+                              },
+                              "review_receipt": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "first_issue": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "First Issue"
+                                      },
+                                      "operation_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "title": "Operation Id"
+                                      },
+                                      "outcome": {
+                                        "enum": [
+                                          "written",
+                                          "rejected",
+                                          "not_sent",
+                                          "unconfirmed",
+                                          "failed"
+                                        ],
+                                        "title": "Outcome",
+                                        "type": "string"
+                                      },
+                                      "model_calls": {
+                                        "minimum": 0,
+                                        "title": "Model Calls",
                                         "type": "integer"
                                       },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Original Context Count"
-                                  },
-                                  "parent_context_count": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
+                                      "focused_references": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Focused References"
                                       },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Parent Context Count"
-                                  },
-                                  "current_context_count": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
+                                      "chapter_count": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Chapter Count"
                                       },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Current Context Count"
-                                  },
-                                  "context_changed": {
-                                    "anyOf": [
-                                      {
+                                      "citation_issue": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Citation Issue"
+                                      },
+                                      "auto_evolution_triggered": {
+                                        "const": false,
+                                        "default": false,
+                                        "title": "Auto Evolution Triggered",
                                         "type": "boolean"
-                                      },
-                                      {
-                                        "type": "null"
                                       }
+                                    },
+                                    "required": [
+                                      "operation_id",
+                                      "outcome",
+                                      "model_calls"
                                     ],
-                                    "default": null,
-                                    "title": "Context Changed"
+                                    "title": "GraphReviewReceipt",
+                                    "type": "object"
                                   },
-                                  "parent_inputs_extended": {
-                                    "anyOf": [
-                                      {
-                                        "type": "boolean"
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "review_notice": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Notice"
+                              },
+                              "review_detail": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Detail"
+                              },
+                              "verification_evidence": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "title": "Key",
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "title": "Label",
+                                      "type": "string"
+                                    },
+                                    "document_label": {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "title": "Document Label",
+                                      "type": "string"
+                                    },
+                                    "claim": {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "title": "Claim",
+                                      "type": "string"
+                                    },
+                                    "document_revision_id": {
+                                      "format": "uuid",
+                                      "title": "Document Revision Id",
+                                      "type": "string"
+                                    },
+                                    "section_revision_id": {
+                                      "format": "uuid",
+                                      "title": "Section Revision Id",
+                                      "type": "string"
+                                    },
+                                    "citation_id": {
+                                      "pattern": "^[0-9a-f]{64}$",
+                                      "title": "Citation Id",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "label",
+                                    "document_label",
+                                    "claim",
+                                    "document_revision_id",
+                                    "section_revision_id",
+                                    "citation_id"
+                                  ],
+                                  "title": "GraphVerificationEvidence",
+                                  "type": "object"
+                                },
+                                "title": "Verification Evidence",
+                                "type": "array"
+                              },
+                              "gap_id": {
+                                "anyOf": [
+                                  {
+                                    "pattern": "^[0-9a-f]{64}$",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Gap Id"
+                              },
+                              "review_reason": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "scope_changed",
+                                      "proof_changed",
+                                      "missing_answer",
+                                      "conflicting_proofs",
+                                      "undetermined"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Reason"
+                              },
+                              "auto_updated": {
+                                "anyOf": [
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Auto Updated"
+                              },
+                              "source_preflight": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "snapshot_misses": {
+                                        "items": {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        "title": "Snapshot Misses",
+                                        "type": "array"
                                       },
-                                      {
-                                        "type": "null"
+                                      "pending_question_keys": {
+                                        "items": {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        "title": "Pending Question Keys",
+                                        "type": "array"
+                                      },
+                                      "workspace_context_only_keys": {
+                                        "items": {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        "title": "Workspace Context Only Keys",
+                                        "type": "array"
+                                      },
+                                      "workspace_unresolved_keys": {
+                                        "items": {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        "title": "Workspace Unresolved Keys",
+                                        "type": "array"
+                                      },
+                                      "pending_other_count": {
+                                        "minimum": 0,
+                                        "title": "Pending Other Count",
+                                        "type": "integer"
+                                      },
+                                      "new_keys": {
+                                        "items": {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        "title": "New Keys",
+                                        "type": "array"
                                       }
+                                    },
+                                    "required": [
+                                      "snapshot_misses",
+                                      "pending_question_keys",
+                                      "workspace_context_only_keys",
+                                      "workspace_unresolved_keys",
+                                      "pending_other_count",
+                                      "new_keys"
                                     ],
-                                    "default": null,
-                                    "title": "Parent Inputs Extended"
+                                    "title": "GapSourceCheck",
+                                    "type": "object"
                                   },
-                                  "original_support_count": {
-                                    "title": "Original Support Count",
-                                    "type": "integer"
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "review_hold": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "inflight",
+                                      "uncertain_send",
+                                      "unknown_scope"
+                                    ],
+                                    "type": "string"
                                   },
-                                  "current_support_count": {
-                                    "title": "Current Support Count",
-                                    "type": "integer"
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Hold"
+                              },
+                              "recovery_diagnosis": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "primary_blocker": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "title": "Primary Blocker"
+                                      },
+                                      "independent_blockers": {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "title": "Independent Blockers",
+                                        "type": "array"
+                                      },
+                                      "original_inputs": {
+                                        "title": "Original Inputs",
+                                        "type": "integer"
+                                      },
+                                      "current_inputs": {
+                                        "title": "Current Inputs",
+                                        "type": "integer"
+                                      },
+                                      "original_quotes": {
+                                        "title": "Original Quotes",
+                                        "type": "integer"
+                                      },
+                                      "located_quotes": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "title": "Located Quotes"
+                                      },
+                                      "missing_scope_requirements": {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "title": "Missing Scope Requirements",
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": [
+                                      "primary_blocker",
+                                      "independent_blockers",
+                                      "original_inputs",
+                                      "current_inputs",
+                                      "original_quotes",
+                                      "located_quotes",
+                                      "missing_scope_requirements"
+                                    ],
+                                    "title": "RecoveryDiagnosis",
+                                    "type": "object"
                                   },
-                                  "evidence": {
-                                    "items": {
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "verdict_comparisons": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "assessment_id": {
+                                      "format": "uuid",
+                                      "title": "Assessment Id",
+                                      "type": "string"
+                                    },
+                                    "graph_release_id": {
+                                      "format": "uuid",
+                                      "title": "Graph Release Id",
+                                      "type": "string"
+                                    },
+                                    "order": {
+                                      "enum": [
+                                        "before",
+                                        "later_receipt",
+                                        "order_unproven"
+                                      ],
+                                      "title": "Order",
+                                      "type": "string"
+                                    },
+                                    "answerability": {
+                                      "enum": [
+                                        "answerable",
+                                        "insufficient",
+                                        "conflicting",
+                                        "unknown"
+                                      ],
+                                      "title": "Answerability",
+                                      "type": "string"
+                                    },
+                                    "validity": {
+                                      "enum": [
+                                        "current",
+                                        "stale",
+                                        "unknown",
+                                        "unavailable"
+                                      ],
+                                      "title": "Validity",
+                                      "type": "string"
+                                    },
+                                    "comparable": {
+                                      "title": "Comparable",
+                                      "type": "boolean"
+                                    },
+                                    "reasons": {
+                                      "items": {
+                                        "type": "string"
+                                      },
+                                      "title": "Reasons",
+                                      "type": "array"
+                                    },
+                                    "receipt_inputs": {
+                                      "title": "Receipt Inputs",
+                                      "type": "integer"
+                                    },
+                                    "required_inputs": {
+                                      "title": "Required Inputs",
+                                      "type": "integer"
+                                    },
+                                    "covered_inputs": {
+                                      "title": "Covered Inputs",
+                                      "type": "integer"
+                                    },
+                                    "quote_count": {
+                                      "title": "Quote Count",
+                                      "type": "integer"
+                                    },
+                                    "missing_quotes": {
+                                      "items": {
+                                        "type": "integer"
+                                      },
+                                      "title": "Missing Quotes",
+                                      "type": "array"
+                                    },
+                                    "chapter_coverage": {
                                       "additionalProperties": false,
                                       "properties": {
-                                        "index": {
-                                          "minimum": 1,
-                                          "title": "Index",
+                                        "full": {
+                                          "default": 0,
+                                          "title": "Full",
                                           "type": "integer"
                                         },
-                                        "status": {
-                                          "enum": [
-                                            "current",
-                                            "migrated",
-                                            "quote_missing",
-                                            "quote_ambiguous",
-                                            "context_changed",
-                                            "scope_changed",
-                                            "chapter_changed",
-                                            "unavailable",
-                                            "revalidation_required"
-                                          ],
-                                          "title": "Status",
-                                          "type": "string"
+                                        "partial": {
+                                          "default": 0,
+                                          "title": "Partial",
+                                          "type": "integer"
                                         },
-                                        "input_role": {
-                                          "default": "ambiguous",
-                                          "enum": [
-                                            "selected",
-                                            "context",
-                                            "ambiguous"
-                                          ],
-                                          "title": "Input Role",
-                                          "type": "string"
+                                        "absent": {
+                                          "default": 0,
+                                          "title": "Absent",
+                                          "type": "integer"
                                         },
-                                        "excerpt_status": {
-                                          "anyOf": [
-                                            {
+                                        "unproven": {
+                                          "default": 0,
+                                          "title": "Unproven",
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "title": "ChapterCoverage",
+                                      "type": "object"
+                                    },
+                                    "quote_checks": {
+                                      "items": {
+                                        "enum": [
+                                          "located",
+                                          "absent_chapter",
+                                          "missing_span",
+                                          "unproven"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "title": "Quote Checks",
+                                      "type": "array"
+                                    },
+                                    "input_group": {
+                                      "default": 0,
+                                      "title": "Input Group",
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "assessment_id",
+                                    "graph_release_id",
+                                    "order",
+                                    "answerability",
+                                    "validity",
+                                    "comparable",
+                                    "reasons",
+                                    "receipt_inputs",
+                                    "required_inputs",
+                                    "covered_inputs",
+                                    "quote_count",
+                                    "missing_quotes",
+                                    "chapter_coverage",
+                                    "quote_checks"
+                                  ],
+                                  "title": "VerdictComparison",
+                                  "type": "object"
+                                },
+                                "title": "Verdict Comparisons",
+                                "type": "array"
+                              },
+                              "recovery_checks": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "title": "Recovery Checks",
+                                "type": "array"
+                              },
+                              "recovery_reason": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "later_receipt",
+                                      "order_unproven"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Recovery Reason"
+                              },
+                              "review_operation_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Operation Id"
+                              },
+                              "receipt_comparison": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "assessment_id": {
+                                        "format": "uuid",
+                                        "title": "Assessment Id",
+                                        "type": "string"
+                                      },
+                                      "graph_release_id": {
+                                        "format": "uuid",
+                                        "title": "Graph Release Id",
+                                        "type": "string"
+                                      },
+                                      "original_question": {
+                                        "maxLength": 2000,
+                                        "minLength": 1,
+                                        "title": "Original Question",
+                                        "type": "string"
+                                      },
+                                      "original_missing_evidence": {
+                                        "maxLength": 2000,
+                                        "minLength": 1,
+                                        "title": "Original Missing Evidence",
+                                        "type": "string"
+                                      },
+                                      "question_changed": {
+                                        "title": "Question Changed",
+                                        "type": "boolean"
+                                      },
+                                      "missing_evidence_changed": {
+                                        "title": "Missing Evidence Changed",
+                                        "type": "boolean"
+                                      },
+                                      "original_fingerprint_matches": {
+                                        "title": "Original Fingerprint Matches",
+                                        "type": "boolean"
+                                      },
+                                      "original_context_count": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Original Context Count"
+                                      },
+                                      "parent_context_count": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Parent Context Count"
+                                      },
+                                      "current_context_count": {
+                                        "anyOf": [
+                                          {
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Current Context Count"
+                                      },
+                                      "context_changed": {
+                                        "anyOf": [
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Context Changed"
+                                      },
+                                      "parent_inputs_extended": {
+                                        "anyOf": [
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Parent Inputs Extended"
+                                      },
+                                      "original_support_count": {
+                                        "title": "Original Support Count",
+                                        "type": "integer"
+                                      },
+                                      "current_support_count": {
+                                        "title": "Current Support Count",
+                                        "type": "integer"
+                                      },
+                                      "evidence": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "index": {
+                                              "minimum": 1,
+                                              "title": "Index",
+                                              "type": "integer"
+                                            },
+                                            "status": {
                                               "enum": [
                                                 "current",
                                                 "migrated",
@@ -16305,265 +16298,454 @@
                                                 "unavailable",
                                                 "revalidation_required"
                                               ],
+                                              "title": "Status",
                                               "type": "string"
                                             },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ],
-                                          "default": null,
-                                          "title": "Excerpt Status"
-                                        },
-                                        "selected_quote_checks": {
-                                          "items": {
-                                            "enum": [
-                                              "current",
-                                              "migrated",
-                                              "quote_missing",
-                                              "quote_ambiguous",
-                                              "context_changed",
-                                              "scope_changed",
-                                              "chapter_changed",
-                                              "unavailable",
-                                              "revalidation_required"
-                                            ],
-                                            "type": "string"
-                                          },
-                                          "title": "Selected Quote Checks",
-                                          "type": "array"
-                                        },
-                                        "chapter_equivalent": {
-                                          "anyOf": [
-                                            {
-                                              "type": "boolean"
+                                            "input_role": {
+                                              "default": "ambiguous",
+                                              "enum": [
+                                                "selected",
+                                                "context",
+                                                "ambiguous"
+                                              ],
+                                              "title": "Input Role",
+                                              "type": "string"
                                             },
-                                            {
-                                              "type": "null"
+                                            "excerpt_status": {
+                                              "anyOf": [
+                                                {
+                                                  "enum": [
+                                                    "current",
+                                                    "migrated",
+                                                    "quote_missing",
+                                                    "quote_ambiguous",
+                                                    "context_changed",
+                                                    "scope_changed",
+                                                    "chapter_changed",
+                                                    "unavailable",
+                                                    "revalidation_required"
+                                                  ],
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Excerpt Status"
+                                            },
+                                            "selected_quote_checks": {
+                                              "items": {
+                                                "enum": [
+                                                  "current",
+                                                  "migrated",
+                                                  "quote_missing",
+                                                  "quote_ambiguous",
+                                                  "context_changed",
+                                                  "scope_changed",
+                                                  "chapter_changed",
+                                                  "unavailable",
+                                                  "revalidation_required"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "title": "Selected Quote Checks",
+                                              "type": "array"
+                                            },
+                                            "chapter_equivalent": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "boolean"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Chapter Equivalent"
+                                            },
+                                            "blocking_reasons": {
+                                              "items": {
+                                                "enum": [
+                                                  "current",
+                                                  "migrated",
+                                                  "quote_missing",
+                                                  "quote_ambiguous",
+                                                  "context_changed",
+                                                  "scope_changed",
+                                                  "chapter_changed",
+                                                  "unavailable",
+                                                  "revalidation_required"
+                                                ],
+                                                "type": "string"
+                                              },
+                                              "title": "Blocking Reasons",
+                                              "type": "array"
+                                            },
+                                            "original_document_revision_id": {
+                                              "format": "uuid",
+                                              "title": "Original Document Revision Id",
+                                              "type": "string"
+                                            },
+                                            "original_section_revision_id": {
+                                              "anyOf": [
+                                                {
+                                                  "format": "uuid",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Original Section Revision Id"
+                                            },
+                                            "current_document_revision_id": {
+                                              "anyOf": [
+                                                {
+                                                  "format": "uuid",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Current Document Revision Id"
+                                            },
+                                            "current_section_revision_id": {
+                                              "anyOf": [
+                                                {
+                                                  "format": "uuid",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Current Section Revision Id"
+                                            },
+                                            "candidate_start": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Candidate Start"
+                                            },
+                                            "candidate_end": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Candidate End"
                                             }
-                                          ],
-                                          "default": null,
-                                          "title": "Chapter Equivalent"
-                                        },
-                                        "blocking_reasons": {
-                                          "items": {
-                                            "enum": [
-                                              "current",
-                                              "migrated",
-                                              "quote_missing",
-                                              "quote_ambiguous",
-                                              "context_changed",
-                                              "scope_changed",
-                                              "chapter_changed",
-                                              "unavailable",
-                                              "revalidation_required"
-                                            ],
-                                            "type": "string"
                                           },
-                                          "title": "Blocking Reasons",
-                                          "type": "array"
+                                          "required": [
+                                            "index",
+                                            "status",
+                                            "original_document_revision_id"
+                                          ],
+                                          "title": "ReceiptEvidenceCheck",
+                                          "type": "object"
                                         },
-                                        "original_document_revision_id": {
-                                          "format": "uuid",
-                                          "title": "Original Document Revision Id",
+                                        "title": "Evidence",
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": [
+                                      "assessment_id",
+                                      "graph_release_id",
+                                      "original_question",
+                                      "original_missing_evidence",
+                                      "question_changed",
+                                      "missing_evidence_changed",
+                                      "original_fingerprint_matches",
+                                      "original_support_count",
+                                      "current_support_count",
+                                      "evidence"
+                                    ],
+                                    "title": "ReceiptComparison",
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "target_kind": {
+                                "enum": [
+                                  "graph",
+                                  "scenario",
+                                  "module",
+                                  "step",
+                                  "transition",
+                                  "data_object",
+                                  "effect",
+                                  "impact"
+                                ],
+                                "title": "Target Kind",
+                                "type": "string"
+                              },
+                              "target_label": {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "title": "Target Label",
+                                "type": "string"
+                              },
+                              "locations": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "scenario_key": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "title": "Scenario Key",
+                                      "type": "string"
+                                    },
+                                    "scenario_label": {
+                                      "maxLength": 200,
+                                      "minLength": 1,
+                                      "title": "Scenario Label",
+                                      "type": "string"
+                                    },
+                                    "step_key": {
+                                      "anyOf": [
+                                        {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                           "type": "string"
                                         },
-                                        "original_section_revision_id": {
-                                          "anyOf": [
-                                            {
-                                              "format": "uuid",
-                                              "type": "string"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ],
-                                          "default": null,
-                                          "title": "Original Section Revision Id"
-                                        },
-                                        "current_document_revision_id": {
-                                          "anyOf": [
-                                            {
-                                              "format": "uuid",
-                                              "type": "string"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ],
-                                          "default": null,
-                                          "title": "Current Document Revision Id"
-                                        },
-                                        "current_section_revision_id": {
-                                          "anyOf": [
-                                            {
-                                              "format": "uuid",
-                                              "type": "string"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ],
-                                          "default": null,
-                                          "title": "Current Section Revision Id"
-                                        },
-                                        "candidate_start": {
-                                          "anyOf": [
-                                            {
-                                              "type": "integer"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ],
-                                          "default": null,
-                                          "title": "Candidate Start"
-                                        },
-                                        "candidate_end": {
-                                          "anyOf": [
-                                            {
-                                              "type": "integer"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ],
-                                          "default": null,
-                                          "title": "Candidate End"
+                                        {
+                                          "type": "null"
                                         }
-                                      },
-                                      "required": [
-                                        "index",
-                                        "status",
-                                        "original_document_revision_id"
                                       ],
-                                      "title": "ReceiptEvidenceCheck",
-                                      "type": "object"
+                                      "default": null,
+                                      "title": "Step Key"
                                     },
-                                    "title": "Evidence",
-                                    "type": "array"
+                                    "edge_key": {
+                                      "anyOf": [
+                                        {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "Edge Key"
+                                    },
+                                    "effect_key": {
+                                      "anyOf": [
+                                        {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "Effect Key"
+                                    },
+                                    "impact_key": {
+                                      "anyOf": [
+                                        {
+                                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "Impact Key"
+                                    }
+                                  },
+                                  "required": [
+                                    "scenario_key",
+                                    "scenario_label"
+                                  ],
+                                  "title": "GraphGapLocation",
+                                  "type": "object"
+                                },
+                                "title": "Locations",
+                                "type": "array"
+                              },
+                              "evidence": {
+                                "items": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "key": {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "title": "Key",
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "title": "Label",
+                                      "type": "string"
+                                    },
+                                    "document_label": {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "title": "Document Label",
+                                      "type": "string"
+                                    },
+                                    "claim": {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "title": "Claim",
+                                      "type": "string"
+                                    },
+                                    "document_revision_id": {
+                                      "format": "uuid",
+                                      "title": "Document Revision Id",
+                                      "type": "string"
+                                    },
+                                    "section_revision_id": {
+                                      "format": "uuid",
+                                      "title": "Section Revision Id",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "label",
+                                    "document_label",
+                                    "claim",
+                                    "document_revision_id",
+                                    "section_revision_id"
+                                  ],
+                                  "title": "GraphEvidence",
+                                  "type": "object"
+                                },
+                                "title": "Evidence",
+                                "type": "array"
+                              },
+                              "assessment_state": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "stale_reasons": {
+                                        "items": {
+                                          "enum": [
+                                            "question_changed",
+                                            "assessment_input_changed",
+                                            "review_inputs_expanded",
+                                            "history_only",
+                                            "evidence_changed",
+                                            "model_changed",
+                                            "model_unavailable"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "title": "Stale Reasons",
+                                        "type": "array"
+                                      },
+                                      "assessment_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Assessment Id"
+                                      },
+                                      "origin": {
+                                        "enum": [
+                                          "service_model",
+                                          "external_agent",
+                                          "manual",
+                                          "legacy"
+                                        ],
+                                        "title": "Origin",
+                                        "type": "string"
+                                      },
+                                      "answerability": {
+                                        "enum": [
+                                          "answerable",
+                                          "insufficient",
+                                          "conflicting",
+                                          "unknown"
+                                        ],
+                                        "title": "Answerability",
+                                        "type": "string"
+                                      },
+                                      "validity": {
+                                        "enum": [
+                                          "current",
+                                          "stale",
+                                          "unavailable",
+                                          "unknown"
+                                        ],
+                                        "title": "Validity",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "origin",
+                                      "answerability",
+                                      "validity"
+                                    ],
+                                    "title": "GraphAssessmentState",
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
                                   }
-                                },
-                                "required": [
-                                  "assessment_id",
-                                  "graph_release_id",
-                                  "original_question",
-                                  "original_missing_evidence",
-                                  "question_changed",
-                                  "missing_evidence_changed",
-                                  "original_fingerprint_matches",
-                                  "original_support_count",
-                                  "current_support_count",
-                                  "evidence"
                                 ],
-                                "title": "ReceiptComparison",
-                                "type": "object"
-                              },
-                              {
-                                "type": "null"
+                                "default": null
                               }
-                            ],
-                            "default": null
-                          },
-                          "target_kind": {
-                            "enum": [
-                              "graph",
-                              "scenario",
-                              "module",
-                              "step",
-                              "transition",
-                              "data_object",
-                              "effect",
-                              "impact"
-                            ],
-                            "title": "Target Kind",
-                            "type": "string"
-                          },
-                          "target_label": {
-                            "maxLength": 2000,
-                            "minLength": 1,
-                            "title": "Target Label",
-                            "type": "string"
-                          },
-                          "locations": {
-                            "items": {
-                              "additionalProperties": false,
-                              "properties": {
-                                "scenario_key": {
-                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                  "title": "Scenario Key",
-                                  "type": "string"
-                                },
-                                "scenario_label": {
-                                  "maxLength": 200,
-                                  "minLength": 1,
-                                  "title": "Scenario Label",
-                                  "type": "string"
-                                },
-                                "step_key": {
-                                  "anyOf": [
-                                    {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ],
-                                  "default": null,
-                                  "title": "Step Key"
-                                },
-                                "edge_key": {
-                                  "anyOf": [
-                                    {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ],
-                                  "default": null,
-                                  "title": "Edge Key"
-                                },
-                                "effect_key": {
-                                  "anyOf": [
-                                    {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ],
-                                  "default": null,
-                                  "title": "Effect Key"
-                                },
-                                "impact_key": {
-                                  "anyOf": [
-                                    {
-                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                                      "type": "string"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ],
-                                  "default": null,
-                                  "title": "Impact Key"
-                                }
-                              },
-                              "required": [
-                                "scenario_key",
-                                "scenario_label"
-                              ],
-                              "title": "GraphGapLocation",
-                              "type": "object"
                             },
-                            "title": "Locations",
-                            "type": "array"
+                            "required": [
+                              "target_key",
+                              "question",
+                              "missing_evidence",
+                              "key",
+                              "target_kind",
+                              "target_label",
+                              "locations",
+                              "evidence"
+                            ],
+                            "title": "GraphGapOverviewItem",
+                            "type": "object"
                           },
-                          "evidence": {
-                            "items": {
+                          "title": "Gaps",
+                          "type": "array"
+                        },
+                        "open_gap_count": {
+                          "anyOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Open Gap Count"
+                        },
+                        "menu_group": {
+                          "anyOf": [
+                            {
                               "additionalProperties": false,
                               "properties": {
                                 "key": {
@@ -16572,248 +16754,621 @@
                                   "type": "string"
                                 },
                                 "label": {
-                                  "maxLength": 2000,
+                                  "maxLength": 200,
                                   "minLength": 1,
                                   "title": "Label",
                                   "type": "string"
                                 },
-                                "document_label": {
-                                  "maxLength": 2000,
-                                  "minLength": 1,
-                                  "title": "Document Label",
-                                  "type": "string"
-                                },
-                                "claim": {
-                                  "maxLength": 2000,
-                                  "minLength": 1,
-                                  "title": "Claim",
-                                  "type": "string"
-                                },
-                                "document_revision_id": {
-                                  "format": "uuid",
-                                  "title": "Document Revision Id",
-                                  "type": "string"
-                                },
-                                "section_revision_id": {
-                                  "format": "uuid",
-                                  "title": "Section Revision Id",
-                                  "type": "string"
+                                "order": {
+                                  "minimum": 0,
+                                  "title": "Order",
+                                  "type": "integer"
                                 }
                               },
                               "required": [
                                 "key",
                                 "label",
-                                "document_label",
-                                "claim",
-                                "document_revision_id",
-                                "section_revision_id"
+                                "order"
                               ],
-                              "title": "GraphEvidence",
+                              "title": "GraphMenuGroup",
                               "type": "object"
                             },
-                            "title": "Evidence",
-                            "type": "array"
-                          },
-                          "assessment_state": {
-                            "anyOf": [
-                              {
-                                "additionalProperties": false,
-                                "properties": {
-                                  "stale_reasons": {
-                                    "items": {
-                                      "enum": [
-                                        "question_changed",
-                                        "assessment_input_changed",
-                                        "review_inputs_expanded",
-                                        "history_only",
-                                        "evidence_changed",
-                                        "model_changed",
-                                        "model_unavailable"
-                                      ],
-                                      "type": "string"
-                                    },
-                                    "title": "Stale Reasons",
-                                    "type": "array"
-                                  },
-                                  "assessment_id": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ],
-                                    "default": null,
-                                    "title": "Assessment Id"
-                                  },
-                                  "origin": {
-                                    "enum": [
-                                      "service_model",
-                                      "external_agent",
-                                      "manual",
-                                      "legacy"
-                                    ],
-                                    "title": "Origin",
-                                    "type": "string"
-                                  },
-                                  "answerability": {
-                                    "enum": [
-                                      "answerable",
-                                      "insufficient",
-                                      "conflicting",
-                                      "unknown"
-                                    ],
-                                    "title": "Answerability",
-                                    "type": "string"
-                                  },
-                                  "validity": {
-                                    "enum": [
-                                      "current",
-                                      "stale",
-                                      "unavailable",
-                                      "unknown"
-                                    ],
-                                    "title": "Validity",
-                                    "type": "string"
-                                  }
-                                },
-                                "required": [
-                                  "origin",
-                                  "answerability",
-                                  "validity"
-                                ],
-                                "title": "GraphAssessmentState",
-                                "type": "object"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ],
-                            "default": null
-                          }
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null
                         },
-                        "required": [
-                          "target_key",
-                          "question",
-                          "missing_evidence",
-                          "key",
-                          "target_kind",
-                          "target_label",
-                          "locations",
-                          "evidence"
-                        ],
-                        "title": "GraphGapOverviewItem",
+                        "menu_order": {
+                          "anyOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Menu Order"
+                        },
+                        "dependency_status": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "current",
+                                "changed",
+                                "unknown"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Dependency Status"
+                        }
+                      },
+                      "required": [
+                        "graph_key",
+                        "module_label",
+                        "menu",
+                        "has_graph",
+                        "scenarios",
+                        "gaps"
+                      ],
+                      "title": "GraphGapOverviewModule",
+                      "type": "object"
+                    },
+                    "title": "Modules",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "module_count",
+                  "available_count",
+                  "gap_count",
+                  "closed_gap_count",
+                  "modules"
+                ],
+                "title": "GraphGapOverview",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation_status": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
                         "type": "object"
                       },
-                      "title": "Gaps",
-                      "type": "array"
-                    },
-                    "open_gap_count": {
-                      "anyOf": [
-                        {
-                          "minimum": 0,
-                          "type": "integer"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Open Gap Count"
-                    },
-                    "menu_group": {
-                      "anyOf": [
-                        {
-                          "additionalProperties": false,
-                          "properties": {
-                            "key": {
-                              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
-                              "title": "Key",
-                              "type": "string"
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Operation Status"
+                  },
+                  "versioned": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Versioned"
+                  },
+                  "can_analyze": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Can Analyze"
+                  },
+                  "can_replay": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Can Replay"
+                  },
+                  "analysis_set_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Analysis Set Id"
+                  },
+                  "release_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Release Id"
+                  },
+                  "release_no": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Release No"
+                  },
+                  "module_count": {
+                    "title": "Module Count",
+                    "type": "integer"
+                  },
+                  "available_count": {
+                    "title": "Available Count",
+                    "type": "integer"
+                  },
+                  "gap_count": {
+                    "title": "Gap Count",
+                    "type": "integer"
+                  },
+                  "closed_gap_count": {
+                    "title": "Closed Gap Count",
+                    "type": "integer"
+                  },
+                  "modules": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "gaps": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "key": {
+                                "pattern": "^[0-9a-f]{64}$",
+                                "title": "Key",
+                                "type": "string"
+                              },
+                              "gap_id": {
+                                "anyOf": [
+                                  {
+                                    "pattern": "^[0-9a-f]{64}$",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Gap Id"
+                              },
+                              "question": {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "title": "Question",
+                                "type": "string"
+                              },
+                              "status": {
+                                "default": "未补资料",
+                                "enum": [
+                                  "未补资料",
+                                  "待验证",
+                                  "待补资料",
+                                  "已核实"
+                                ],
+                                "title": "Status",
+                                "type": "string"
+                              },
+                              "assessment_state": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "stale_reasons": {
+                                        "items": {
+                                          "enum": [
+                                            "question_changed",
+                                            "assessment_input_changed",
+                                            "review_inputs_expanded",
+                                            "history_only",
+                                            "evidence_changed",
+                                            "model_changed",
+                                            "model_unavailable"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "title": "Stale Reasons",
+                                        "type": "array"
+                                      },
+                                      "assessment_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Assessment Id"
+                                      },
+                                      "origin": {
+                                        "enum": [
+                                          "service_model",
+                                          "external_agent",
+                                          "manual",
+                                          "legacy"
+                                        ],
+                                        "title": "Origin",
+                                        "type": "string"
+                                      },
+                                      "answerability": {
+                                        "enum": [
+                                          "answerable",
+                                          "insufficient",
+                                          "conflicting",
+                                          "unknown"
+                                        ],
+                                        "title": "Answerability",
+                                        "type": "string"
+                                      },
+                                      "validity": {
+                                        "enum": [
+                                          "current",
+                                          "stale",
+                                          "unavailable",
+                                          "unknown"
+                                        ],
+                                        "title": "Validity",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "origin",
+                                      "answerability",
+                                      "validity"
+                                    ],
+                                    "title": "GraphAssessmentState",
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null
+                              },
+                              "review_reason": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "scope_changed",
+                                      "proof_changed",
+                                      "missing_answer",
+                                      "conflicting_proofs",
+                                      "undetermined"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Reason"
+                              },
+                              "review_hold": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "inflight",
+                                      "uncertain_send",
+                                      "unknown_scope"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Hold"
+                              },
+                              "review_operation_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Review Operation Id"
+                              },
+                              "recovery_reason": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "later_receipt",
+                                      "order_unproven"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Recovery Reason"
+                              },
+                              "auto_updated": {
+                                "anyOf": [
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "default": null,
+                                "title": "Auto Updated"
+                              }
                             },
-                            "label": {
-                              "maxLength": 200,
-                              "minLength": 1,
-                              "title": "Label",
-                              "type": "string"
-                            },
-                            "order": {
-                              "minimum": 0,
-                              "title": "Order",
-                              "type": "integer"
-                            }
+                            "required": [
+                              "key",
+                              "question"
+                            ],
+                            "title": "ReviewIndexGap",
+                            "type": "object"
                           },
-                          "required": [
-                            "key",
-                            "label",
-                            "order"
-                          ],
-                          "title": "GraphMenuGroup",
-                          "type": "object"
+                          "title": "Gaps",
+                          "type": "array"
                         },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null
-                    },
-                    "menu_order": {
-                      "anyOf": [
-                        {
-                          "minimum": 0,
-                          "type": "integer"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ],
-                      "default": null,
-                      "title": "Menu Order"
-                    },
-                    "dependency_status": {
-                      "anyOf": [
-                        {
-                          "enum": [
-                            "current",
-                            "changed",
-                            "unknown"
-                          ],
+                        "graph_key": {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "title": "Graph Key",
                           "type": "string"
                         },
-                        {
-                          "type": "null"
+                        "module_label": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "title": "Module Label",
+                          "type": "string"
+                        },
+                        "has_graph": {
+                          "title": "Has Graph",
+                          "type": "boolean"
+                        },
+                        "release_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Release Id"
+                        },
+                        "release_no": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Release No"
+                        },
+                        "source_release_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Source Release Id"
+                        },
+                        "source_release_no": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Source Release No"
+                        },
+                        "checklist_release_id": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Checklist Release Id"
+                        },
+                        "checklist_release_no": {
+                          "anyOf": [
+                            {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Checklist Release No"
+                        },
+                        "dependency_status": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "current",
+                                "changed",
+                                "unknown"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Dependency Status"
+                        },
+                        "workspace_check": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "analysis_set_id": {
+                                  "format": "uuid",
+                                  "title": "Analysis Set Id",
+                                  "type": "string"
+                                },
+                                "graph_key": {
+                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                  "title": "Graph Key",
+                                  "type": "string"
+                                },
+                                "open_gap_count": {
+                                  "title": "Open Gap Count",
+                                  "type": "integer"
+                                },
+                                "closed_gap_count": {
+                                  "title": "Closed Gap Count",
+                                  "type": "integer"
+                                },
+                                "note": {
+                                  "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                                  "title": "Note",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "analysis_set_id",
+                                "graph_key",
+                                "open_gap_count",
+                                "closed_gap_count"
+                              ],
+                              "title": "GraphWorkspaceCheck",
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null
                         }
+                      },
+                      "required": [
+                        "gaps",
+                        "graph_key",
+                        "module_label",
+                        "has_graph"
                       ],
-                      "default": null,
-                      "title": "Dependency Status"
-                    }
+                      "title": "ReviewIndexModule",
+                      "type": "object"
+                    },
+                    "title": "Modules",
+                    "type": "array"
                   },
-                  "required": [
-                    "graph_key",
-                    "module_label",
-                    "menu",
-                    "has_graph",
-                    "scenarios",
-                    "gaps"
-                  ],
-                  "title": "GraphGapOverviewModule",
-                  "type": "object"
+                  "view": {
+                    "const": "review",
+                    "title": "View",
+                    "type": "string"
+                  }
                 },
-                "title": "Modules",
-                "type": "array"
+                "required": [
+                  "module_count",
+                  "available_count",
+                  "gap_count",
+                  "closed_gap_count",
+                  "modules",
+                  "view"
+                ],
+                "title": "GraphReviewIndex",
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "unchanged": {
+                    "const": true,
+                    "title": "Unchanged",
+                    "type": "boolean"
+                  },
+                  "analysis_set_id": {
+                    "format": "uuid",
+                    "title": "Analysis Set Id",
+                    "type": "string"
+                  },
+                  "graph_read_digest": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "title": "Graph Read Digest",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "unchanged",
+                  "analysis_set_id",
+                  "graph_read_digest"
+                ],
+                "title": "GraphOverviewUnchanged",
+                "type": "object"
               }
-            },
-            "required": [
-              "module_count",
-              "available_count",
-              "gap_count",
-              "closed_gap_count",
-              "modules"
             ],
-            "title": "GraphGapOverview",
-            "type": "object"
+            "title": "Data"
           },
           "meta": {
             "additionalProperties": true,
@@ -16825,7 +17380,7 @@
           "data",
           "meta"
         ],
-        "title": "PrototypeEnvelope[GraphGapOverview]",
+        "title": "PrototypeEnvelope[Union[GraphGapOverview, GraphReviewIndex, GraphOverviewUnchanged]]",
         "type": "object"
       },
       "annotations": {

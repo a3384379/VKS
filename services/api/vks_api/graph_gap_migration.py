@@ -7,6 +7,7 @@ passage may revoke an intact generated leaf, never an independently edited fact.
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
+from types import MappingProxyType
 
 from .business_graph_contracts import BusinessGraphInput
 from .business_graph_generation import GenerationTarget
@@ -14,6 +15,7 @@ from .graph_evolution import GraphEvolution
 from .graph_evolution_contracts import GraphEvidenceRepairChange
 from .graph_evolution_projection import branch_keys, evidence_for
 from .graph_evolution_repairs import apply_repairs, describe_repair, inspect_citations
+from .graph_parse_cache import ParseCache
 from .models import Entity, Release, Revision
 from .service import DomainError, canonical, sha
 from .versioning.graphs import graph_revision
@@ -172,11 +174,28 @@ def _withdrawal(base, key, change, alignments):
     return describe_repair(base, repair, alignments[key], None)
 
 
+_block_syntax = ParseCache(128, 1024 * 1024)
+
+
+def _parsed_blocks(raw):
+    from .business_graph_supplements import _supplement_blocks
+
+    if len(raw) > 64 * 1024:
+        return _supplement_blocks(raw)
+    parsed = _block_syntax.get(raw)
+    if parsed is None:
+        manifest, header, blocks = _supplement_blocks(raw)
+        parsed = _block_syntax.remember(raw, (manifest, header, MappingProxyType(blocks)), len(raw))
+    return parsed
+
+
 def _blocks(service, s, actor, pid, choices, doc):
     """Index the authorized section membership once for each document revision."""
-    from .business_graph_supplements import _supplement_blocks, parse_gap
+    from .business_graph_supplements import parse_gap
 
-    manifest, header, blocks = _supplement_blocks(doc.content.encode())
+    # Only Markdown syntax can be shared. Rebuild the authorized subtree
+    # using this document's revision IDs, section order and current visibility.
+    manifest, header, blocks = _parsed_blocks(doc.content.encode())
     ordered, visible = service._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
     anchors = defaultdict(list)
     for row in ordered:

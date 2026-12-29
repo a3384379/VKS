@@ -238,7 +238,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap, *, view=None):
     from .graph_gap_review import GapReview, prepare
     from .graph_review_authority import _receipts
     from .graph_review_recovery import historical_decision, recoverable
-    from .knowledge_assessments import authorize_history_id
+    from .knowledge_assessments import authorize_history_id, authorize_history_ids
 
     diagnosis = {}
     archived = gap.review_reason == "proof_changed" and gap.review_history
@@ -270,8 +270,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap, *, view=None):
             if not visible_judgment(gap):
                 return None
             records = _receipts(s, pid, form.graph_key, gap.key)
-            for receipt_id, _ in records:
-                authorize_history_id(service, s, actor, pid, receipt_id)
+            authorize_history_ids(service, s, actor, pid, (receipt_id for receipt_id, _ in records))
             aid = str(form.analysis_set_id)
             proof = record["gap_judgments"][gap.key]
             if proof.get("members") and proof.get("quotes"):
@@ -302,8 +301,7 @@ def recovery_reason(graphs, s, actor, pid, form, gap, *, view=None):
         comparisons = []
         historical_decision(graphs, s, actor, pid, query, prepared, gap.key, diagnostics=reasons,
                             comparisons=comparisons, diagnosis=diagnosis)
-        for result in comparisons:
-            authorize_history_id(service, s, actor, pid, str(result.assessment_id))
+        authorize_history_ids(service, s, actor, pid, (str(result.assessment_id) for result in comparisons))
         gap.verdict_comparisons = comparisons
         gap.recovery_checks = list(reasons)
         gap.recovery_diagnosis = diagnosis.get("recovery_diagnosis")
