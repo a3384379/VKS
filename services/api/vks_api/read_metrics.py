@@ -72,6 +72,9 @@ class ReadMetrics:
         with self.cache.lock:
             self.cache.running -= 1
             self.cache.last_request = monotonic()
+            if (getattr(response, "status_code", None) == 200
+                    and getattr(request.scope.get("route"), "name", None) in {"business_graph_gap_overview", "read_review"}):
+                self.cache.graph_read_finished()
         if start:
             token, wall, cpu = start
             counters = current.get()

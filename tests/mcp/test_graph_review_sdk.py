@@ -67,18 +67,64 @@ async def test_review_batch_one_snapshot_order_scope_and_conditional_details(x, 
         compact = await call(**scope, review_batch=batch, if_graph_digest=digest, view="review")
         assert compact["data"]["view"] == "review" and compact["review_batch"] == expected
         assert len(reads) == len(set(reads)) == 3 and None not in reads
+        for condition in ({}, {"if_graph_digest": digest}):
+            result = await sdk.call_tool("list_business_graphs", {
+                **scope, "review_batch": batch, "structured_only": True, **condition,
+            })
+            assert not result.isError and result.content == []
+            assert result.structuredContent["data"] == (repeated if condition else initial)["data"]
+            assert result.structuredContent["review_batch"] == expected
         for change in ({"selection_version": batch["selection_version"] + 1},
                        {"authoring_graph_key": "missing"},
                        {"gaps": [targets[0], {**targets[1], "gap_id": "f" * 64}]}):
             result = await sdk.call_tool("list_business_graphs", {
-                **scope, "review_batch": {**batch, **change}, "if_graph_digest": digest,
+                **scope, "review_batch": {**batch, **change}, "if_graph_digest": digest, "structured_only": True,
             })
             assert result.isError and "review_batch" not in result.structuredContent
+            assert json.loads(result.content[0].text) == result.structuredContent
     token = x.s.create_token(x.o, x.pid, {"name": "readonly", "scopes": ["knowledge:read"]})
     denied = x.w.post(x.path + "review-snapshot", headers={"Authorization": f"Bearer {token['token']}"},
                       json={"analysis_set_id": x.aid, "review_batch": batch})
     assert denied.status_code in (403, 404) and "data" not in denied.json()
     assert not x.calls
+
+
+@pytest.mark.asyncio
+async def test_structured_batch_through_connector_preserves_the_authorized_snapshot(x, monkeypatch):
+    from vks_api import business_graph_overview
+
+    fixtures.two(x)
+    scope = {"project_id": x.pid, "analysis_set_id": x.aid}
+    with live_api(x.w.app) as api, live_api(create_http_app(APIBridge(api), FULL)) as gateway:
+        async with (
+            httpx.AsyncClient(headers=x.h, trust_env=False) as client,
+            streamable_http_client(gateway + "/mcp", http_client=client) as (receive, send, _),
+            ClientSession(receive, send) as sdk,
+        ):
+            await sdk.initialize()
+            docs = await sdk.call_tool("list_workspace_documents", scope)
+            initial = await sdk.call_tool("list_business_graphs", scope)
+            module = next(m for m in initial.structuredContent["data"]["modules"] if m["graph_key"] == "example")
+            author = await sdk.call_tool("get_business_graph_authoring", {
+                "project_id": x.pid, "graph_key": "example", "release_id": module["source_release_id"],
+            })
+            assert author.structuredContent["data"]["workspace_check"]
+
+            # The authoring read must use the just-verified directory. The
+            # standalone route exercised above still checks its own module.
+            def unexpected(*args, **kw):
+                raise AssertionError("duplicate workspace projection")
+
+            monkeypatch.setattr(business_graph_overview, "gap_overview", unexpected)
+            args = {**scope, "structured_only": True, "review_batch": {
+                "selection_version": docs.structuredContent["data"]["selection_version"],
+                "gaps": [{"graph_key": "example", "gap_id": module["gaps"][0]["gap_id"]}],
+                "authoring_graph_key": "example",
+            }}
+            result = await sdk.call_tool("list_business_graphs", args)
+            assert not result.isError and result.content == []
+            assert result.structuredContent["data"] == initial.structuredContent["data"]
+            assert result.structuredContent["review_batch"]["authoring"] == author.structuredContent["data"]
 
 
 @pytest.mark.asyncio

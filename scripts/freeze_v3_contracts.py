@@ -155,7 +155,8 @@ def mcp_document():
         "重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。"
         "已知题号时，编辑者可传 review_batch（selection_version、1–8 个 gaps、可选 authoring_graph_key），"
         "在同一只读快照取得图谱、前 30 份文档、逐题详情及编写上下文。即使 data.unchanged，"
-        "顶层 review_batch 也返回本次重新读取的结果。"
+        "顶层 review_batch 也返回本次重新读取的结果。能直接读取 structuredContent 的批量客户端"
+        "可指定 structured_only=true，成功时不再附带重复的 JSON 文本。"
     )
     overview_scope = graph_overview["inputSchema"]
     overview_scope["properties"].update(analysis_set_id=uuid, release_id=uuid, view={"type": "string", "enum": ["full", "review"]})
@@ -165,7 +166,10 @@ def mcp_document():
     batch = GraphReviewBatch.model_json_schema()
     overview_scope.setdefault("$defs", {}).update(batch.pop("$defs"))
     overview_scope["properties"]["review_batch"] = batch
-    overview_scope["dependentRequired"] = {"if_graph_digest": ["analysis_set_id"], "review_batch": ["analysis_set_id"]}
+    overview_scope["properties"]["structured_only"] = {"type": "boolean"}
+    overview_scope["dependentRequired"] = {
+        "if_graph_digest": ["analysis_set_id"], "review_batch": ["analysis_set_id"], "structured_only": ["review_batch"],
+    }
     overview_scope["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
     graph_overview["outputSchema"] = create_model(
         "GraphReviewResult", __base__=PrototypeEnvelope[GraphGapOverview | review_index | unchanged],

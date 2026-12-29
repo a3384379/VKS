@@ -191,26 +191,59 @@ class ProjectTools:
             "related": self.assistant.related(actor, pid, form),
         }
 
+    def _document_headers(self, s, actor, pid, choices):
+        from sqlalchemy import func, select
+
+        from .graph_material import graph_evidence, graph_evidence_fields
+        from .models import Artifact, Entity, Revision
+        from .reading import lookup_batches, lookup_ids, revision_batch_filter
+
+        reading = self.links.reader.reading
+        if not (s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+                and all(reading.permissions(s, actor, pid))):
+            for entity, revision in self.links._rows(s, actor, pid, choices, types={"document"}):
+                if not graph_evidence(revision):
+                    meta = revision.metadata_json
+                    path = meta.get("material_path") or s.get(Artifact, revision.artifact_id).relative_path
+                    yield entity.id, revision.id, revision.name, path, meta.get("row_version", 1)
+            return
+
+        # Only the selected document headers are needed. Avoid loading section
+        # bodies, attachment metadata and ORM relationships for a directory.
+        docs = select(Entity.id).where(Entity.project_id == pid, Entity.type == "document")
+        ids = [choices[eid] for group in lookup_batches(s, list(choices))
+               for eid in s.scalars(docs.where(Entity.id.in_(lookup_ids(s, group))))]
+        meta = Revision.metadata_json
+        query = reading._owned_revisions(pid).where(Entity.type == "document").add_columns(
+            Revision.name, Artifact.relative_path, meta["material_path"].as_string(),
+            meta["material_purpose"].as_string(), Revision.locator["relative_path"].as_string(),
+            meta["row_version"], func.json_type(meta, "$.row_version"),
+        )
+        for group in lookup_batches(s, ids):
+            for rid, eid, name, path, material, purpose, location, version, kind in s.execute(
+                query.where(revision_batch_filter(s, group))
+            ):
+                if choices.get(eid) != rid or graph_evidence_fields(
+                    {"material_path": material, "material_purpose": purpose}, {"relative_path": location},
+                ):
+                    continue
+                yield eid, rid, name, material or path, version if kind is not None else 1
+
     def workspace_documents(self, actor, pid, form, *, session=None):
-        from .graph_material import graph_evidence
-        from .models import Artifact
 
         with nullcontext(session) if session is not None else self.links.reader.reading.db() as s:
             analysis, _, choices, _ = self.links.reader.scope(s, actor, pid, form.analysis_set_id, None)
             keyword = form.query.strip().casefold()
             rows = []
-            for entity, revision in self.links._rows(s, actor, pid, choices, types={"document"}):
-                if graph_evidence(revision):
-                    continue
-                path = revision.metadata_json.get("material_path") or s.get(Artifact, revision.artifact_id).relative_path
-                if keyword and keyword not in revision.name.casefold() and keyword not in path.casefold():
+            for eid, rid, name, path, version in self._document_headers(s, actor, pid, choices):
+                if keyword and keyword not in name.casefold() and keyword not in path.casefold():
                     continue
                 rows.append(WorkspaceDocumentItem(
-                    document_id=entity.id,
-                    revision_id=revision.id,
-                    name=revision.name,
+                    document_id=eid,
+                    revision_id=rid,
+                    name=name,
                     path=path,
-                    row_version=revision.metadata_json.get("row_version", 1),
+                    row_version=version,
                 ))
             rows.sort(key=lambda row: (row.path.casefold(), row.document_id))
             end = form.offset + form.limit

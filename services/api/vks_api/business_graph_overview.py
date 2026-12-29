@@ -151,7 +151,7 @@ def project_gaps(projection, resolve_impact=None, *, summary=False):
     return list(gaps.values())
 
 
-def workspace_checks(graphs, s, actor, pid, rid, keys):
+def workspace_checks(graphs, s, actor, pid, rid, keys, *, live=None):
     """Report visible working edits based on this snapshot, separate from its frozen data."""
     if not rid or not keys or not graphs.links.service._can(s, actor, pid, "knowledge:edit"):
         return {}
@@ -168,8 +168,10 @@ def workspace_checks(graphs, s, actor, pid, rid, keys):
     changed = {key for key, ref in refs.items() if ref and records[ref]["release_id"] == rid}
     if not changed:
         return {}
-    # Reuse the same scope, permission filtering and proof checks as the live directory.
-    live = gap_overview(graphs, actor, pid, None, aid, session=s, graph_keys=changed)
+    # A batch already computed the authorized full workspace in this same
+    # transaction. Keep the edit and source-version checks above in both paths.
+    if live is None or live.release_id or str(live.analysis_set_id) != aid:
+        live = gap_overview(graphs, actor, pid, None, aid, session=s, graph_keys=changed)
     result = {}
     for module in live.modules:
         if not module.has_graph or module.graph_key not in changed:

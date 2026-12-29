@@ -105,6 +105,18 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     const content = [{ type: "text", text: JSON.stringify(structuredContent) }];
     const message = { jsonrpc: "2.0", id: 1, result: { content, structuredContent, isError: false } };
     const canonical = JSON.stringify(message);
+    const only = JSON.stringify({ ...message, result: { ...message.result, content: [] } });
+    onRead = response => response.writeHead(200, {
+      "Content-Type": "application/json", "Content-Length": Buffer.byteLength(only),
+      "X-VKS-MCP-Layout": "structured-only",
+    }).end(only);
+    const direct = await call("/mcp", { ...json, "X-VKS-MCP-Encoding": "gzip", "X-VKS-MCP-Layout": "structured-v2" });
+    assert.equal(direct.headers.get("content-type"), packedRpcType);
+    assert.equal(direct.headers.get("x-vks-mcp-layout"), null);
+    assert.equal(direct.headers.get("x-vks-mcp-full-size"), null);
+    assert.equal(Number(direct.headers.get("x-vks-mcp-size")), Buffer.byteLength(only));
+    assert.equal(gunzipSync(Buffer.from(await direct.arrayBuffer())).toString(), only);
+    onRead = undefined;
     const large = canonical.replaceAll("🚗", "🚗" + "相同的图谱核验记录".repeat(2));
     const text = '{"data": {"quote": ' + JSON.stringify(structuredContent.data.quote) + ', "active": false, "missing": null}}';
     const spaced = JSON.stringify({ ...message, result: { ...message.result, content: [{ type: "text", text }] } });

@@ -265,6 +265,7 @@ try {
   for (const gaps of groups) {
     const result = await reviewer.read({
       projectId, checkpoint, targets: { gaps, authoringGraphKey: selectedModuleKey },
+      structuredOnly: true,
     });
     await inspect(result);
   }
@@ -275,6 +276,16 @@ try {
 
 使用 `targets` 时必须传断点，脚本不调用 `open_workspace`，也不在失败后尝试旧流程。需要先看图谱再选题时沿用 `select`。如果服务端声明批量读取能力且选择的题目满足条件，脚本将原来的详情、编写上下文和末次核对合并为一次条件请求，只有在图谱仍匹配时才接受结果。其余情况保留原分步路径。比较新旧性能时单列已知题号、动态选题和仅需精简视图的流程。
 
+当前版本支持在批量请求中按需省去重复文本。先确认服务端的 `list_business_graphs` 输入契约有 `structured_only`，并确认客户端能读取 `structuredContent`。上述 `structuredOnly: true` 只在携带 `review_batch` 的请求中发送 `structured_only: true`。成功时 `content` 是空数组，完整结构化结果和摘要规则不变，失败时仍返回错误文本。旧服务或只读文本的客户端请省略此选项。测量时分别记录隧道响应体、Worker 交给客户端的 JSON 长度和实际工具耗时。
+
+批量读取时，编写上下文核对编辑权限、工作区和来源保存版后，可直接从同一事务中的完整图谱计算 `workspace_check`。独立读取编写上下文时仍按模块核验。SQLite 在调用者同时有来源和追踪读取权限时只查询文档列表所需的列，仍核对项目、修订选择、对象归属和补充资料标记。其他权限沿用原有逐项可见性检查。
+
 图谱读取在单次只读事务中按批次准备历史判断的上下文、补充资料及来源策略输入。文档归属、移除状态和材料标识可取自独立结构字段，原始元数据保留在 `Revision.metadata_json`。章节范围比较、嵌入声明及回执校验仍使用完整数据。跨请求仅使用既有的不可变事实和有界语法索引，不缓存权限结论。
 
 执行 `node --test scripts/studio_graph_review.test.mjs` 检查并发上限、返回顺序、工作区变更、条件响应和失败处理。不能用两次快照比对代替写入时的版本校验。
+
+### 本机 Studio 的空闲回收
+
+由 `scripts/dev_studio.py` 启动的本地调度 API 进程，在 Python 循环垃圾回收已开启且阈值为默认的 `(700, 10, 10)` 时，将分配阈值上调至 8400。持续访问期间自动回收仍生效。图谱读请求成功且有对象晋升到老年代后，现有的读取刷新线程会在连续 3 秒没有在途 HTTP 请求时尝试一次全代回收。多次请求合并，期间若已自动全代回收就跳过。退出时恢复原阈值，已自定义的阈值保持不变。
+
+空闲回收仍会占用 Python 解释器，刚好到达的新请求可能等待。比较策略时同时记录首次读取、连续读取、GC 时间、包含空闲回收的总处理时间和内存峰值。内存紧张或需保留原调度方式时，可在启动 Studio 前设置 `VKS_STUDIO_IDLE_GC=0`。

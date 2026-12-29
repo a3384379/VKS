@@ -453,6 +453,8 @@ class APIBridge:
         if name == "list_business_graphs":
             view = a.pop("view", "full")
             previous = a.pop("if_graph_digest", None)
+            # The presentation preference belongs to the outer MCP transport.
+            a.pop("structured_only", None)
             workspace = a.get("analysis_set_id")
             base = f"/api/v3/projects/{project}/business-graphs/gaps/"
             if "review_batch" in a:
@@ -843,7 +845,10 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                         "error": {"code": "VKS_CONTRACT_MISMATCH", "message": "请检查服务端契约", "retryable": False}
                     },
                 )
-            response = _tool_result(public, images)
+            if name == "list_business_graphs" and arguments.get("structured_only") is True:
+                response = types.CallToolResult(content=[], structuredContent=public)
+            else:
+                response = _tool_result(public, images)
             if (readonly or images) and len(response.model_dump_json().encode("utf-8")) > MAX_READONLY_RESULT_BYTES:
                 if readonly and name == "get_interactive_context":
                     response = _tool_result(_compact_interactive_context(public, arguments["package_id"]), images)
