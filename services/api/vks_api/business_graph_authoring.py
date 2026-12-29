@@ -305,10 +305,10 @@ class GraphAuthoring:
             self._validate_links(s, actor, pid, target, graph, existing=True)
         return target, self._context(pid, key, target, graph)
 
-    def _checked(self, s, actor, pid, key, result):
+    def _checked(self, s, actor, pid, key, result, *, live=None):
         from .business_graph_overview import workspace_checks
 
-        checks = workspace_checks(self.graphs, s, actor, pid, str(result.release_id), {key})
+        checks = workspace_checks(self.graphs, s, actor, pid, str(result.release_id), {key}, live=live)
         result.workspace_check = checks.get(key)
         return result
 
@@ -316,12 +316,12 @@ class GraphAuthoring:
         with self.graphs.reading.db() as s:
             return self.read_in_session(s, actor, pid, key, release_id)
 
-    def read_in_session(self, s, actor, pid, key, release_id):
+    def read_in_session(self, s, actor, pid, key, release_id, *, live=None):
         from .graph_read_facts import read_facts
 
         with read_facts(s, pid, actor=actor):
             _, result = self._read(s, actor, pid, key, release_id)
-            return self._checked(s, actor, pid, key, result)
+            return self._checked(s, actor, pid, key, result, live=live)
 
     @staticmethod
     def _validate_identity(pid, key, current, graph):

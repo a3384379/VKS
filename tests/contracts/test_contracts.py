@@ -95,6 +95,10 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     target = {"graph_key": "example", "gap_id": "b" * 64}
     batch = {"selection_version": 1, "gaps": [target], "authoring_graph_key": "example"}
     assert graph_overview({**current, "review_batch": batch, "if_graph_digest": "a" * 64, "view": "review"})
+    assert graph_overview({**current, "review_batch": batch, "structured_only": True})
+    assert not graph_overview({**current, "structured_only": True})
+    assert not graph_overview({**current, "review_batch": batch, "structured_only": 1})
+    assert not graph_overview({**baseline, "review_batch": batch, "structured_only": True})
     assert not graph_overview({**baseline, "review_batch": batch})
     for invalid in (None, {}, {**batch, "selection_version": True}, {**batch, "release_id": baseline["release_id"]},
                     {**batch, "gaps": []}, {**batch, "gaps": [target, target]},

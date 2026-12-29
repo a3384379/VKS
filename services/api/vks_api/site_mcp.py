@@ -50,12 +50,15 @@ async def rpc_request(request):
     return json.loads(data)
 
 
-def tool_reply(value, *, error=False):
+def tool_reply(value, *, error=False, structured_only=False):
     from mcp.types import CallToolResult, TextContent
 
-    serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    content = []
+    if error or not structured_only:
+        serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        content.append(TextContent(type="text", text=serialized))
     return CallToolResult(
-        isError=error, content=[TextContent(type="text", text=serialized)], structuredContent=value,
+        isError=error, content=content, structuredContent=value,
     ).model_dump(mode="json", exclude_none=True)
 
 
@@ -136,7 +139,8 @@ def install_site_mcp(app):
                     value = public_projection(await bridge.dispatch(name, arguments), spec["outputSchema"])
                     if not Draft202012Validator(spec["outputSchema"], format_checker=checker).is_valid(value):
                         raise GatewayError({"code": "VKS_CONTRACT_MISMATCH", "message": "服务结果不符合工具契约"})
-                    result = tool_reply(value)
+                    single = name == "list_business_graphs" and arguments.get("structured_only") is True
+                    result = tool_reply(value, structured_only=single)
                 except GatewayError as error:
                     observation.error_code = code_or_none(error.error.get("code")) or "VKS_TOOL_FAILED"
                     if error.error.get("code") == "VKS_UNAUTHENTICATED":
@@ -152,4 +156,7 @@ def install_site_mcp(app):
                     }}, error=True)
         else:
             return rpc_error(request_id, -32601, "Method not found")
-        return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
+        response = JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
+        if method == "tools/call" and result.get("content") == [] and result.get("isError") is False:
+            response.headers["X-VKS-MCP-Layout"] = "structured-only"
+        return response

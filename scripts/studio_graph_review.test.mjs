@@ -147,6 +147,21 @@ function batched(change = () => {}) {
   return { read, requests, calls, options: { ...scope, checkpoint, targets: select() }, dynamic: { ...options, checkpoint } };
 }
 
+test("only opted-in batches require structured replies, without retrying text-only responses", async () => {
+  const { read, requests, options, dynamic } = batched();
+  const full = await readStudioGraphReview(read, options);
+  assert.equal(requests[0].structured_only, undefined);
+  const structured = await readStudioGraphReview(read, { ...dynamic, structuredOnly: true });
+  assert.equal(requests[1].structured_only, undefined);
+  assert.equal(requests[2].structured_only, true);
+  assert.deepEqual(structured.overview, full.overview);
+  await assert.rejects(readStudioGraphReview(async (name, args) => {
+    const response = await read(name, args);
+    return { content: [{ type: "text", text: JSON.stringify(response.structuredContent) }] };
+  }, { ...options, structuredOnly: true }), /结构化/);
+  assert.equal(requests.length, 4);
+});
+
 test("pinned targets use one fresh snapshot per call, including digest hits", async () => {
   const { read, calls, options, requests } = batched();
   const reviewer = createStudioGraphReviewer(read);

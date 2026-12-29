@@ -169,6 +169,13 @@ createServer((request, response) => {
           outgoing["content-type"] = packedRpcType;
           outgoing["x-vks-mcp-size"] = String(size);
           const layout = request.headers["x-vks-mcp-layout"];
+          // Only the authenticated local MCP server can mark an already
+          // single-copy reply. The Worker still checks gzip, length and JSON.
+          if (result.headers["x-vks-mcp-layout"] === "structured-only") {
+            response.writeHead(200, outgoing);
+            pipeline(result, createGzip({ level: size >= 256 * 1024 ? 6 : 3 }), response, () => {});
+            return;
+          }
           if ((layout === "structured-v1" || layout === "structured-v2") && !checkingLayout &&
               size >= 64 * 1024 && size <= maxSingleRpcBytes) {
             void sendStructured(result, response, outgoing, size, layout);

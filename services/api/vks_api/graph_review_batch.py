@@ -95,7 +95,7 @@ def install_review_batch(app, authoring, envelope, actor):
                 sources = [m.source_release_id for m in view.modules if m.graph_key == key]
                 if len(sources) != 1 or not sources[0]:
                     raise missing()
-                context = authoring.read_in_session(s, a, project, key, sources[0])
+                context = authoring.read_in_session(s, a, project, key, sources[0], live=view)
             items = GraphReviewItems(documents=documents, details=details, authoring=context)
         if facts and facts.dirty:
             background_tasks.add_task(facts.publish, service)

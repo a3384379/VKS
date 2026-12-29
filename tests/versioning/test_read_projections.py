@@ -13,6 +13,77 @@ from tests.interactive import test_materials as cases
 materials = cases.materials
 
 
+def test_studio_idle_gc_batches_reads_without_blocking_active_requests(materials, monkeypatch):
+    from types import SimpleNamespace
+
+    from vks_api import read_projections
+    from vks_api.read_metrics import ReadMetrics
+
+    _, service, *_ = materials
+    cache = service.projections
+    metrics = ReadMetrics(service)
+    totals = [0, 0, 0]
+    calls = []
+    thresholds = [(700, 10, 10)]
+    enabled = True
+
+    def collect(generation):
+        assert not cache.lock.locked()
+        totals[generation] += 1
+        calls.append(generation)
+        return 23
+
+    monkeypatch.setattr(read_projections, "gc", SimpleNamespace(
+        get_threshold=lambda: thresholds[-1], set_threshold=lambda *values: thresholds.append(values),
+        get_stats=lambda: [{"collections": x} for x in totals], get_count=lambda: (10, 2, 1),
+        isenabled=lambda: enabled, collect=collect,
+    ))
+    monkeypatch.setattr(cache, "_schedule", lambda: None)
+    monkeypatch.setenv("VKS_TASK_MODE", "local")
+    monkeypatch.setenv("VKS_STUDIO_IDLE_GC", "1")
+    monkeypatch.delenv("VKS_LAUNCHER_INSTANCE", raising=False)
+    with cache.studio_gc():
+        assert len(thresholds) == 1
+    monkeypatch.setenv("VKS_LAUNCHER_INSTANCE", "fixture")
+
+    def finish(name="read_review", status=200):
+        request = SimpleNamespace(scope={"route": SimpleNamespace(name=name, path="/test")})
+        metrics.end(request, metrics.begin(), SimpleNamespace(status_code=status, headers={}))
+
+    with cache.studio_gc():
+        assert thresholds[-1] == (8400, 10, 10)
+        finish()
+        finish("business_graph_gap_overview")
+        cache.idle()  # inside the quiet period
+        cache.last_request -= 4
+        outer = metrics.begin()
+        cache.idle()  # the outer MCP request is still serializing
+        metrics.end(SimpleNamespace(scope={}), outer, None)
+        assert not calls
+        cache.last_request -= 4
+        cache.idle()
+        cache.idle()
+        assert calls == [2] and cache.stats["idle_gc", "collected"] == 23
+        finish("other")
+        finish(status=403)
+        cache.last_request -= 4
+        cache.idle()
+        finish()
+        totals[2] += 1  # automatic collection already covered the pending work
+        cache.last_request -= 4
+        cache.idle()
+        finish()
+        enabled = False
+        cache.last_request -= 4
+        cache.idle()
+        assert calls == [2]
+    assert thresholds[-1] == thresholds[0] and not cache._idle_gc
+    thresholds.append((1000, 8, 8))
+    enabled = True
+    with cache.studio_gc():
+        assert thresholds[-1] == (1000, 8, 8)
+
+
 def test_projection_rebuild_and_coalescing(materials):
     _, service, *_ = materials
     cache = service.projections

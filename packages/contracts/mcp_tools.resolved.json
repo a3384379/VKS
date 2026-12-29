@@ -14948,7 +14948,7 @@
     {
       "name": "list_business_graphs",
       "title": "查找关联图谱和资料缺口",
-      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。已知题号时，编辑者可传 review_batch（selection_version、1–8 个 gaps、可选 authoring_graph_key），在同一只读快照取得图谱、前 30 份文档、逐题详情及编写上下文。即使 data.unchanged，顶层 review_batch 也返回本次重新读取的结果。",
+      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。已知题号时，编辑者可传 review_batch（selection_version、1–8 个 gaps、可选 authoring_graph_key），在同一只读快照取得图谱、前 30 份文档、逐题详情及编写上下文。即使 data.unchanged，顶层 review_batch 也返回本次重新读取的结果。能直接读取 structuredContent 的批量客户端可指定 structured_only=true，成功时不再附带重复的 JSON 文本。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -15033,6 +15033,9 @@
             ],
             "title": "GraphReviewBatch",
             "type": "object"
+          },
+          "structured_only": {
+            "type": "boolean"
           }
         },
         "title": "GraphGenerationScope",
@@ -15046,6 +15049,9 @@
           ],
           "review_batch": [
             "analysis_set_id"
+          ],
+          "structured_only": [
+            "review_batch"
           ]
         },
         "oneOf": [

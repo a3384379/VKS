@@ -32,7 +32,9 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     @asynccontextmanager
     async def lifespan(app):
-        with (checkpoints.running() if checkpoints else nullcontext()), collector.running():
+        with (checkpoints.running() if checkpoints else nullcontext()), collector.running(), (
+            service.projections.studio_gc() if enable_worker else nullcontext()
+        ):
             try:
                 from .graph_review_maintenance import startup_recovery
                 from .graph_review_retry import ReviewRetry

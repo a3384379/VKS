@@ -27,6 +27,25 @@ def binding(web, pid, aid, grant):
     ][0]
 
 
+def test_workspace_document_headers_match_policy_reader_and_filter_before_paging(interactive, monkeypatch):
+    from vks_api.project_tools import ProjectTools, WorkspaceDocumentQuery
+
+    _, service, owner, pid, aid, *_ = interactive
+    tools = ProjectTools(service)
+    reading = tools.links.reader.reading
+    forms = [WorkspaceDocumentQuery(analysis_set_id=aid, limit=1, offset=i) for i in (0, 1)]
+    headers = [tools.workspace_documents(owner, pid, form) for form in forms]
+    assert headers[0].documents
+    query = headers[0].documents[0].path.swapcase()
+    forms.append(WorkspaceDocumentQuery(analysis_set_id=aid, query=query))
+    headers.append(tools.workspace_documents(owner, pid, forms[-1]))
+    assert headers[-1].documents == headers[0].documents
+    # Only change the optimization gate. The fallback still uses the real
+    # owner's grants and the same selected revisions.
+    monkeypatch.setattr(reading, "permissions", lambda *a: (False, False))
+    assert [tools.workspace_documents(owner, pid, form) for form in forms] == headers
+
+
 def test_guided_reassociation_can_rewrite_manual_and_preserves_old_revision(assistant):
     (web, service, _owner, pid, aid, grant, package, section, _), body, calls = assistant
     v = current(web, pid, aid, grant)["selection_version"]

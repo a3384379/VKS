@@ -24,9 +24,10 @@ export function createStudioGraphReviewer(callTool) {
   };
 }
 
-async function review(callTool, { projectId, select, targets, reviewIndex = false, checkpoint }, previous, retain) {
+async function review(callTool, { projectId, select, targets, reviewIndex = false, structuredOnly = false, checkpoint }, previous, retain) {
   async function read(name, args) {
     const result = await callTool(name, args);
+    if (args.structured_only && !result.structuredContent) throw new Error("Studio 未返回结构化复核结果");
     const payload = result.structuredContent ?? JSON.parse(result.content[0].text);
     if (result.isError || !payload?.data) throw new Error(`Studio 读取失败 ${name}`);
     return payload;
@@ -51,6 +52,7 @@ async function review(callTool, { projectId, select, targets, reviewIndex = fals
   const overview = (digest, batch) => read("list_business_graphs", {
     ...scope, ...(reviewIndex ? { view: "review" } : {}), ...(digest ? { if_graph_digest: digest } : {}),
     ...(batch ? { review_batch: batch } : {}),
+    ...(batch && structuredOnly ? { structured_only: true } : {}),
   });
   const key = JSON.stringify([projectId, scope.analysis_set_id, version, reviewIndex]);
   const prior = previous?.key === key ? previous : undefined;

@@ -1,5 +1,6 @@
 """Disposable read models. No credentials, grants or HTTP responses are persisted."""
 
+import gc
 import hashlib
 import json
 import os
@@ -157,6 +158,8 @@ class Projections:
         self.scan_samples = deque(maxlen=128) if self.samples is not None else None
         self.inspections = {}
         self.running = 0
+        self._idle_gc = False
+        self._collect_after = None
         self.last_request = time.monotonic()
         self.disk = threading.Semaphore(1)
         # Keep a single writer to the bounded retained closure. Independent
@@ -386,10 +389,49 @@ class Projections:
             else:
                 self.stats[stage, "unavailable"] += 1
 
+    @contextmanager
+    def studio_gc(self):
+        """Only tune the dedicated Studio process, never an embedded API or a test client."""
+        from .jobs import dispatch_mode
+
+        original = gc.get_threshold()
+        if not (os.getenv("VKS_STUDIO_IDLE_GC") == "1" and os.getenv("VKS_LAUNCHER_INSTANCE")
+                and dispatch_mode() == "local" and gc.isenabled() and original == (700, 10, 10)):
+            yield
+            return
+        # Raise only the allocation threshold. Keep automatic collections as
+        # the backstop during sustained traffic with no idle window.
+        tuned = (8400, *original[1:])
+        gc.set_threshold(*tuned)
+        self._idle_gc = True
+        try:
+            yield
+        finally:
+            self._idle_gc = False
+            self._collect_after = None
+            if gc.get_threshold() == tuned:
+                gc.set_threshold(*original)
+
+    def graph_read_finished(self):
+        # Called with the request counter lock. One pending collection per
+        # burst. A full collection in the meantime satisfies this request.
+        if self._idle_gc and gc.get_count()[2]:
+            self._collect_after = gc.get_stats()[2]["collections"]
+
     def idle(self):
         with self.lock:
-            if self.running or time.monotonic() - self.last_request < 3:
+            if self.running or time.monotonic() - self.last_request < 3 or self.service.stop.is_set():
                 return
+            pending, self._collect_after = self._collect_after, None
+        # Finalizers may re-enter application code. Never run them under the
+        # projection lock, a database transaction or a request handler.
+        if pending is not None and self._idle_gc and gc.isenabled() and gc.get_stats()[2]["collections"] == pending:
+            start = time.monotonic()
+            freed = gc.collect(2)
+            self.stats["idle_gc", "runs"] += 1
+            self.stats["idle_gc", "collected"] += freed
+            self.stats["idle_gc", "ms"] += round((time.monotonic() - start) * 1000)
+            return
         self._schedule()
         with self.lock:
             if self.running or not self.pending or time.monotonic() - self.last_request < 3:
