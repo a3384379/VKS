@@ -229,7 +229,7 @@ const result = await readStudioGraphReview(
 
 - 摘要相同且契约校验通过时，`data` 仅含 `unchanged: true`、`analysis_set_id` 和 `graph_read_digest`。调用方核对工作区、读取序列以及 `data`、`meta` 中的摘要后才能复用对应内容。
 - 内容变化时返回本次所选视图。复核脚本在首读刷新，在末读发现变化时终止当前轮次。鉴权失败或响应异常时不使用旧图谱。旧服务没有摘要时仍执行两次普通读取。
-- `readStudioGraphReview` 自动对本轮末读使用条件复查。连续复查可以为一个已登录的私有会话创建独立的读取器。它只在内存中保留一份已核对的图谱，序列化后超过 2,097,152 个 UTF-16 码元时不跨轮保留。每轮首尾仍各请求一次服务端，文档、单题详情和编写上下文均重新读取。切换登录身份时清空并销毁读取器。
+- 分步选题时，`readStudioGraphReview` 在首尾各请求一次图谱，末读使用条件复查。已知题号时可用下文的单次复核。连续复查可以为一个已登录的私有会话创建独立的读取器。它只在内存中保留一份已核对的图谱，序列化后超过 2,097,152 个 UTF-16 码元时不跨轮保留。两种方式都会重新读取文档、单题详情和编写上下文。切换登录身份时清空并销毁读取器。
 
 ```js
 import { createStudioGraphReviewer } from "./scripts/studio_graph_review.mjs";
@@ -247,7 +247,33 @@ try {
 }
 ```
 
-按同一断点、同一视图和同一组题号交替实测。分开报告预热、首轮和连续复查，记录整轮墙钟时间、网关到 Site 的响应体字节数及展开后的 MCP 字节数。并行阶段的调用耗时会重叠。条件复查只节省重复回传，仍需计入服务端两次核验的时间。
+按同一断点、同一视图和同一组题号交替实测。分开报告预热、首轮和连续复查，记录整轮墙钟时间、网关到 Site 的响应体字节数及展开后的 MCP 字节数。并行阶段的调用耗时会重叠。条件复查只节省重复回传，分步读取时仍需计入服务端两次核验的时间。
+
+### 已知题号的一次复核
+
+编辑者拿到可信工作区断点和题号后，可以在 `list_business_graphs` 的工作区参数中增加 `review_batch`。传入断点的 `selection_version`、1 至 8 个不重复的 `gaps`（每项含 `graph_key` 与 `gap_id`），需要编写上下文时再传 `authoring_graph_key`。该参数不接受保存版。调用前可以检查工具输入契约，或查看工作区普通整图的 `meta.graph_review_batch`。
+
+服务端在同一个只读事务中检查权限、确认选择版本、读取首批 30 份文档，生成一次完整授权图谱并标记当前隔离状态。从这份图谱逐题检查回执与恢复依据，按当前模块记录的来源保存版读取编写上下文。工作区不可编辑、题号不可见、来源不可读或选择版本过期时，整次调用失败。返回的是事务读取时点的状态，后续写入仍要核对版本。
+
+`data` 和图谱摘要的含义不变。顶层 `review_batch.documents` 是文档列表，`review_batch.details` 按请求顺序返回每题的 `graph_key` 和 `gap`，`review_batch.authoring` 是选取的编写上下文。`data.unchanged` 只适用于图谱。每次请求仍重新读取这些附加内容。即使使用 `view=review`，指定题目的详情仍包含获准读取的证据。
+
+```js
+const reviewer = createStudioGraphReviewer(
+  (name, args) => client.callTool({ name, arguments: args }),
+);
+try {
+  for (const gaps of groups) {
+    const result = await reviewer.read({
+      projectId, checkpoint, targets: { gaps, authoringGraphKey: selectedModuleKey },
+    });
+    await inspect(result);
+  }
+} finally {
+  reviewer.clear();
+}
+```
+
+使用 `targets` 时必须传断点，脚本不调用 `open_workspace`，也不在失败后尝试旧流程。需要先看图谱再选题时沿用 `select`。如果服务端声明批量读取能力且选择的题目满足条件，脚本将原来的详情、编写上下文和末次核对合并为一次条件请求，只有在图谱仍匹配时才接受结果。其余情况保留原分步路径。比较新旧性能时单列已知题号、动态选题和仅需精简视图的流程。
 
 图谱读取在单次只读事务中按批次准备历史判断的上下文、补充资料及来源策略输入。文档归属、移除状态和材料标识可取自独立结构字段，原始元数据保留在 `Revision.metadata_json`。章节范围比较、嵌入声明及回执校验仍使用完整数据。跨请求仅使用既有的不可变事实和有界语法索引，不缓存权限结论。
 

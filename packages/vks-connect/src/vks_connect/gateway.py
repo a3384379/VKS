@@ -454,7 +454,17 @@ class APIBridge:
             view = a.pop("view", "full")
             previous = a.pop("if_graph_digest", None)
             workspace = a.get("analysis_set_id")
-            result = await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
+            base = f"/api/v3/projects/{project}/business-graphs/gaps/"
+            if "review_batch" in a:
+                result = await self.request("POST", base + "review-snapshot", body=a)
+                packet = result.get("data")
+                if not isinstance(packet, dict) or not isinstance(packet.get("review_batch"), dict):
+                    raise tool_error("VKS_CONTRACT_MISMATCH", "未取得同一快照的复核结果")
+                # Only the overview is conditional. Details and authoring must
+                # be returned and validated on every read, including a hit.
+                result = {**result, "data": packet.get("overview"), "review_batch": packet["review_batch"]}
+            else:
+                result = await self.request("GET", base + "overview", params=a)
             return graph_overview_view(result, view, project=project, workspace=workspace, previous=previous)
         if name in {"get_business_graph_authoring", "save_business_graph"}:
             graph_key = a.pop("graph_key")

@@ -3575,7 +3575,7 @@
     {
       "name": "list_business_graphs",
       "title": "查找关联图谱和资料缺口",
-      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。",
+      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。批量核对题号和判断状态用 view=review，省略场景与证据，按题用 get_business_graph_gap 查详情。省略 view 返回完整图谱。工作区 review_hold 表示模型发送受限，保留原核实结果。unknown_scope 暂停发送，uncertain_send 或 inflight 隔离对应题，其他题独立预检。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。已知题号时，编辑者可传 review_batch（selection_version、1–8 个 gaps、可选 authoring_graph_key），在同一只读快照取得图谱、前 30 份文档、逐题详情及编写上下文。即使 data.unchanged，顶层 review_batch 也返回本次重新读取的结果。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3603,6 +3603,45 @@
             "type": "string",
             "minLength": 64,
             "maxLength": 64
+          },
+          "review_batch": {
+            "additionalProperties": false,
+            "properties": {
+              "selection_version": {
+                "minimum": 0,
+                "title": "Selection Version",
+                "type": "integer"
+              },
+              "gaps": {
+                "items": {
+                  "$ref": "#/$defs/ReviewTarget"
+                },
+                "maxItems": 8,
+                "minItems": 1,
+                "title": "Gaps",
+                "type": "array",
+                "uniqueItems": true
+              },
+              "authoring_graph_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Authoring Graph Key"
+              }
+            },
+            "required": [
+              "selection_version",
+              "gaps"
+            ],
+            "title": "GraphReviewBatch",
+            "type": "object"
           }
         },
         "title": "GraphGenerationScope",
@@ -3610,8 +3649,34 @@
         "required": [
           "project_id"
         ],
+        "$defs": {
+          "ReviewTarget": {
+            "additionalProperties": false,
+            "properties": {
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "gap_id": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Gap Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "graph_key",
+              "gap_id"
+            ],
+            "title": "ReviewTarget",
+            "type": "object"
+          }
+        },
         "dependentRequired": {
           "if_graph_digest": [
+            "analysis_set_id"
+          ],
+          "review_batch": [
             "analysis_set_id"
           ]
         },
@@ -3630,6 +3695,177 @@
       },
       "outputSchema": {
         "$defs": {
+          "BusinessGraphInput": {
+            "additionalProperties": false,
+            "properties": {
+              "lettering": {
+                "patternProperties": {
+                  "^[a-z][a-z0-9_-]{0,95}$": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/Lettering"
+                    },
+                    "type": "object"
+                  }
+                },
+                "title": "Lettering",
+                "type": "object"
+              },
+              "dismissed": {
+                "patternProperties": {
+                  "^[a-z][a-z0-9_-]{0,95}$": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "title": "Dismissed",
+                "type": "object"
+              },
+              "schema_version": {
+                "const": 1,
+                "title": "Schema Version",
+                "type": "integer"
+              },
+              "project_id": {
+                "format": "uuid",
+                "title": "Project Id",
+                "type": "string"
+              },
+              "release_id": {
+                "format": "uuid",
+                "title": "Release Id",
+                "type": "string"
+              },
+              "manifest_sha256": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Manifest Sha256",
+                "type": "string"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "title": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Title",
+                "type": "string"
+              },
+              "default_scenario_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Default Scenario Key",
+                "type": "string"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              },
+              "menu": {
+                "$ref": "#/$defs/GraphMenuInput"
+              },
+              "modules": {
+                "items": {
+                  "$ref": "#/$defs/GraphModule"
+                },
+                "maxItems": 60,
+                "minItems": 1,
+                "title": "Modules",
+                "type": "array"
+              },
+              "scenarios": {
+                "items": {
+                  "$ref": "#/$defs/GraphScenarioInput"
+                },
+                "maxItems": 12,
+                "minItems": 1,
+                "title": "Scenarios",
+                "type": "array"
+              },
+              "steps": {
+                "items": {
+                  "$ref": "#/$defs/GraphStep"
+                },
+                "maxItems": 120,
+                "minItems": 1,
+                "title": "Steps",
+                "type": "array"
+              },
+              "transitions": {
+                "items": {
+                  "$ref": "#/$defs/GraphTransition"
+                },
+                "maxItems": 240,
+                "title": "Transitions",
+                "type": "array"
+              },
+              "data_objects": {
+                "items": {
+                  "$ref": "#/$defs/GraphDataObjectInput"
+                },
+                "maxItems": 100,
+                "title": "Data Objects",
+                "type": "array"
+              },
+              "effects": {
+                "items": {
+                  "$ref": "#/$defs/GraphEffect"
+                },
+                "maxItems": 240,
+                "title": "Effects",
+                "type": "array"
+              },
+              "evidence": {
+                "items": {
+                  "$ref": "#/$defs/GraphEvidenceInput"
+                },
+                "minItems": 1,
+                "title": "Evidence",
+                "type": "array"
+              },
+              "gaps": {
+                "items": {
+                  "$ref": "#/$defs/GraphGapInput"
+                },
+                "maxItems": 120,
+                "title": "Gaps",
+                "type": "array"
+              },
+              "impacts": {
+                "items": {
+                  "$ref": "#/$defs/GraphImpact"
+                },
+                "maxItems": 24,
+                "title": "Impacts",
+                "type": "array"
+              }
+            },
+            "required": [
+              "schema_version",
+              "project_id",
+              "release_id",
+              "manifest_sha256",
+              "graph_key",
+              "title",
+              "default_scenario_key",
+              "evidence_keys",
+              "menu",
+              "modules",
+              "scenarios",
+              "steps",
+              "transitions",
+              "data_objects",
+              "effects",
+              "evidence",
+              "gaps"
+            ],
+            "title": "BusinessGraphInput",
+            "type": "object"
+          },
           "ChapterCoverage": {
             "additionalProperties": false,
             "properties": {
@@ -3868,6 +4104,106 @@
             "title": "GraphAssessmentState",
             "type": "object"
           },
+          "GraphAuthoringContext": {
+            "additionalProperties": false,
+            "properties": {
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "release_id": {
+                "format": "uuid",
+                "title": "Release Id",
+                "type": "string"
+              },
+              "release_no": {
+                "title": "Release No",
+                "type": "string"
+              },
+              "manifest_sha256": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Manifest Sha256",
+                "type": "string"
+              },
+              "menu": {
+                "$ref": "#/$defs/GraphMenuInput"
+              },
+              "graph_version": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Graph Version",
+                "type": "string"
+              },
+              "graph": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BusinessGraphInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "write_conflict": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Write Conflict"
+              },
+              "save_blockers": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Save Blockers",
+                "type": "array"
+              },
+              "pending_evidence": {
+                "description": "按证据键列出需核对的目标章节摘录。空值表示未找到。保存前须核对原文并替换或撤回旧引用。",
+                "patternProperties": {
+                  "^[a-z][a-z0-9_-]{0,95}$": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/GraphEvidenceInput"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "title": "Pending Evidence",
+                "type": "object"
+              }
+            },
+            "required": [
+              "graph_key",
+              "release_id",
+              "release_no",
+              "manifest_sha256",
+              "menu",
+              "graph_version",
+              "graph"
+            ],
+            "title": "GraphAuthoringContext",
+            "type": "object"
+          },
           "GraphConflict": {
             "additionalProperties": false,
             "properties": {
@@ -3883,6 +4219,137 @@
               "opposing"
             ],
             "title": "GraphConflict",
+            "type": "object"
+          },
+          "GraphDataObjectInput": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "correlation_keys": {
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 12,
+                "title": "Correlation Keys",
+                "type": "array"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "title": "Evidence Keys",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "label"
+            ],
+            "title": "GraphDataObjectInput",
+            "type": "object"
+          },
+          "GraphEffect": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "step_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Step Key",
+                "type": "string"
+              },
+              "object_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Object Key",
+                "type": "string"
+              },
+              "operation": {
+                "enum": [
+                  "read",
+                  "create",
+                  "update",
+                  "derive",
+                  "delete"
+                ],
+                "title": "Operation",
+                "type": "string"
+              },
+              "timing": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Timing",
+                "type": "string"
+              },
+              "condition": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Condition",
+                "type": "string"
+              },
+              "before": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Before",
+                "type": "string"
+              },
+              "after": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "After",
+                "type": "string"
+              },
+              "field": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Field"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "step_key",
+              "object_key",
+              "operation",
+              "timing",
+              "condition",
+              "before",
+              "after",
+              "evidence_keys"
+            ],
+            "title": "GraphEffect",
             "type": "object"
           },
           "GraphEvidence": {
@@ -3931,6 +4398,99 @@
               "section_revision_id"
             ],
             "title": "GraphEvidence",
+            "type": "object"
+          },
+          "GraphEvidenceInput": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "claim": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Claim",
+                "type": "string"
+              },
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "format": "uuid",
+                "title": "Section Revision Id",
+                "type": "string"
+              },
+              "content_sha256": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Content Sha256",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "claim",
+              "document_revision_id",
+              "section_revision_id",
+              "content_sha256"
+            ],
+            "title": "GraphEvidenceInput",
+            "type": "object"
+          },
+          "GraphGapInput": {
+            "additionalProperties": false,
+            "properties": {
+              "progress_note": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Progress Note"
+              },
+              "target_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Target Key",
+                "type": "string"
+              },
+              "question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Question",
+                "type": "string"
+              },
+              "missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Missing Evidence",
+                "type": "string"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_key",
+              "question",
+              "missing_evidence",
+              "evidence_keys"
+            ],
+            "title": "GraphGapInput",
             "type": "object"
           },
           "GraphGapLocation": {
@@ -4644,6 +5204,168 @@
             "title": "GraphGapOverviewModule",
             "type": "object"
           },
+          "GraphImpact": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "scenario_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Scenario Key",
+                "type": "string"
+              },
+              "source_step_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Source Step Key",
+                "type": "string"
+              },
+              "source_effect_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "title": "Source Effect Keys",
+                "type": "array"
+              },
+              "target_graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Target Graph Key",
+                "type": "string"
+              },
+              "target_scenario_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Target Scenario Key",
+                "type": "string"
+              },
+              "target_label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Target Label",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "handoff",
+                  "report_metric"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "condition": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Condition",
+                "type": "string"
+              },
+              "basis": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Basis",
+                "type": "string"
+              },
+              "timing": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Timing",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "documented",
+                  "needs_confirmation"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "scenario_key",
+              "source_step_key",
+              "target_graph_key",
+              "target_scenario_key",
+              "target_label",
+              "kind",
+              "label",
+              "condition",
+              "basis",
+              "timing",
+              "status",
+              "evidence_keys"
+            ],
+            "title": "GraphImpact",
+            "type": "object"
+          },
+          "GraphKnowledgeEntry": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "purpose",
+                  "precondition",
+                  "rule",
+                  "input",
+                  "output",
+                  "exception",
+                  "permission",
+                  "idempotency"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Text",
+                "type": "string"
+              },
+              "condition": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Condition"
+              },
+              "evidence_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Evidence Key",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text",
+              "evidence_key"
+            ],
+            "title": "GraphKnowledgeEntry",
+            "type": "object"
+          },
           "GraphMenu": {
             "additionalProperties": false,
             "properties": {
@@ -4700,6 +5422,80 @@
             "title": "GraphMenuGroup",
             "type": "object"
           },
+          "GraphMenuInput": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "package_key": {
+                "format": "uuid",
+                "title": "Package Key",
+                "type": "string"
+              },
+              "page_ref": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Page Ref",
+                "type": "string"
+              },
+              "kind": {
+                "const": "menu",
+                "title": "Kind",
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "package_key",
+              "page_ref",
+              "kind"
+            ],
+            "title": "GraphMenuInput",
+            "type": "object"
+          },
+          "GraphModule": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "menu",
+                  "service",
+                  "external"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "prototype_refs": {
+                "items": {
+                  "$ref": "#/$defs/GraphPrototypeRef"
+                },
+                "maxItems": 8,
+                "title": "Prototype Refs",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "kind"
+            ],
+            "title": "GraphModule",
+            "type": "object"
+          },
           "GraphOverviewUnchanged": {
             "additionalProperties": false,
             "properties": {
@@ -4725,6 +5521,54 @@
               "graph_read_digest"
             ],
             "title": "GraphOverviewUnchanged",
+            "type": "object"
+          },
+          "GraphPrototypeRef": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "package_key": {
+                "format": "uuid",
+                "title": "Package Key",
+                "type": "string"
+              },
+              "page_ref": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Page Ref"
+              },
+              "binding_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Binding Id"
+              }
+            },
+            "required": [
+              "label",
+              "package_key"
+            ],
+            "title": "GraphPrototypeRef",
             "type": "object"
           },
           "GraphReviewIndex": {
@@ -4859,6 +5703,40 @@
             "title": "GraphReviewIndex",
             "type": "object"
           },
+          "GraphReviewItems": {
+            "additionalProperties": false,
+            "properties": {
+              "documents": {
+                "$ref": "#/$defs/WorkspaceDocumentList"
+              },
+              "details": {
+                "items": {
+                  "$ref": "#/$defs/ReviewDetail"
+                },
+                "maxItems": 8,
+                "minItems": 1,
+                "title": "Details",
+                "type": "array"
+              },
+              "authoring": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphAuthoringContext"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "documents",
+              "details"
+            ],
+            "title": "GraphReviewItems",
+            "type": "object"
+          },
           "GraphReviewReceipt": {
             "additionalProperties": false,
             "properties": {
@@ -4953,6 +5831,93 @@
             "title": "GraphReviewReceipt",
             "type": "object"
           },
+          "GraphScenarioInput": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "applicability": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Applicability",
+                "type": "string"
+              },
+              "start_step": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Start Step",
+                "type": "string"
+              },
+              "terminal_steps": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "title": "Terminal Steps",
+                "type": "array"
+              },
+              "main_path": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "minItems": 1,
+                "title": "Main Path",
+                "type": "array"
+              },
+              "step_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "minItems": 1,
+                "title": "Step Keys",
+                "type": "array"
+              },
+              "transition_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "title": "Transition Keys",
+                "type": "array"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "applicability",
+              "start_step",
+              "terminal_steps",
+              "main_path",
+              "step_keys",
+              "transition_keys",
+              "evidence_keys"
+            ],
+            "title": "GraphScenarioInput",
+            "type": "object"
+          },
           "GraphScenarioSummary": {
             "additionalProperties": false,
             "properties": {
@@ -4973,6 +5938,121 @@
               "label"
             ],
             "title": "GraphScenarioSummary",
+            "type": "object"
+          },
+          "GraphStep": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "module_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Module Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "action": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Action",
+                "type": "string"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              },
+              "knowledge": {
+                "items": {
+                  "$ref": "#/$defs/GraphKnowledgeEntry"
+                },
+                "title": "Knowledge",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "module_key",
+              "label",
+              "action",
+              "evidence_keys"
+            ],
+            "title": "GraphStep",
+            "type": "object"
+          },
+          "GraphTransition": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "from_step": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "From Step",
+                "type": "string"
+              },
+              "to_step": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "To Step",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "next",
+                  "conditional",
+                  "async",
+                  "check",
+                  "retry"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "condition": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Condition",
+                "type": "string"
+              },
+              "outcome": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Outcome",
+                "type": "string"
+              },
+              "evidence_keys": {
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Evidence Keys",
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "from_step",
+              "to_step",
+              "kind",
+              "condition",
+              "outcome",
+              "evidence_keys"
+            ],
+            "title": "GraphTransition",
             "type": "object"
           },
           "GraphVerificationEvidence": {
@@ -5063,6 +6143,41 @@
               "closed_gap_count"
             ],
             "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
+          "Lettering": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              }
+            },
+            "title": "Lettering",
             "type": "object"
           },
           "ReceiptComparison": {
@@ -5436,6 +6551,25 @@
               "missing_scope_requirements"
             ],
             "title": "RecoveryDiagnosis",
+            "type": "object"
+          },
+          "ReviewDetail": {
+            "additionalProperties": false,
+            "properties": {
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "gap": {
+                "$ref": "#/$defs/GraphGapOverviewItem"
+              }
+            },
+            "required": [
+              "graph_key",
+              "gap"
+            ],
+            "title": "ReviewDetail",
             "type": "object"
           },
           "ReviewEvent": {
@@ -5879,6 +7013,82 @@
             ],
             "title": "VerdictComparison",
             "type": "object"
+          },
+          "WorkspaceDocumentItem": {
+            "properties": {
+              "document_id": {
+                "title": "Document Id",
+                "type": "string"
+              },
+              "revision_id": {
+                "title": "Revision Id",
+                "type": "string"
+              },
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "path": {
+                "title": "Path",
+                "type": "string"
+              },
+              "row_version": {
+                "title": "Row Version",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "document_id",
+              "revision_id",
+              "name",
+              "path",
+              "row_version"
+            ],
+            "title": "WorkspaceDocumentItem",
+            "type": "object"
+          },
+          "WorkspaceDocumentList": {
+            "properties": {
+              "analysis_set_id": {
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "selection_version": {
+                "title": "Selection Version",
+                "type": "integer"
+              },
+              "editable": {
+                "title": "Editable",
+                "type": "boolean"
+              },
+              "documents": {
+                "items": {
+                  "$ref": "#/$defs/WorkspaceDocumentItem"
+                },
+                "title": "Documents",
+                "type": "array"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Next Offset"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "selection_version",
+              "editable",
+              "documents",
+              "next_offset"
+            ],
+            "title": "WorkspaceDocumentList",
+            "type": "object"
           }
         },
         "properties": {
@@ -5900,13 +7110,17 @@
             "additionalProperties": true,
             "title": "Meta",
             "type": "object"
+          },
+          "review_batch": {
+            "$ref": "#/$defs/GraphReviewItems",
+            "default": null
           }
         },
         "required": [
           "data",
           "meta"
         ],
-        "title": "PrototypeEnvelope[Union[GraphGapOverview, GraphReviewIndex, GraphOverviewUnchanged]]",
+        "title": "GraphReviewResult",
         "type": "object"
       },
       "annotations": {

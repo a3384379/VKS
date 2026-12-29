@@ -1419,6 +1419,8 @@ def install_business_graphs(app, service, actor, envelope):
             snapshot = graph_snapshot(s, a, str(pid), aid, service) if summary and result.can_analyze else None
         if facts and facts.dirty:
             background_tasks.add_task(facts.publish, service)
+        if sequence is not None and not (summary or construction or directory or graph_key):
+            extra["graph_review_batch"] = True
         return envelope(request, result, graph_read_sequence=sequence, **extra, **({"graph_snapshot": snapshot} if snapshot else {}))
 
     @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)

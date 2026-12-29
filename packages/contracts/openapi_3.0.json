@@ -3729,6 +3729,56 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/gaps/review-snapshot": {
+      "post": {
+        "summary": "Read Review",
+        "operationId": "read_review_api_v3_projects__pid__business_graphs_gaps_review_snapshot_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphReviewSnapshot_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/gaps/detail": {
       "post": {
         "summary": "Detail",
@@ -15730,6 +15780,77 @@
         ],
         "title": "GraphPrototypeRef"
       },
+      "GraphReviewBatch": {
+        "properties": {
+          "selection_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Selection Version"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTarget"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "uniqueItems": true,
+            "title": "Gaps"
+          },
+          "authoring_graph_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authoring Graph Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection_version",
+          "gaps"
+        ],
+        "title": "GraphReviewBatch"
+      },
+      "GraphReviewItems": {
+        "properties": {
+          "documents": {
+            "$ref": "#/components/schemas/WorkspaceDocumentList"
+          },
+          "details": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewDetail"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Details"
+          },
+          "authoring": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphAuthoringContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "documents",
+          "details"
+        ],
+        "title": "GraphReviewItems"
+      },
       "GraphReviewReceipt": {
         "properties": {
           "first_issue": {
@@ -15819,6 +15940,42 @@
           "model_calls"
         ],
         "title": "GraphReviewReceipt"
+      },
+      "GraphReviewRequest": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "review_batch": {
+            "$ref": "#/components/schemas/GraphReviewBatch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "review_batch"
+        ],
+        "title": "GraphReviewRequest"
+      },
+      "GraphReviewSnapshot": {
+        "properties": {
+          "overview": {
+            "$ref": "#/components/schemas/GraphGapOverview"
+          },
+          "review_batch": {
+            "$ref": "#/components/schemas/GraphReviewItems"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "overview",
+          "review_batch"
+        ],
+        "title": "GraphReviewSnapshot"
       },
       "GraphScenarioInput": {
         "properties": {
@@ -20813,6 +20970,24 @@
         ],
         "title": "PrototypeEnvelope[GraphPreviewArchive]"
       },
+      "PrototypeEnvelope_GraphReviewSnapshot_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphReviewSnapshot"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphReviewSnapshot]"
+      },
       "PrototypeEnvelope_GraphScenarioResult_": {
         "properties": {
           "data": {
@@ -23517,6 +23692,25 @@
         ],
         "title": "RestoreMaterialVersion"
       },
+      "ReviewDetail": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "gap": {
+            "$ref": "#/components/schemas/GraphGapOverviewItem"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "gap"
+        ],
+        "title": "ReviewDetail"
+      },
       "ReviewEvent": {
         "properties": {
           "answerability": {
@@ -23562,6 +23756,27 @@
           "recorded_at"
         ],
         "title": "ReviewEvent"
+      },
+      "ReviewTarget": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "gap_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "gap_id"
+        ],
+        "title": "ReviewTarget"
       },
       "RuntimePackage": {
         "properties": {

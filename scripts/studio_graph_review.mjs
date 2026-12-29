@@ -24,7 +24,7 @@ export function createStudioGraphReviewer(callTool) {
   };
 }
 
-async function review(callTool, { projectId, select, reviewIndex = false, checkpoint }, previous, retain) {
+async function review(callTool, { projectId, select, targets, reviewIndex = false, checkpoint }, previous, retain) {
   async function read(name, args) {
     const result = await callTool(name, args);
     const payload = result.structuredContent ?? JSON.parse(result.content[0].text);
@@ -33,6 +33,10 @@ async function review(callTool, { projectId, select, reviewIndex = false, checkp
   }
 
   const project = { project_id: projectId };
+  // Pinned targets must never fall through to opening a workspace.
+  if (targets !== undefined && (!checkpoint || !targets || select !== undefined)) {
+    throw new Error("指定题号复核需要断点，不能同时使用选题函数");
+  }
   // Opening an unknown workspace may adopt materials or create a draft.
   // A checkpoint pins a strictly read-only path, even on errors or stale input.
   if (checkpoint !== undefined && (!checkpoint || !projectId || checkpoint.project_id !== projectId ||
@@ -44,8 +48,9 @@ async function review(callTool, { projectId, select, reviewIndex = false, checkp
   const scope = { ...project, analysis_set_id: expected.analysis_set_id };
   const version = expected.selection_version;
   if (!scope.analysis_set_id) throw new Error("未取得工作区");
-  const overview = digest => read("list_business_graphs", {
+  const overview = (digest, batch) => read("list_business_graphs", {
     ...scope, ...(reviewIndex ? { view: "review" } : {}), ...(digest ? { if_graph_digest: digest } : {}),
+    ...(batch ? { review_batch: batch } : {}),
   });
   const key = JSON.stringify([projectId, scope.analysis_set_id, version, reviewIndex]);
   const prior = previous?.key === key ? previous : undefined;
@@ -57,12 +62,24 @@ async function review(callTool, { projectId, select, reviewIndex = false, checkp
         meta.graph_read_sequence !== sequence || Object.keys(data).length !== 3) throw changed();
     return true;
   }
-  const [{ data: documents }, reply] = await Promise.all([
-    read("list_workspace_documents", { ...scope, limit: 30 }), overview(prior?.digest),
+  function batchOf({ gaps, authoringGraphKey }) {
+    if (!Array.isArray(gaps) || !gaps.length || gaps.length > 8) return;
+    const items = gaps.map(({ graph_key, gap_id }) => ({ graph_key, gap_id }));
+    if (items.some(g => !g.graph_key || !g.gap_id) ||
+        new Set(items.map(g => JSON.stringify(g))).size !== items.length) return;
+    return { selection_version: version, gaps: items,
+      ...(authoringGraphKey ? { authoring_graph_key: authoringGraphKey } : {}) };
+  }
+  const pinned = targets && batchOf(targets);
+  if (targets && !pinned) throw new Error("复核需要 1 至 8 个不同的题号");
+  const [directory, reply] = await Promise.all([
+    pinned ? undefined : read("list_workspace_documents", { ...scope, limit: 30 }),
+    overview(prior?.digest, pinned),
   ]);
+  const documents = pinned ? reply.review_batch?.documents : directory.data;
   const reuse = unchanged(reply, prior?.digest, prior?.sequence);
   const first = reuse ? { ...reply, data: JSON.parse(prior.raw) } : reply;
-  if (documents.analysis_set_id !== scope.analysis_set_id ||
+  if (documents?.analysis_set_id !== scope.analysis_set_id ||
       documents.selection_version !== version ||
       first.data.analysis_set_id !== scope.analysis_set_id || !Array.isArray(first.data.modules) ||
       !Number.isSafeInteger(first.meta?.graph_read_sequence) || first.meta.graph_read_sequence < 0 ||
@@ -83,7 +100,9 @@ async function review(callTool, { projectId, select, reviewIndex = false, checkp
   // A selector is caller code. Never let it mutate the original response
   // that an unchanged acknowledgment would later allow us to return.
   const raw = digest && (reuse ? prior.raw : JSON.stringify(first.data));
-  const { gaps, authoringGraphKey } = select(raw ? JSON.parse(raw) : first.data);
+  const { gaps, authoringGraphKey } = pinned
+    ? { gaps: pinned.gaps, authoringGraphKey: pinned.authoring_graph_key }
+    : select(raw ? JSON.parse(raw) : first.data);
   const modules = new Map(first.data.modules.map(m => [m.graph_key, m]));
   const calls = gaps.map(({ graph_key, gap_id }) => {
     if (!gap_id || !modules.get(graph_key)?.gaps.some(g => g.gap_id === gap_id)) {
@@ -106,6 +125,37 @@ async function review(callTool, { projectId, select, reviewIndex = false, checkp
       return data;
     });
   }
+  function remember() {
+    if (retain && raw && raw.length <= 2 * 1024 * 1024) {
+      retain({ key, raw, digest, sequence: first.meta.graph_read_sequence });
+    }
+  }
+  // A dynamic selector needs an initial authorized graph. A pinned selector
+  // needs no preliminary call. In either case return one coherent snapshot.
+  const batch = pinned || (digest && first.meta.graph_review_batch === true && batchOf({ gaps, authoringGraphKey }));
+  if (batch) {
+    if (!digest) throw changed();
+    const last = pinned ? reply : await overview(digest, batch);
+    if (!pinned && !unchanged(last, digest, first.meta.graph_read_sequence)) throw changed();
+    const packet = last.review_batch;
+    const docs = packet?.documents;
+    if (docs?.analysis_set_id !== scope.analysis_set_id || docs.selection_version !== version ||
+        docs.editable !== true || !Array.isArray(docs.documents) ||
+        !Array.isArray(packet.details) || packet.details.length !== batch.gaps.length) throw changed();
+    const details = batch.gaps.map(({ graph_key, gap_id }, i) => {
+      const item = packet.details[i];
+      const original = modules.get(graph_key).gaps.find(g => g.gap_id === gap_id);
+      if (item?.graph_key !== graph_key || item.gap?.gap_id !== gap_id ||
+          item.gap.key !== original.key || item.gap.status !== original.status ||
+          item.gap.review_hold !== original.review_hold) throw changed();
+      return item.gap;
+    });
+    const authoring = packet.authoring;
+    if (authoringGraphKey ? authoring?.graph_key !== authoringGraphKey ||
+        authoring.release_id !== modules.get(authoringGraphKey).source_release_id : authoring !== undefined) throw changed();
+    remember();
+    return { workspace, documents: docs, overview: first.data, sequence: first.meta.graph_read_sequence, details, authoring };
+  }
   const details = [];
   for (let i = 0; i < calls.length; i += 4) {
     details.push(...await Promise.all(calls.slice(i, i + 4).map(call => call())));
@@ -117,8 +167,6 @@ async function review(callTool, { projectId, select, reviewIndex = false, checkp
     result = first.data;
   } else if (!Array.isArray(result.modules) || (digest && last.meta?.graph_read_digest !== digest) ||
              snapshot(last) !== before) throw changed();
-  if (retain && raw && raw.length <= 2 * 1024 * 1024) {
-    retain({ key, raw, digest, sequence: first.meta.graph_read_sequence });
-  }
+  remember();
   return { workspace, documents, overview: result, sequence: last.meta.graph_read_sequence, details, authoring };
 }
