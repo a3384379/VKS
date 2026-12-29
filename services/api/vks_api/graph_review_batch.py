@@ -12,6 +12,7 @@ from .business_graph_overview import gap_overview
 from .business_graphs import _graph_read_sequence, missing
 from .graph_gap_review import GapQuery, gap_detail
 from .graph_read_facts import read_facts
+from .graph_read_qos import foreground_graph_read
 from .graph_review_dispatch import mark_review_holds
 from .project_tools import ProjectTools, WorkspaceDocumentList, WorkspaceDocumentQuery
 from .prototype_contracts import PrototypeEnvelope
@@ -79,7 +80,7 @@ def install_review_batch(app, authoring, envelope, actor):
             documents = tools.workspace_documents(a, project, WorkspaceDocumentQuery(analysis_set_id=aid, limit=30), session=s)
             if documents.selection_version != batch.selection_version or not documents.editable:
                 raise DomainError("VKS_VERSION_CONFLICT", "工作区选择已发生变化，请重新读取", 412)
-            with read_facts(s, project, actor=a, aid=aid) as facts:
+            with foreground_graph_read(), read_facts(s, project, actor=a, aid=aid) as facts:
                 view = gap_overview(graphs, a, project, None, aid, session=s)
                 mark_review_holds(s, project, view)
                 sequence = _graph_read_sequence(service, s, a, project)
