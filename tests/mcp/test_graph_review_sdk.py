@@ -19,6 +19,69 @@ x, auto, materials, pilot, pytestmark = (
 
 
 @pytest.mark.asyncio
+async def test_review_batch_one_snapshot_order_scope_and_conditional_details(x, monkeypatch):
+    from vks_api import graph_review_batch
+
+    fixtures.two(x)
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=x.w.app), headers=x.h, trust_env=False) as client,
+        streamable_http_client("http://127.0.0.1/api/v3/site-mcp", http_client=client) as (receive, send, _),
+        ClientSession(receive, send) as sdk,
+    ):
+        await sdk.initialize()
+        scope = {"project_id": x.pid, "analysis_set_id": x.aid}
+
+        async def call(name="list_business_graphs", **args):
+            result = await sdk.call_tool(name, {"project_id": x.pid, **args})
+            assert not result.isError, result.structuredContent
+            assert json.loads(result.content[0].text) == result.structuredContent
+            return result.structuredContent
+
+        initial = await call(**scope)
+        module = next(m for m in initial["data"]["modules"] if m["graph_key"] == "example")
+        documents = (await call("list_workspace_documents", **scope, limit=30))["data"]
+        targets = [{"graph_key": "example", "gap_id": g["gap_id"]} for g in reversed(module["gaps"])]
+        batch = {"selection_version": documents["selection_version"], "gaps": targets, "authoring_graph_key": "example"}
+        details = [{"graph_key": "example", "gap": (await call("get_business_graph_gap", **scope, **t))["data"]}
+                   for t in targets]
+        context = (await call("get_business_graph_authoring", graph_key="example", release_id=module["source_release_id"]))["data"]
+        expected = {"documents": documents, "details": details, "authoring": context}
+        assert len(targets) == 2 and initial["meta"]["graph_review_batch"]
+        reads = []
+        original = graph_review_batch.gap_overview
+
+        def count(*args, **kwargs):
+            reads.append(kwargs["session"].get_transaction())
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(graph_review_batch, "gap_overview", count)
+        combined = await call(**scope, review_batch=batch)
+        assert combined["data"] == initial["data"] and combined["review_batch"] == expected
+        digest = initial["meta"]["graph_read_digest"]
+        assert digest == combined["meta"]["graph_read_digest"]
+        changed_targets = {**batch, "gaps": targets[1:]}
+        del changed_targets["authoring_graph_key"]
+        repeated = await call(**scope, review_batch=changed_targets, if_graph_digest=digest)
+        assert repeated["data"]["unchanged"]
+        assert repeated["review_batch"] == {"documents": documents, "details": details[1:]}
+        compact = await call(**scope, review_batch=batch, if_graph_digest=digest, view="review")
+        assert compact["data"]["view"] == "review" and compact["review_batch"] == expected
+        assert len(reads) == len(set(reads)) == 3 and None not in reads
+        for change in ({"selection_version": batch["selection_version"] + 1},
+                       {"authoring_graph_key": "missing"},
+                       {"gaps": [targets[0], {**targets[1], "gap_id": "f" * 64}]}):
+            result = await sdk.call_tool("list_business_graphs", {
+                **scope, "review_batch": {**batch, **change}, "if_graph_digest": digest,
+            })
+            assert result.isError and "review_batch" not in result.structuredContent
+    token = x.s.create_token(x.o, x.pid, {"name": "readonly", "scopes": ["knowledge:read"]})
+    denied = x.w.post(x.path + "review-snapshot", headers={"Authorization": f"Bearer {token['token']}"},
+                      json={"analysis_set_id": x.aid, "review_batch": batch})
+    assert denied.status_code in (403, 404) and "data" not in denied.json()
+    assert not x.calls
+
+
+@pytest.mark.asyncio
 async def test_site_sdk_keeps_disconnected_assessment_on_first_append(x):
     from vks_api.versioning.graphs import update_graph_workspace
 
@@ -44,6 +107,13 @@ async def test_site_sdk_keeps_disconnected_assessment_on_first_append(x):
         scope = {**x.scope, "gap_id": original["gap_id"]}
         detail = await call("get_business_graph_gap", **scope)
         assert detail["receipt_comparison"]["assessment_id"] == receipt["assessment_id"]
+        docs = await call("list_workspace_documents", analysis_set_id=x.aid, limit=30)
+        grouped = await sdk.call_tool("list_business_graphs", {
+            "project_id": x.pid, "analysis_set_id": x.aid,
+            "review_batch": {"selection_version": docs["selection_version"],
+                             "gaps": [{"graph_key": "example", "gap_id": original["gap_id"]}]},
+        })
+        assert not grouped.isError and grouped.structuredContent["review_batch"]["details"][0]["gap"] == detail
         state = detail["assessment_state"]
         assert state["validity"] == "stale" and "history_only" in state["stale_reasons"]
         draft = await call("get_business_graph_authoring", graph_key="example", release_id=source)
@@ -154,6 +224,12 @@ async def test_sdk_inspect_and_restore_journal_without_model(x, monkeypatch):
             conditional = {"project_id": x.pid, "analysis_set_id": x.aid, "if_graph_digest": previous}
             same = await sdk.call_tool("list_business_graphs", conditional)
             assert not same.isError and same.structuredContent["data"]["unchanged"]
+            docs = await sdk.call_tool("list_workspace_documents", {"project_id": x.pid, "analysis_set_id": x.aid})
+            held_batch = {"selection_version": docs.structuredContent["data"]["selection_version"],
+                          "gaps": [{"graph_key": "example", "gap_id": args["gap_ids"][0]}]}
+            held_reply = await sdk.call_tool("list_business_graphs", {**conditional, "review_batch": held_batch})
+            assert not held_reply.isError and held_reply.structuredContent["data"]["unchanged"]
+            assert held_reply.structuredContent["review_batch"]["details"][0]["gap"]["review_hold"] == "uncertain_send"
             attempt, = state["recoverable_attempt_ids"]
             for _ in range(2):
                 applied = await sdk.call_tool(tool, {**form, "reconcile_attempt_id": attempt})

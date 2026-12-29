@@ -313,9 +313,13 @@ class GraphAuthoring:
         return result
 
     def read(self, actor, pid, key, release_id):
+        with self.graphs.reading.db() as s:
+            return self.read_in_session(s, actor, pid, key, release_id)
+
+    def read_in_session(self, s, actor, pid, key, release_id):
         from .graph_read_facts import read_facts
 
-        with self.graphs.reading.db() as s, read_facts(s, pid, actor=actor):
+        with read_facts(s, pid, actor=actor):
             _, result = self._read(s, actor, pid, key, release_id)
             return self._checked(s, actor, pid, key, result)
 

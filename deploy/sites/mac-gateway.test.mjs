@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { expandRpc, packedRpcType, singleRpcType, spacedRpcType } from "./worker.mjs";
 
@@ -105,11 +105,13 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     const content = [{ type: "text", text: JSON.stringify(structuredContent) }];
     const message = { jsonrpc: "2.0", id: 1, result: { content, structuredContent, isError: false } };
     const canonical = JSON.stringify(message);
+    const large = canonical.replaceAll("🚗", "🚗" + "相同的图谱核验记录".repeat(2));
     const text = '{"data": {"quote": ' + JSON.stringify(structuredContent.data.quote) + ', "active": false, "missing": null}}';
     const spaced = JSON.stringify({ ...message, result: { ...message.result, content: [{ type: "text", text }] } });
     for (const [raw, optIn, single, layout = "structured-v1"] of [
       [canonical, true, true],
       [canonical, true, true, "structured-v2"],
+      [large, true, true, "structured-v2"],
       [spaced, true, spacedRpcType, "structured-v2"],
       [spaced, true, false],
       [spaced, true, false, "unknown"],
@@ -128,9 +130,14 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
       assert.equal(received.at(-1).headers["x-vks-mcp-layout"], undefined);
       const type = single === true ? singleRpcType : single || packedRpcType;
       assert.equal(wire.headers.get("content-type"), type);
-      const unpacked = gunzipSync(Buffer.from(await wire.arrayBuffer()));
+      const encoded = Buffer.from(await wire.arrayBuffer());
+      const unpacked = gunzipSync(encoded);
       assert.equal(unpacked.length, Number(wire.headers.get("x-vks-mcp-size")));
       if (single) {
+        if (raw === large) {
+          assert.ok(unpacked.length >= 256 * 1024);
+          assert.ok(encoded.length < gzipSync(unpacked, { level: 3 }).length);
+        }
         assert.equal(Number(wire.headers.get("x-vks-mcp-full-size")), Buffer.byteLength(raw));
         assert.ok(unpacked.length < Buffer.byteLength(raw) * 0.55);
         assert.ok(Buffer.from(raw).equals(expandRpc(JSON.parse(unpacked), type)));

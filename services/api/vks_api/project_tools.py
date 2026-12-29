@@ -1,5 +1,6 @@
 """Project tools shared by Studio conversations and the official MCP gateway."""
 
+from contextlib import nullcontext
 from typing import Annotated, Literal
 
 from fastapi import Depends, Header, Query, Request
@@ -190,11 +191,11 @@ class ProjectTools:
             "related": self.assistant.related(actor, pid, form),
         }
 
-    def workspace_documents(self, actor, pid, form):
+    def workspace_documents(self, actor, pid, form, *, session=None):
         from .graph_material import graph_evidence
         from .models import Artifact
 
-        with self.links.reader.reading.db() as s:
+        with nullcontext(session) if session is not None else self.links.reader.reading.db() as s:
             analysis, _, choices, _ = self.links.reader.scope(s, actor, pid, form.analysis_set_id, None)
             keyword = form.query.strip().casefold()
             rows = []

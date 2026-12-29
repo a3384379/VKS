@@ -88,7 +88,10 @@ async function sendStructured(result, response, headers, size, layout) {
       }
     }
     response.writeHead(200, headers);
-    pipeline(Readable.from([body]), createGzip({ level: 3 }), response, () => {});
+    // Large verified graph envelopes contain repeated keys and citations.
+    // Spend the extra compression time only on the bounded single-copy path.
+    const level = body !== raw && body.length >= 256 * 1024 ? 6 : 3;
+    pipeline(Readable.from([body]), createGzip({ level }), response, () => {});
   } catch {
     if (!response.destroyed && !response.headersSent) fail(response, 502, "Studio 返回的内容不完整");
     else response.destroy();

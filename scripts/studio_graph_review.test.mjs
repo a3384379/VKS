@@ -118,6 +118,87 @@ test("invalid or stale checkpoints and read failures never fall back to opening 
 
 const digest = "7".repeat(64);
 
+function batched(change = () => {}) {
+  const { run, options, calls } = fixture();
+  const checkpoint = { project_id: "project", analysis_set_id: "draft", selection_version: 42 };
+  const { select, ...scope } = options;
+  const requests = [];
+  async function read(name, args) {
+    const response = await run(name, args);
+    if (name !== "list_business_graphs") return response;
+    requests.push(args);
+    const reply = response.structuredContent;
+    const module = reply.data.modules[0];
+    reply.meta.graph_read_digest = digest;
+    reply.meta.graph_review_batch = true;
+    if (args.if_graph_digest) reply.data = { analysis_set_id: "draft", unchanged: true, graph_read_digest: digest };
+    if (args.review_batch) {
+      reply.review_batch = {
+        documents: { analysis_set_id: "draft", selection_version: 42, editable: true, documents: [] },
+        details: args.review_batch.gaps.map(({ graph_key, gap_id }) => ({
+          graph_key, gap: { ...module.gaps.find(g => g.gap_id === gap_id), round: requests.length },
+        })),
+        ...(args.review_batch.authoring_graph_key ? { authoring: { graph_key: "key", release_id: "source" } } : {}),
+      };
+      change(reply);
+    }
+    return response;
+  }
+  return { read, requests, calls, options: { ...scope, checkpoint, targets: select() }, dynamic: { ...options, checkpoint } };
+}
+
+test("pinned targets use one fresh snapshot per call, including digest hits", async () => {
+  const { read, calls, options, requests } = batched();
+  const reviewer = createStudioGraphReviewer(read);
+  const first = await reviewer.read(options);
+  first.overview.modules[0].gaps[1].status = "mutated";
+  const second = await reviewer.read({ ...options, targets: { gaps: options.targets.gaps.slice(1, 3).reverse() } });
+  assert.deepEqual(calls, ["list_business_graphs", "list_business_graphs"]);
+  assert.equal(requests[0].if_graph_digest, undefined);
+  assert.equal(requests[0].review_batch.selection_version, 42);
+  assert.equal(requests[1].if_graph_digest, digest);
+  assert.equal(second.overview.modules[0].gaps[1].status, "待验证");
+  assert.deepEqual(second.details.map(g => [g.gap_id, g.round]), [["2", 2], ["1", 2]]);
+  assert.equal(second.authoring, undefined);
+  assert.equal(first.authoring.release_id, "source");
+  reviewer.clear();
+  await reviewer.read(options);
+  assert.equal(requests[2].if_graph_digest, undefined);
+});
+
+test("dynamic selection uses advertised batches only after the authorized first read", async () => {
+  const { read, calls, dynamic, requests } = batched();
+  const out = await readStudioGraphReview(read, dynamic);
+  assert.deepEqual(calls, ["list_workspace_documents", "list_business_graphs", "list_business_graphs"]);
+  assert.equal(requests[1].if_graph_digest, digest);
+  assert.equal(out.details.length, 6);
+  const mismatch = batched(reply => { reply.meta.graph_read_sequence++; });
+  await assert.rejects(readStudioGraphReview(mismatch.read, mismatch.dynamic), /发生变化/);
+});
+
+test("reject stale, incomplete, out-of-order and unscoped batches without opening or retrying", async () => {
+  const { read, calls, options } = batched();
+  for (const overrides of [
+    { checkpoint: undefined }, { select: () => {} }, { targets: { gaps: [] } },
+    { targets: { gaps: [...options.targets.gaps, options.targets.gaps[0]] } },
+    { targets: { gaps: [...options.targets.gaps, ...options.targets.gaps] } },
+  ]) await assert.rejects(readStudioGraphReview(read, { ...options, ...overrides }));
+  assert.deepEqual(calls, []);
+  for (const mutate of [
+    r => { delete r.review_batch; }, r => { delete r.meta.graph_read_digest; },
+    r => { r.review_batch.documents.selection_version++; },
+    r => { r.review_batch.documents.analysis_set_id = "wrong"; },
+    r => { r.review_batch.details.pop(); }, r => { r.review_batch.details.reverse(); },
+    r => { r.review_batch.details[0].graph_key = "other"; },
+    r => { r.review_batch.details[0].gap.review_hold = "inflight"; },
+    r => { r.review_batch.authoring.release_id = "other"; },
+  ]) {
+    const broken = batched(mutate);
+    await assert.rejects(readStudioGraphReview(broken.read, options), /发生变化/);
+    assert.deepEqual(broken.calls, ["list_business_graphs"]);
+  }
+});
+
 function conditional(change = () => {}) {
   const { run, options } = fixture();
   const requests = [];

@@ -1468,7 +1468,28 @@ def apply_decisions(graphs, s, actor, pid, form, config, original, latest, ident
     return view
 
 
+def gap_detail(graphs, s, actor, pid, form, view):
+    """Enrich just this question, keeping the authorized overview unchanged."""
+    from .assessment_diagnostics import compare_receipt, recovery_reason
+    from .graph_gap_materials import step_candidates
+    from .graph_review_dispatch import describe_hold
+
+    gap = find_gap(view, form).model_copy(deep=True)
+    if gap.review_hold:
+        describe_hold(s, actor, pid, form, gap)
+    elif gap.status != "已核实" and (keys := step_candidates(graphs, s, actor, pid, form, gap)):
+        gap.review_notice = "相关步骤可核对的原文引用（未计入直接依据）：" + "、".join(keys[:16])
+    gap.recovery_reason = recovery_reason(graphs, s, actor, pid, form, gap, view=view)
+    gap.receipt_comparison = compare_receipt(
+        graphs.links.service, s, actor, pid, form.graph_key, gap, str(form.analysis_set_id),
+    )
+    return gap
+
+
 def install_review(app, authoring, envelope, actor):
+    from .graph_review_batch import install_review_batch
+
+    install_review_batch(app, authoring, envelope, actor)
     prefix = "/api/v3/projects/{pid}/business-graphs/gaps/"
     Principal = Annotated[Actor, Depends(actor)]
 
@@ -1477,23 +1498,14 @@ def install_review(app, authoring, envelope, actor):
         from .graph_read_facts import read_facts
 
         with authoring.graphs.reading.db() as s, read_facts(s, str(pid), actor=a, aid=str(form.analysis_set_id)):
-            from .assessment_diagnostics import compare_receipt, recovery_reason
-            from .graph_gap_materials import step_candidates
-            from .graph_review_dispatch import describe_hold, mark_review_holds
+            from .graph_review_dispatch import mark_review_holds
 
             # The overview, comparison and recovery checks share this single
             # read snapshot, including the exact workspace selection.
             s.info["vks_read_batch"] = True
             view = overview(authoring.graphs, s, a, str(pid), form, include_checklist=False)
             mark_review_holds(s, str(pid), view)
-            gap = find_gap(view, form)
-            if gap.review_hold:
-                describe_hold(s, a, str(pid), form, gap)
-            elif gap.status != "已核实" and (keys := step_candidates(authoring.graphs, s, a, str(pid), form, gap)):
-                gap.review_notice = "相关步骤可核对的原文引用（未计入直接依据）：" + "、".join(keys[:16])
-            gap.recovery_reason = recovery_reason(authoring.graphs, s, a, str(pid), form, gap, view=view)
-            gap.receipt_comparison = compare_receipt(authoring.graphs.links.service, s, a, str(pid), form.graph_key, gap, str(form.analysis_set_id))
-            return envelope(request, gap)
+            return envelope(request, gap_detail(authoring.graphs, s, a, str(pid), form, view))
 
     @app.post(prefix + "evidence", response_model=PrototypeEnvelope[GraphGapOverviewItem])
     def evidence(pid: UUID, form: EvidenceSubmission, request: Request, a: Principal):

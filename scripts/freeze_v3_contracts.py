@@ -34,6 +34,7 @@ def mcp_document():
     from vks_api.business_graph_supplements import GraphSupplementResult, InlineGraphSupplementRequest
     from vks_api.graph_gap_review import EvidenceSubmission, GapQuery, GapReview
     from vks_api.graph_inspection import Inspection, InspectionInput
+    from vks_api.graph_review_batch import GraphReviewBatch, GraphReviewItems
     from vks_api.interactive import InteractiveBinding
     from vks_api.interactive_ai import AssistanceInput
     from vks_api.materials import OpenWorkspace, SaveMaterialVersion
@@ -152,14 +153,24 @@ def mcp_document():
     graph_overview["description"] += (
         "复查同一工作区同一视图可传上次 meta.graph_read_digest 作为 if_graph_digest。"
         "重新核对通过且内容未变时仅返回 unchanged=true、工作区和摘要，变化时返回当前内容。"
+        "已知题号时，编辑者可传 review_batch（selection_version、1–8 个 gaps、可选 authoring_graph_key），"
+        "在同一只读快照取得图谱、前 30 份文档、逐题详情及编写上下文。即使 data.unchanged，"
+        "顶层 review_batch 也返回本次重新读取的结果。"
     )
     overview_scope = graph_overview["inputSchema"]
     overview_scope["properties"].update(analysis_set_id=uuid, release_id=uuid, view={"type": "string", "enum": ["full", "review"]})
     overview_scope["properties"]["if_graph_digest"] = {
         **TypeAdapter(GraphDigest).json_schema(), "minLength": 64, "maxLength": 64,
     }
-    overview_scope["dependentRequired"] = {"if_graph_digest": ["analysis_set_id"]}
+    batch = GraphReviewBatch.model_json_schema()
+    overview_scope.setdefault("$defs", {}).update(batch.pop("$defs"))
+    overview_scope["properties"]["review_batch"] = batch
+    overview_scope["dependentRequired"] = {"if_graph_digest": ["analysis_set_id"], "review_batch": ["analysis_set_id"]}
     overview_scope["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
+    graph_overview["outputSchema"] = create_model(
+        "GraphReviewResult", __base__=PrototypeEnvelope[GraphGapOverview | review_index | unchanged],
+        review_batch=(GraphReviewItems, None),
+    ).model_json_schema()
 
     diagnostics = [
         tool("inspect_business_graph", "检查业务图谱完整性",
