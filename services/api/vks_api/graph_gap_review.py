@@ -1481,6 +1481,9 @@ def install_review(app, authoring, envelope, actor):
             from .graph_gap_materials import step_candidates
             from .graph_review_dispatch import describe_hold, mark_review_holds
 
+            # The overview, comparison and recovery checks share this single
+            # read snapshot, including the exact workspace selection.
+            s.info["vks_read_batch"] = True
             view = overview(authoring.graphs, s, a, str(pid), form, include_checklist=False)
             mark_review_holds(s, str(pid), view)
             gap = find_gap(view, form)

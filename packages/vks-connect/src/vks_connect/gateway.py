@@ -451,7 +451,11 @@ class APIBridge:
                     message += "请勿自动重复提交。"
                 raise GatewayError({**exc.error, "message": message, "retryable": replayable}) from None
         if name == "list_business_graphs":
-            return await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
+            view = a.pop("view", "full")
+            previous = a.pop("if_graph_digest", None)
+            workspace = a.get("analysis_set_id")
+            result = await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
+            return graph_overview_view(result, view, project=project, workspace=workspace, previous=previous)
         if name in {"get_business_graph_authoring", "save_business_graph"}:
             graph_key = a.pop("graph_key")
             path = f"/api/v3/projects/{project}/business-graphs/{graph_key}/authoring"
@@ -546,6 +550,43 @@ class APIBridge:
         if name == "export_knowledge":
             return await self.request("POST", prefix + "/exports", body=a, key=key)
         raise GatewayError({"code": "VKS_NOT_FOUND", "message": "工具不存在", "retryable": False})
+
+
+def graph_overview_view(result, view, *, project=None, workspace=None, previous=None):
+    """Revalidate the complete authorized overview, even for a conditional read."""
+    schema = TOOLS["list_business_graphs"]["outputSchema"]["properties"]["data"]
+    full, review, _ = schema["anyOf"]
+    data = public_projection(result.get("data"), full)
+    meta = result.get("meta")
+    sequence = meta.get("graph_read_sequence") if isinstance(meta, dict) else None
+    match = False
+    if (project and workspace and isinstance(data, dict) and data.get("analysis_set_id") == workspace
+            and type(sequence) is int and sequence >= 0):
+        # A commit sequence alone cannot reflect access changes, proof
+        # revalidation or in-flight review holds. No response is cached here.
+        raw = json.dumps(
+            ["graph-read-v1", project, workspace, sequence, view, data],
+            ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True,
+        ).encode()
+        digest = sha256(raw).hexdigest()
+        result = {**result, "meta": {**meta, "graph_read_digest": digest}}
+        match = previous == digest
+
+    def validate(value, branch):
+        if not Draft202012Validator(branch, format_checker=FormatChecker()).is_valid(value):
+            raise tool_error("VKS_CONTRACT_MISMATCH", "图谱结果不符合工具契约")
+
+    # The outer tool validator sees only what will be sent. Check any
+    # representation we elide against its own contract before replacing it.
+    if view == "review" or match:
+        validate(data, full)
+    if view == "review":
+        data = public_projection({**data, "view": "review"}, review)
+        if match:
+            validate(data, review)
+    if match:
+        data = {"analysis_set_id": workspace, "unchanged": True, "graph_read_digest": digest}
+    return {**result, "data": data}
 
 
 def public_projection(value, schema):

@@ -2,9 +2,13 @@ import { timingSafeEqual } from "node:crypto";
 import { constants, openSync, readFileSync, fstatSync, closeSync } from "node:fs";
 import { createServer, request as requestLocal } from "node:http";
 import { createInterface } from "node:readline";
-import { pipeline } from "node:stream";
+import { pipeline, Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { createGzip } from "node:zlib";
-import { internalMcpPath, isPrototypeContent, isStudioApi, isStudioAsset, siteMcpPath } from "./worker.mjs";
+import {
+  expandRpc, internalMcpPath, isPrototypeContent, isStudioApi, isStudioAsset,
+  maxPackedRpcBytes, maxSingleRpcBytes, packedRpcType, singleRpcType, spacedRpcType, siteMcpPath,
+} from "./worker.mjs";
 
 let secret = process.env.VKS_SITES_GATEWAY_TOKEN;
 if (!secret) {
@@ -54,6 +58,48 @@ function fail(response, status, message) {
   response.end(JSON.stringify({ error: { message } }));
 }
 
+// Avoid queuing parallel requests behind a buffered response. Small, oversized
+// or concurrent replies still stream through the ordinary gzip path.
+let checkingLayout = false;
+async function sendStructured(result, response, headers, size, layout) {
+  checkingLayout = true;
+  try {
+    const raw = await buffer(result);
+    if (raw.length !== size || !result.complete) throw new Error("Incomplete Studio response");
+    if (response.destroyed) return;
+    const envelope = JSON.parse(raw.toString("utf8"));
+    let body = raw;
+    const resultBody = envelope?.result;
+    if (envelope?.jsonrpc === "2.0" && resultBody?.isError === false &&
+        resultBody.structuredContent && typeof resultBody.structuredContent === "object" &&
+        Array.isArray(resultBody.content) && resultBody.content.length === 1 && resultBody.content[0]?.type === "text" &&
+        typeof resultBody.content[0].text === "string") {
+      // A length mismatch just selects the candidate. Only exact bytes qualify.
+      const spaced = layout === "structured-v2" &&
+        resultBody.content[0].text.length !== JSON.stringify(resultBody.structuredContent).length;
+      const type = spaced ? spacedRpcType : singleRpcType;
+      delete envelope.result.content;
+      // Reject changes to number precision, whitespace, text, key order or SDK extensions.
+      if (raw.equals(expandRpc(envelope, type))) {
+        body = Buffer.from(JSON.stringify(envelope));
+        headers["content-type"] = type;
+        headers["x-vks-mcp-full-size"] = String(size);
+        headers["x-vks-mcp-size"] = String(body.length);
+      }
+    }
+    response.writeHead(200, headers);
+    pipeline(Readable.from([body]), createGzip({ level: 3 }), response, () => {});
+  } catch {
+    if (!response.destroyed && !response.headersSent) fail(response, 502, "Studio 返回的内容不完整");
+    else response.destroy();
+  } finally {
+    checkingLayout = false;
+  }
+}
+
+// An authenticated Worker can distinguish a stalled tunnel from a slow
+// graph read. Never forward a probe to Studio or retain any result.
+const inFlight = new Set();
 createServer((request, response) => {
   const sent = Buffer.from(request.headers["x-vks-sites-gateway"] || "");
   const origin = request.headers["x-vks-sites-origin"];
@@ -68,6 +114,12 @@ createServer((request, response) => {
     return fail(response, 400, "请求地址无效");
   }
   const reading = request.method === "GET" || request.method === "HEAD";
+  const nonce = request.headers["x-vks-mcp-attempt"];
+  const attempt = typeof nonce === "string" && /^[a-f0-9-]{36}$/.test(nonce) ? origin + "/" + nonce : null;
+  if (request.method === "HEAD" && route.pathname === siteMcpPath && attempt && inFlight.has(attempt)) {
+    response.writeHead(204, { "Cache-Control": "no-store", "X-VKS-MCP-Active": nonce });
+    return response.end();
+  }
   const api = isStudioApi(route.pathname, request.method);
   const mcp = request.method === "POST" && route.pathname === siteMcpPath;
   if (!mcp && !api && !(reading && isStudioAsset(route.pathname))) {
@@ -93,6 +145,10 @@ createServer((request, response) => {
   }
   if (!reading) headers.Origin = localOrigin;
   if (!api) delete headers.cookie;
+  if (mcp && attempt && !inFlight.has(attempt)) {
+    inFlight.add(attempt);
+    response.once("close", () => inFlight.delete(attempt));
+  }
   const upstream = requestLocal(
     new URL(mcp ? internalMcpPath : route.pathname + route.search, localOrigin),
     { method: request.method, headers },
@@ -102,6 +158,24 @@ createServer((request, response) => {
         if (result.headers[name] != null) outgoing[name] = result.headers[name];
       }
       outgoing["cache-control"] = "no-store";
+      if (mcp && result.statusCode === 200 && request.headers["x-vks-mcp-encoding"] === "gzip" &&
+          !result.headers["content-encoding"] && /^application\/json(?:\s*;|$)/i.test(outgoing["content-type"] || "")) {
+        const size = Number(outgoing["content-length"]);
+        if (Number.isSafeInteger(size) && size >= 8 * 1024 && size <= maxPackedRpcBytes) {
+          delete outgoing["content-length"];
+          outgoing["content-type"] = packedRpcType;
+          outgoing["x-vks-mcp-size"] = String(size);
+          const layout = request.headers["x-vks-mcp-layout"];
+          if ((layout === "structured-v1" || layout === "structured-v2") && !checkingLayout &&
+              size >= 64 * 1024 && size <= maxSingleRpcBytes) {
+            void sendStructured(result, response, outgoing, size, layout);
+            return;
+          }
+          response.writeHead(200, outgoing);
+          pipeline(result, createGzip({ level: 3 }), response, () => {});
+          return;
+        }
+      }
       if (prototype && (result.statusCode === 200 || result.statusCode === 304)) {
         if (result.headers.etag) outgoing.etag = result.headers.etag;
         outgoing.vary = [result.headers.vary, "X-VKS-Prototype-Encoding"].filter(Boolean).join(", ");

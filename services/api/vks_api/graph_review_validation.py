@@ -31,6 +31,30 @@ def cited_item(s, gap, context, index, linked, context_only):
     return item
 
 
+def _review_keys(proofs, judgments):
+    return proofs.keys() | {key for key, item in judgments.items() if item.get("answerability") == "answerable"}
+
+
+def review_input_keys(graph, record):
+    """Include the surrounding rules of older proofs in the read-only batch.
+
+    These are raw prefetch candidates only. The visible graph, selected
+    revisions and live policy checks still determine the actual inputs.
+    """
+    from .business_graphs import graph_gap_key
+    from .graph_gap_context import ReviewContext
+    from .graph_review_sources import required_inputs
+
+    required = required_inputs(record)
+    wanted = _review_keys(proof_map(record), record.get("gap_judgments", {}))
+    if wanted:
+        paths = ReviewContext(graph)
+        for gap in graph.gaps:
+            if graph_gap_key(graph.graph_key, gap) in wanted:
+                required.update(paths.scope(gap)[1])
+    return required
+
+
 def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *, allowed_pairs=None, diagnostics=None,
                 lookup=None, materials=None, collect=False, selected_ids=None):
     """Recheck only visible claims against the selected revisions. Never promote a historical claim.
@@ -46,8 +70,8 @@ def live_checks(graphs, s, actor, pid, graph, record, choices, evidence, gaps, *
 
     proofs = proof_map(record)
     judgments = record.get("gap_judgments", {})
-    wanted = {g.key: g for g in gaps
-              if g.key in proofs or judgments.get(g.key, {}).get("answerability") == "answerable"}
+    keys = _review_keys(proofs, judgments)
+    wanted = {g.key: g for g in gaps if g.key in keys}
     if not wanted:
         return {}
     questions = {graph_gap_key(graph.graph_key, g): g for g in graph.gaps}

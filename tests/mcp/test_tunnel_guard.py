@@ -43,6 +43,72 @@ def observation(ok, busy=False, count=None):
     return {"ok": ok, "busy": busy, "count": count, "url": URL if ok else None}
 
 
+def test_registration_grace_is_bounded_and_cannot_mask_an_established_outage():
+    state = {}
+    pending = {**observation(False, count="0"), "registration": "one"}
+    start = 2000
+    for offset in (0, 60, 300, 600, guard.REGISTRATION_GRACE - 1):
+        assert guard.decide(state, {A: pending}, start + offset) is None
+    after = start + guard.REGISTRATION_GRACE
+    for n in range(guard.THRESHOLD - 1):
+        assert guard.decide(state, {A: pending}, after + n) is None
+    assert guard.decide(state, {A: pending}, after + guard.THRESHOLD - 1) == A
+    # A different registration gets its own period. Once verified, ordinary
+    # outages and loss of local connectivity do not get another grace period.
+    next_address = dict(pending, registration="two")
+    assert guard.decide(state, {A: next_address}, after + 10) is None
+    assert guard.decide(state, {A: dict(next_address, ok=True)}, after + 11) is None
+    for n in range(guard.THRESHOLD):
+        choice = guard.decide(state, {A: next_address}, after + 12 + n)
+    assert choice == A
+    for n in range(guard.THRESHOLD):
+        choice = guard.decide(state, {B: observation(False)}, after + 20 + n)
+    assert choice == B
+
+
+def test_large_log_uses_latest_registration_without_decoding_diagnostics(tmp_path, monkeypatch):
+    log = tmp_path / "connector.log"
+    start = " INF Requesting new quick Tunnel\n"
+    banner = f" INF | {URL} |\n"
+    log.write_text(start + banner + ("x" * (guard.LOG_WINDOW + 1)))
+    monkeypatch.setattr(type(log), "read_text", lambda *_: pytest.fail("unbounded log read"))
+    assert guard.registered_url(log) == URL
+    with log.open("a") as stream:
+        stream.write(start + "x" * (guard.LOG_WINDOW + 1))
+    assert guard.registered_url(log) is None
+
+
+@pytest.mark.parametrize("wrong", [True, False])
+def test_confirm_registered_hostname_before_public_probe(tmp_path, monkeypatch, wrong):
+    import plistlib
+
+    label = "com.vks.studio.cloudflare-test"
+    (tmp_path / "maintenance").mkdir()
+    (tmp_path / "logs").mkdir()
+    log = tmp_path / "logs/tunnel.log"
+    log.write_text(f" INF | {URL} |\n")
+    (tmp_path / "maintenance" / (label + ".plist")).write_bytes(plistlib.dumps({
+        "Label": label, "StandardErrorPath": str(log),
+        "ProgramArguments": ["connector", "--url", "http://127.0.0.1:5294", "--metrics", "127.0.0.1:5298"],
+    }))
+    calls = []
+
+    def fetch(address, headers=None):
+        if address.endswith("/metrics"):
+            return "cloudflared_tunnel_total_requests 0"
+        if address.endswith("/ready"):
+            return '{"readyConnections":1}'
+        if address.endswith("/quicktunnel"):
+            return json.dumps({"hostname": "other.example" if wrong else URL.removeprefix("https://")})
+        calls.append(address)
+        return json.dumps(dict(EXPECTED, status="ready"))
+
+    monkeypatch.setattr(guard, "get", fetch)
+    result = guard.observe(tmp_path, label, EXPECTED, {})
+    assert result["ok"] == bool(calls) == (not wrong)
+    assert result["url"] == (None if wrong else URL)
+
+
 def test_transient_failure_busy_and_recent_traffic():
     state = {}
     for n, obs in enumerate([observation(False), observation(False), observation(True),
@@ -87,6 +153,12 @@ def test_outage_cooldown_and_recovery(tmp_path, monkeypatch):
     tick()
     assert restarted == [A, B]
     healthy.add(B)
+    # Two registrations for the same URL do not provide failover.
+    assert tick(True) == {"status": "degraded", "ready": 1, "routes": [URL]}
+    second = "https://independent-backup.trycloudflare.com"
+    monkeypatch.setattr(guard, "observe", lambda root, label, *args: {
+        **observation(True), "url": URL if label == A else second,
+    })
     assert tick()["status"] == "healthy"
     monkeypatch.setattr(guard, "ready", lambda *args: False)
     assert tick()["status"] == "local_unavailable" and restarted == [A, B]

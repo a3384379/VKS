@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
 from sqlalchemy import String, Integer, Text, JSON, ForeignKey, UniqueConstraint, Boolean, Index, CheckConstraint
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, object_session, synonym
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, object_session, query_expression, synonym
 
 
 def uid():
@@ -191,6 +191,20 @@ class Revision(Identified, Base):
     semantic_content_sha256: Mapped[str] = mapped_column(String(64))
     locator: Mapped[dict] = mapped_column(JSON, default=dict)
     metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Read-only SQLite graph batches can ask for structure separately. The
+    # mapped metadata_json column always remains the complete source value.
+    _graph_structure = query_expression()
+
+
+def document_structure(revision):
+    """Only for status, material identity and section membership checks."""
+    if isinstance(revision, Revision):
+        # load_only() may defer the optional SQL expression itself. Never
+        # trigger a lazy load for an expression that has no backing column.
+        state = vars(revision)
+        if "metadata_json" not in state and state.get("_graph_structure") is not None:
+            return state["_graph_structure"]
+    return getattr(revision, "metadata_json", {})
 
 
 class Selection(Base):

@@ -147,7 +147,13 @@ def page_registration(graphs, s, actor, pid, graph, choices):
         key = graphs.links._read_key(s, actor, pid, selected)
         memo = s.info.setdefault("vks_review_pages", {}) if key is not None else {}
         if (key, package) not in memo:
-            memo[key, package] = tuple(graphs.previews._html_pages(s, actor, pid, selected, package_key=package))
+            # Distinct selections often point at the same registered package.
+            # Always resolve visibility anew before reusing its read-only targets.
+            targets = (s.info.setdefault("vks_review_page_targets", {}).setdefault((actor, pid), {})
+                       if key is not None else None)
+            memo[key, package] = tuple(graphs.previews._html_pages(
+                s, actor, pid, selected, package_key=package, shared_targets=targets,
+            ))
         return memo[key, package]
 
     @cache

@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from .graph_parse_cache import ParseCache
 from .graph_source_text import fragments
 
 _SEPARATOR = re.compile(r"[,、:|]+")
@@ -19,7 +20,7 @@ def sentences(text, *, include_questions=False):
         yield fragment.normalized
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Rule:
     condition: str
     operation: str
@@ -30,7 +31,7 @@ class Rule:
         if self.positive == other.positive:
             return False
         # An unconditional constraint also applies to a qualified action.
-        if self.condition and other.condition:
+        if self.condition and other.condition and self.condition != other.condition:
             # Event onset and its immediate consequence can overlap. Never
             # conflate before/after, different events or negated conditions.
             same_event = (
@@ -38,7 +39,7 @@ class Rule:
                 and other.condition.endswith(("时", "后"))
                 and self.condition[:-1] == other.condition[:-1]
             )
-            if self.condition != other.condition and not same_event:
+            if not same_event:
                 return False
         if self.actor and other.actor and self.actor != other.actor:
             return False
@@ -46,7 +47,13 @@ class Rule:
             return True
         # A noun nested inside a different predicate is not the action.
         # Allow omitted modifiers only between a common verb and its object.
-        short, long = sorted((self.operation, other.operation), key=len)
+        short, long = self.operation, other.operation
+        if len(short) > len(long):
+            short, long = long, short
+        # Both matches below must start with the same verb or subject.
+        # Only an explicit instrument prefix can precede that subject.
+        if short[:1] != long[:1] and not long.startswith(_INSTRUMENT_PREFIXES):
+            return False
         if match := _ACTION.match(short):
             verb = match["verb"]
             if long.startswith(verb) and long.endswith(short[len(verb):]):
@@ -113,7 +120,7 @@ class Witness:
     path: str = ""
 
 
-def _claims(text, index, path="", label=None):
+def _claims(text, label=None):
     for part in fragments(text):
         sentence = part.normalized
         # Topics are usable for coverage, but not implicit affirmative rules.
@@ -123,10 +130,37 @@ def _claims(text, index, path="", label=None):
         if _CONDITION.fullmatch(part.qualifier):
             sentence = part.qualifier + "," + sentence
         for rule in rules(sentence):
-            yield Witness(index, part.original, rule, path)
+            yield part.original, rule
         if label and sentence.startswith(label.casefold()):
             for rule in rules(sentence[len(label):]):
-                yield Witness(index, part.original, rule, path)
+                yield part.original, rule
+
+
+_passage_syntax = ParseCache(1024, 2 * 1024 * 1024)
+
+
+def _passage_claims(text):
+    """Reuse lexical analysis only, never the location or outcome of a comparison."""
+    if len(text) > 16 * 1024:
+        yield from _claims(text)
+        return
+    parsed = _passage_syntax.get(text)
+    if parsed is not None:
+        yield from parsed
+        return
+
+    # Keep early conflicts lazy. An interrupted or failed scan never publishes
+    # an incomplete passage. Count retained characters and a per-rule allowance
+    # since a short table can expand to many rules with repeated qualifiers.
+    pending = []
+    weight = len(text)
+    for original, rule in _claims(text):
+        yield original, rule
+        weight += 64 + len(original) + len(rule.actor) + len(rule.condition) + len(rule.operation)
+        if weight <= 128 * 1024:
+            pending.append((original, rule))
+    if weight <= 128 * 1024:
+        _passage_syntax.remember(text, tuple(pending), weight)
 
 
 def find_conflict(quotes, passages, *, paths=None, label=None):
@@ -139,19 +173,38 @@ def find_conflict(quotes, passages, *, paths=None, label=None):
     check_all = any(marker in q for q in quotes for marker in _NEGATIVE)
     cited = None
     polarity = {}
+    initials = {}
     for i, passage in enumerate(passages):
         if not (check_all or checks_bounds or any(m[0] in passage for m in _NEGATIVE)):
             continue
         if cited is None:
-            cited = [w for j, q in enumerate(quotes) for w in _claims(q, j, label=label)]
+            cited = [Witness(j, text, rule) for j, q in enumerate(quotes)
+                     for text, rule in (_claims(q, label) if label else _passage_claims(q))]
             # Preserve witness order. Bounds can contradict even at the
             # same polarity, so only prune the ordinary modal comparisons.
             polarity = {flag: [w for w in cited if w.rule.positive != flag] for flag in (True, False)}
-        for other in _claims(passage, i, paths[i] if paths else ""):
-            bounds = checks_bounds and any(m in other.text for m in _LIMIT)
-            for quote in cited if bounds else polarity[other.rule.positive]:
-                if other.rule.opposes(quote.rule) or (bounds and contradictory([quote.text, other.text])):
-                    return quote, other
+            # A long operation can start with the instrument or the subject.
+            # Index both initials in witness order. A prefixed passage still
+            # checks the whole group, since either side could be the long one.
+            for flag, group in polarity.items():
+                if len(group) > 1:
+                    index = initials[flag] = {}
+                    for witness in group:
+                        action = witness.rule.operation
+                        starts = {action[:1]}
+                        if action.startswith(_INSTRUMENT_PREFIXES):
+                            starts.update(action[len(p):len(p) + 1] for p in _INSTRUMENT_PREFIXES if action.startswith(p))
+                        for initial in starts:
+                            index.setdefault(initial, []).append(witness)
+        path = paths[i] if paths else ""
+        for text, rule in _passage_claims(passage):
+            bounds = checks_bounds and any(m in text for m in _LIMIT)
+            candidates = cited if bounds else polarity[rule.positive]
+            if not bounds and rule.positive in initials and not rule.operation.startswith(_INSTRUMENT_PREFIXES):
+                candidates = initials[rule.positive].get(rule.operation[:1], ())
+            for quote in candidates:
+                if rule.opposes(quote.rule) or (bounds and contradictory([quote.text, text])):
+                    return quote, Witness(i, text, rule, path)
     return None
 
 
@@ -208,12 +261,13 @@ _RESULT = re.compile(r"(?:已|全部|均已?|全数)?(?:完成|通过|成功|无
 _MEASURE = re.compile(r"\d+[/／]\d+|(?:成功|失败|通过|未通过|合格|异常|总计|共)\d+|(?:通过|成功|合格|覆盖|失败)率")
 _REPORTING = re.compile(r"测试|用例|回归|样本|报告|统计|验证结果")
 # Imperative and causal clauses can contain quantities and evidence nouns.
-_INSTRUMENTS = ("", "按", "依据", "使用", "通过", "根据")
+_INSTRUMENT_PREFIXES = ("按", "依据", "使用", "通过", "根据")
+_INSTRUMENTS = ("", *_INSTRUMENT_PREFIXES)
 _VERBS = (
     r"执行|提交|上传|发送|接收|选择|点击|打开|进入|返回|更新|写入|生成|查询|回查|"
     r"调用|撤销|取消|关闭|重试|核对|打印|补打|保留|记录|转入|同步|释放|通知|保存|标记|改为|变为|设为|转为"
 )
-_ACTION = re.compile(r"(?P<verb>" + "|".join(_INSTRUMENTS[1:]) + "|" + _VERBS + r").{2,}")
+_ACTION = re.compile(r"(?P<verb>" + "|".join(_INSTRUMENT_PREFIXES) + "|" + _VERBS + r").{2,}")
 _FINAL_ACTION = re.compile(r"(.{2,})(" + _VERBS + r")")
 _PREDICATE = re.compile(
     r"必须|应当|不得|禁止|允许|需要|若|如果|一旦|每(?:笔|次|个)|通过.+(?:查询|回查)|(?:后|时|前).{3,}|(?:并|再|然后).{2,}"

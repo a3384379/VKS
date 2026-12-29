@@ -6,6 +6,7 @@ from sqlalchemy import text
 
 from .read_metrics import stage
 from .business_graph_contracts import GraphEvidence
+from .models import Entity, document_structure
 from .service import canonical
 
 
@@ -104,9 +105,18 @@ def project_evidence(graphs, s, actor, pid, refs, rows, facts):
         s, actor, pid, ((rows[key].entity_id, key) for key in missing),
         types={"document", "section"}, metadata_only=True,
     )
-    verified = graphs._project_evidence(s, candidates, unindexed.values())
-    for identity, ref in unindexed.items():
+    # Indexed evidence is already keyed by revision identity. Only the legacy
+    # verifier joins on local keys, which can collide across different graphs.
+    duplicated = len({ref.key for ref in unindexed.values()}) != len(unindexed)
+    legacy = {
+        identity: ref.model_copy(update={"key": f"overview-{i}"})
+        for i, (identity, ref) in enumerate(unindexed.items(), start=1)
+    } if duplicated else unindexed
+    verified = graphs._project_evidence(s, candidates, legacy.values())
+    for identity, ref in legacy.items():
         if evidence := verified.get(ref.key):
+            if duplicated:
+                evidence = evidence.model_copy(update={"key": unindexed[identity].key})
             did, sid = str(ref.document_revision_id), str(ref.section_revision_id)
             facts.new_evidence.add((did, sid))
             # A miss was cached before validation. Publish the newly proven
@@ -118,11 +128,38 @@ def project_evidence(graphs, s, actor, pid, refs, rows, facts):
     return resolved
 
 
+def _review_rows(reading, s, rows, ids, *, metadata_only=False):
+    """Only documents may defer reference indexes. Compare section metadata in full."""
+    from .documents import DocumentService
+
+    documents = {key for key in ids if rows[key].kind == "document"}
+    revisions = reading.revision_rows(s, documents, metadata_only=metadata_only, graph_documents=True)
+    DocumentService.prefetch_section_members(s, ((s.get(Entity, row.entity_id), row) for row in revisions))
+    return revisions + reading.revision_rows(s, ids - documents, metadata_only=metadata_only)
+
+
+def prepare_supplements(graphs, s, pid, links, records, unavailable):
+    """Batch raw, same-project chapters for candidate supplementary links.
+
+    No link is accepted here. The normal reader checks the source release,
+    exact selected revisions, permissions and whole question on every use.
+    """
+    from .graph_proofs import proof_map
+
+    wanted = {key: proof_map(record).keys() | record.get("gap_judgments", {}).keys()
+              for key, record in records.items()}
+    ids = {str(rid) for link in links if link.gap_key in wanted.get(link.graph_key, ())
+           and str(link.source_release_id) not in unavailable
+           for rid in (link.document_revision_id, link.section_revision_id)}
+    if len(ids) <= 2 or len(ids) > 512:
+        return
+    rows = live_revisions(s, pid, ids)
+    _review_rows(graphs.reading, s, rows, rows.keys(), metadata_only=True)
+
+
 def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids):
     """Prime raw inputs only. Alignment still checks identity, scope, membership and text."""
-    from .documents import DocumentService
     from .graph_material import graph_evidence
-    from .models import Entity
 
     ids = {str(key) for ref in inputs for key in (ref.document_revision_id, ref.section_revision_id)}
     # Use the exact selection already read in this transaction. Fetch only
@@ -134,15 +171,12 @@ def prepare_reviews(graphs, s, pid, choices, inputs, facts, source_ids):
     rows = original | current
     membership(s, pid, {key for key, row in rows.items() if row.kind == "document"}, facts)
     targets = {choices.get(original[key].entity_id) for key in ids if key in original}
-    revisions = graphs.reading.revision_rows(s, (ids | targets) & rows.keys())
-    DocumentService.prefetch_section_members(s, (
-        (s.get(Entity, row.entity_id), row) for row in revisions if rows[row.id].kind == "document"
-    ))
+    revisions = _review_rows(graphs.reading, s, rows, (ids | targets) & rows.keys())
     # Supplemental evidence is grouped by block, so alignment can need
     # siblings that are not direct graph citations.
     siblings = set()
     for row in revisions:
-        if isinstance(keys := row.metadata_json.get("section_revision_ids"), list) and graph_evidence(row):
+        if isinstance(keys := document_structure(row).get("section_revision_ids"), list) and graph_evidence(row):
             siblings.update(key for key in keys if isinstance(key, str))
     members = graphs.reading.revision_rows(s, live_revisions(s, pid, siblings))
     bodies = [r for r in revisions if rows[r.id].kind == "section" or graph_evidence(r)]

@@ -26,6 +26,7 @@ from .models import (
     Release,
     Revision,
     Selection,
+    document_structure,
     uid,
 )
 from .object_store import INLINE_LIMIT
@@ -265,12 +266,13 @@ class DocumentService:
 
     @classmethod
     def _membership_mapping(cls, document, revision):
-        ids = revision.metadata_json["section_revision_ids"]
+        metadata = document_structure(revision)
+        ids = metadata["section_revision_ids"]
         if (
             not isinstance(ids, list)
             or any(not isinstance(rid, str) for rid in ids)
             or len(ids) != len(set(ids))
-            or revision.metadata_json.get("section_count") != len(ids)
+            or metadata.get("section_count") != len(ids)
         ):
             cls._section_gap("invalid_mapping")
         key = (document.id, document.project_id, document.stable_key, revision.id, revision.artifact_id, tuple(ids))
@@ -297,7 +299,7 @@ class DocumentService:
         cache = s.info.setdefault("vks_mapped_section_members", set())
         pending = {}
         for document, revision in documents:
-            if not document or document.type != "document" or "section_revision_ids" not in revision.metadata_json:
+            if not document or document.type != "document" or "section_revision_ids" not in document_structure(revision):
                 continue
             try:
                 ids, key = cls._membership_mapping(document, revision)
@@ -364,7 +366,7 @@ class DocumentService:
         identity checks as _mapped_sections. Legacy mappings retain their full
         resolver. Only the small requested membership set is returned.
         """
-        if "section_revision_ids" not in revision.metadata_json or s.bind.dialect.name != "sqlite":
+        if "section_revision_ids" not in document_structure(revision) or s.bind.dialect.name != "sqlite":
             return {row.id for row in cls._sections(s, document, revision)} & set(wanted)
         ids, key = cls._membership_mapping(document, revision)
         from sqlalchemy import func
@@ -428,11 +430,12 @@ class DocumentService:
 
     @classmethod
     def _sections(cls, s, document, revision, aid=None):
-        if "section_revision_ids" in revision.metadata_json:
+        metadata = document_structure(revision)
+        if "section_revision_ids" in metadata:
             rows = cls._mapped_sections(
-                s, document, revision.artifact_id, revision.metadata_json["section_revision_ids"]
+                s, document, revision.artifact_id, metadata["section_revision_ids"]
             )
-            if revision.metadata_json.get("section_count") != len(rows):
+            if metadata.get("section_count") != len(rows):
                 cls._section_gap("invalid_mapping")
             return rows
         # Frozen releases are authoritative for legacy revisions. All matching

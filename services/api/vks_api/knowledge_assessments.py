@@ -332,6 +332,30 @@ def submit_assessment(service, actor, pid, form, key):
         return _project_receipt(service, s, actor, pid, result["assessment_id"])
 
 
+def _prefetch_equivalents(reading, s, pid, visible, refs, quotes):
+    """Warm candidate pairs only from selections already read in this snapshot."""
+    selections = s.info.get("vks_selection_maps", {})
+    if not selections or not refs:
+        return []
+    rows = {row.id: row for row in visible}
+    targets = set()
+    for ref in refs:
+        baseline = ref.get("source_scope")
+        if not isinstance(baseline, dict) or baseline.get("project_id") != pid or ref.get("scope_relation") != "root":
+            continue
+        aid = baseline.get("analysis_set_id")
+        choices = selections.get(aid) if isinstance(aid, str) else None
+        doc = rows.get(ref["document_revision_id"])
+        old = rows.get(ref.get("section_revision_id"))
+        if not choices or not doc or not old or doc.entity_id != ref.get("document_id"):
+            continue
+        current, chapter = choices.get(doc.entity_id), choices.get(old.entity_id)
+        if current and chapter and (current, chapter) != (doc.id, old.id):
+            targets.update((current, chapter))
+            quotes.update((old.id, chapter))
+    return reading.revision_rows(s, targets - rows.keys(), metadata_only=True) if targets else []
+
+
 def prefetch_receipts(service, s, actor, pid, ids, *, check_quotes=False):
     """Warm this snapshot only. Each projection still authorizes all inputs."""
     from .graph_read_facts import active
@@ -351,6 +375,7 @@ def prefetch_receipts(service, s, actor, pid, ids, *, check_quotes=False):
             {a.object_key for a in artifacts}
         ))).all()
         revisions, releases, quotes = set(), set(), set()
+        refs = []
         for artifact in artifacts:
             try:
                 record = _stored_receipt(service, s, actor, pid, artifact.id)
@@ -359,6 +384,7 @@ def prefetch_receipts(service, s, actor, pid, ids, *, check_quotes=False):
                 if check_quotes:
                     quotes.update(ref.get("section_revision_id") or ref["document_revision_id"]
                                   for ref in record["used_evidence"] if ref.get("source_span"))
+                    refs.extend(record["used_evidence"])
             except (DomainError, KeyError, TypeError):
                 # Only surface errors for receipts actually projected.
                 continue
@@ -368,6 +394,10 @@ def prefetch_receipts(service, s, actor, pid, ids, *, check_quotes=False):
             from .documents import DocumentService
 
             visible = [row for row in rows if row.project_id == pid and service._visible_revision(s, actor, pid, row)]
+            candidates = _prefetch_equivalents(reading, s, pid, visible, refs, quotes)
+            visible.extend(row for row in candidates
+                           if row.project_id == pid and service._visible_revision(s, actor, pid, row))
+            reading.preload_reference_metadata(s, visible)
             DocumentService.prefetch_section_members(s, ((s.get(Entity, row.entity_id), row) for row in visible))
             # Legacy documents without a declaration sidecar need a content
             # check for embeds. Load their catalog rows with the cited quotes.
@@ -500,10 +530,23 @@ def _receipt_question(service, s, actor, pid, record, validate=None):
         raise
 
 
+def _history_owner(service, s, actor, pid):
+    return (actor.human and actor.id == service.owner_id
+            and service._can(s, actor, pid, "source:read") and service._can(s, actor, pid, "trace:read"))
+
+
+def authorize_history_ids(service, s, actor, pid, ids):
+    """Warm bounded groups, preserving order and every individual authorization."""
+    for batch in batched(ids, 64):
+        if len(batch) > 1 and s.info.get("vks_read_only"):
+            prefetch_receipts(service, s, actor, pid, batch, check_quotes=not _history_owner(service, s, actor, pid))
+        for assessment_id in batch:
+            authorize_history_id(service, s, actor, pid, assessment_id)
+
+
 def authorize_history_id(service, s, actor, pid, assessment_id):
     """Project a receipt identifier without recomputing answer freshness for a full-access owner."""
-    if not (actor.human and actor.id == service.owner_id
-            and service._can(s, actor, pid, "source:read") and service._can(s, actor, pid, "trace:read")):
+    if not _history_owner(service, s, actor, pid):
         require_current_assessment(service, s, actor, pid, assessment_id, current=False)
         return
     from .versioning.service import VersionService
@@ -673,15 +716,26 @@ def latest_assessments(service, s, actor, pid, subjects, mappings=None, reasons=
             if before:
                 query = query.where(position < before)
             rows = s.execute(query.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(64)).all()
-            if (facts := s.info.get("vks_graph_read_facts")) and facts.project == pid:
-                facts.prepare_graphs(service, s, {(row[2], row[3]) for row in rows})
-            prefetch_receipts(service, s, actor, pid, (row[0] for row in rows), check_quotes=True)
-            for rid, _, release_id, graph_key, gap_key in rows:
-                key = (release_id, graph_key, gap_key)
-                if key in pending:
-                    if key in active and not _latest_pin(s, pid, graph_key, gap_key, {"assessment_id": rid}):
+            # Only the first row of an active subject can pass the barrier.
+            # Keep every candidate for historical releases in descending order.
+            candidates = []
+            seen = set()
+            for row in rows:
+                key = tuple(row[2:])
+                if key in active:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if not _latest_pin(s, pid, key[1], key[2], {"assessment_id": row.id}):
                         pending.remove(key)
                         continue
+                candidates.append(row)
+            if (facts := s.info.get("vks_graph_read_facts")) and facts.project == pid:
+                facts.prepare_graphs(service, s, {(row[2], row[3]) for row in candidates})
+            prefetch_receipts(service, s, actor, pid, (row[0] for row in candidates), check_quotes=True)
+            for rid, _, release_id, graph_key, gap_key in candidates:
+                key = (release_id, graph_key, gap_key)
+                if key in pending:
                     try:
                         mapped = [] if mappings is not None else None
                         found[key] = _project_receipt(service, s, actor, pid, rid, mapped=mapped, reasons=reasons)
@@ -715,6 +769,7 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
     assessments = latest_assessments(service, s, actor, pid, by_key, mappings, reasons, active)
     from .assessment_inheritance import pinned_receipt, predecessor_pins
 
+    pending = []
     for target in targets:
         if not getattr(target, "workspace_graph", None):
             continue
@@ -729,10 +784,16 @@ def project_assessment_states(service, s, actor, pid, targets, mappings=None):
         for gap in target.gaps:
             key = target.release.id, target.graph_key, gap.key
             if key in by_key and key not in assessments and gap.key in pins:
-                prior = pinned_receipt(service, s, actor, pid, target.graph_key, gap.key, pins[gap.key],
-                                       frozen=False, mappings=mappings, reasons=reasons)
-                if prior:
-                    assessments[key] = prior
+                pending.append((key, pins[gap.key]))
+    if len(pending) > 1:
+        prefetch_receipts(service, s, actor, pid, (pin["assessment_id"] for _, pin in pending), check_quotes=True)
+    for key, pin in pending:
+        if key in assessments:
+            continue
+        prior = pinned_receipt(service, s, actor, pid, key[1], key[2], pin,
+                               frozen=False, mappings=mappings, reasons=reasons)
+        if prior:
+            assessments[key] = prior
     for key, assessment in assessments.items():
         by_key[key].assessment_state = GraphAssessmentState(
             stale_reasons=reasons.get(assessment["assessment_id"], []),

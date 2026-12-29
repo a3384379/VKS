@@ -286,6 +286,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         current_ids = set(choices.values()) if aid else None
         full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
                                            for scope in ("source:read", "trace:read"))
+        if batch and full_source_access and s.info.get("vks_read_only"):
+            # Retain every direct artifact but avoid expanding all provenance
+            # for each set of citations. Policy checks load their own inputs.
+            s.info["vks_skip_provenance_prefetch"] = True
         if index and summary:
             from .graph_progress_outline import batch as outline_batch
 
@@ -339,6 +343,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         # Share only nonempty results within this authorized projection. An
         # empty lookup may still require a release-specific legacy fallback.
         page_maps = {}
+        # Several different source selections can authorize the same package.
+        # Share its page objects only during this non-mutating overview.
+        page_targets = {} if batch else None
 
         @cache
         def pages(rid, package_key):
@@ -346,7 +353,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             scope = (package_key, frozenset(selected.items())) if batch and len(selected) <= 256 else None
             if scope in page_maps:
                 return page_maps[scope]
-            rows = list(graphs.previews._html_pages(s, actor, pid, selected, package_key=package_key))
+            rows = list(graphs.previews._html_pages(
+                s, actor, pid, selected, package_key=package_key, shared_targets=page_targets,
+            ))
             if not rows and rid and rid != release_id and s.info.get("vks_graph_read_facts"):
                 _, saved = saved_baseline(rid)
                 if saved and not getattr(saved, "graph_read", False):
@@ -354,7 +363,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     # selected artifacts without a registered package root.
                     scope = None
                     rows = list(graphs.previews._html_pages(
-                        s, actor, pid, saved_choices(rid), package_key=package_key,
+                        s, actor, pid, saved_choices(rid), package_key=package_key, shared_targets=page_targets,
                     ))
             by_ref = {row.page["page_ref"]: row for row in rows}
             if scope is not None and rows:
@@ -497,15 +506,15 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         if batch and full_source_access and pinned and (aid or scoped_release) and not directory:
             from .graph_gap_materials import references as material_refs
             from .graph_progress_evidence import prepare_reviews
-            from .graph_review_sources import required_inputs
+            from .graph_review_validation import review_input_keys
 
             inputs = []
             for plan in plans:
                 if plan.key in pinned:
                     record = pinned[plan.key]
                     if aid:
-                        required = required_inputs(record)
                         proposal, _ = files(record["release_id"], plan.key)
+                        required = review_input_keys(proposal.graph, record)
                         inputs.extend(ref for ref in proposal.graph.evidence if ref.key in required)
                     inputs.extend(supplement_refs(record))
                     if record.get("gap_materials") and (not scene_keys or plan.key in scene_keys):
@@ -523,12 +532,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def evidence_facts():
             # Batch immutable document membership and actor visibility. Each
             # source snapshot must still select both exact revisions.
+            if full_source_access:
+                return project_evidence(graphs, s, actor, pid, unique_references, current_sources(), index)
             normalized = {
                 identity: ref.model_copy(update={"key": f"overview-{index}"})
                 for index, (identity, ref) in enumerate(unique_references.items(), start=1)
             }
-            if full_source_access:
-                return project_evidence(graphs, s, actor, pid, normalized, current_sources(), index)
             revisions = source_revisions()
             candidates = graphs.links._visible_rows(
                 s, actor, pid, ((row.entity_id, row.id) for row in revisions),
@@ -561,13 +570,15 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         def projected_evidence(rid, refs):
             verified = verified_evidence(rid)
-            known = {
-                ref.key: found.model_copy(update={"key": ref.key, "claim": ref.claim})
-                for ref in refs if (found := verified.get(evidence_identity(ref))) is not None
-            }
             # A target may be readable in the saved version without appearing in
             # the current registry. Vet only its unbatched evidence on demand.
-            missing_refs = [ref for ref in refs if evidence_identity(ref) not in references[rid]]
+            known, missing_refs = {}, []
+            for ref in refs:
+                identity = evidence_identity(ref)
+                if found := verified.get(identity):
+                    known[ref.key] = found.model_copy(update={"key": ref.key, "claim": ref.claim})
+                elif identity not in references[rid]:
+                    missing_refs.append(ref)
             if missing_refs:
                 known.update(verify_evidence(rid, missing_refs))
             return known
@@ -658,7 +669,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         modules = []
         module_gaps = {}
         supplements = GraphSupplements(graphs)
-        lookup = supplements.review_lookup(s, actor, pid)
+        lookup = supplements.review_lookup(
+            s, actor, pid, review_records=pinned if batch and full_source_access and aid and not scene_keys else None,
+        )
         coverage_failures = []
         display_evidence = {}
         targets = []
@@ -890,7 +903,15 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 visible_count += len(gaps)
                 if visible_count >= issue_limit:
                     break
+        if not directory and targets:
+            from .knowledge_assessments import project_assessment_states
+
+            supplements.apply_statuses(s, actor, pid, targets, lookup=lookup)
+            if not summary and include_assessments:
+                project_assessment_states(graphs.previews.service, s, actor, pid, targets, assessment_sink)
         if batch and managed and graph_keys is None:
+            # Include the immutable history paths read by assessment checks.
+            # The next snapshot still loads and verifies the actual bytes.
             index.remember_tree(graphs.links.service, actor.id, root, tree, directory=True)
         if directory:
             return GraphDirectory(
@@ -899,12 +920,6 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 release_no=named_label if named else (release.release_no if release else None),
                 module_count=len(modules), available_count=sum(row.has_graph for row in modules), modules=modules,
             )
-        if targets:
-            from .knowledge_assessments import project_assessment_states
-
-            supplements.apply_statuses(s, actor, pid, targets, lookup=lookup)
-            if not summary and include_assessments:
-                project_assessment_states(graphs.previews.service, s, actor, pid, targets, assessment_sink)
         for gap, status, detail in reviewed:
             gap.status = status
             if not summary:

@@ -53,7 +53,7 @@ async def rpc_request(request):
 def tool_reply(value, *, error=False):
     from mcp.types import CallToolResult, TextContent
 
-    serialized = json.dumps(value, ensure_ascii=False)
+    serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return CallToolResult(
         isError=error, content=[TextContent(type="text", text=serialized)], structuredContent=value,
     ).model_dump(mode="json", exclude_none=True)

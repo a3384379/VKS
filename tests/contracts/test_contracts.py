@@ -81,8 +81,17 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     graph_overview = Draft202012Validator(tools["list_business_graphs"]["inputSchema"]).is_valid
     current = {"project_id": baseline["project_id"], "analysis_set_id": baseline["release_id"]}
     assert graph_overview(baseline) and graph_overview(current)
+    for scope in (baseline, current):
+        assert graph_overview({**scope, "view": "review"})
+        assert graph_overview({**scope, "view": "full"})
+        assert not graph_overview({**scope, "view": "unknown"})
     assert not graph_overview({"project_id": baseline["project_id"]})
     assert not graph_overview({**baseline, **current})
+    assert graph_overview({**current, "if_graph_digest": "a" * 64})
+    assert graph_overview({**current, "view": "review", "if_graph_digest": "a" * 64})
+    assert not graph_overview({**baseline, "if_graph_digest": "a" * 64})
+    for invalid in (None, 0, "", "a" * 63, "A" * 64, "0" * 64 + "\n"):
+        assert not graph_overview({**current, "if_graph_digest": invalid})
     inline = Draft202012Validator(tools["import_business_graph_supplements"]["inputSchema"]).is_valid
     batch = {
         **current, "idempotency_key": "synthetic-batch", "expected_selection_version": 1,

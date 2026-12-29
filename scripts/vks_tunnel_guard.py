@@ -5,7 +5,9 @@ Never send business requests, restart Studio or change Site credentials. Only
 """
 
 import argparse
+import hashlib
 import json
+import mmap
 import os
 import plistlib
 import re
@@ -19,6 +21,11 @@ from pathlib import Path
 HOST = re.compile(r"https://[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com")
 THRESHOLD = 3
 COOLDOWN = 300
+# A new connector may be registered well before its public name resolves.
+# Limit the wait to the first verification of each *connected* address.
+REGISTRATION_GRACE = 20 * 60
+LOG_WINDOW = 256 * 1024
+REGISTRATION = "Requesting new quick Tunnel"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -35,13 +42,30 @@ def get(url, headers=None):
 
 def active_url(log):
     # Never select an old address after a failed registration.
-    current = log.rsplit("Requesting new quick Tunnel", 1)[-1]
+    current = log.rsplit(REGISTRATION, 1)[-1]
     for line in reversed(current.splitlines()):
         if " INF |" in line:
             candidate = line.split(" INF |", 1)[1].strip(" |")
             if HOST.fullmatch(candidate):
                 return candidate
     return None
+
+
+def registered_url(log):
+    """Trust only the local launchd banner, never a name supplied by a client."""
+    with log.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        stream.seek(max(0, size - LOG_WINDOW))
+        tail = stream.read(LOG_WINDOW).decode(errors="replace")
+        if REGISTRATION in tail or size <= LOG_WINDOW:
+            return active_url(tail)
+        # A long-running connector can have hundreds of MiB of diagnostics.
+        # Find the latest registration without decoding the entire file.
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            start = data.rfind(REGISTRATION.encode())
+            if start < 0:
+                return active_url(tail)
+            return active_url(data[start:start + LOG_WINDOW].decode(errors="replace"))
 
 
 def ready(base, expected, headers):
@@ -63,12 +87,6 @@ def observe(root, label, expected, headers):
     if (plist["Label"] != label or args[args.index("--url") + 1] != "http://127.0.0.1:5294"
             or not re.fullmatch(r"127\.0\.0\.1:[0-9]+", metrics) or log.resolve().parent != root / "logs"):
         raise ValueError("unexpected tunnel configuration")
-    with log.open("rb") as stream:
-        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 262144))
-        host = active_url(stream.read().decode(errors="replace"))
-    # If the startup banner has scrolled out, obtain it from the same log.
-    if not host and log.stat().st_size > 262144:
-        host = active_url(log.read_text(errors="replace"))
     try:
         address = "http://" + metrics
         stats = get(address + "/metrics")
@@ -76,10 +94,21 @@ def observe(root, label, expected, headers):
             r"^cloudflared_tunnel_concurrent_requests_per_tunnel (\S+)", stats, re.MULTILINE))
         total = re.search(r"^cloudflared_tunnel_total_requests (\S+)", stats, re.MULTILINE)
         connected = json.loads(get(address + "/ready")).get("readyConnections", 0) > 0
+        host = registered_url(log) if connected else None
+        if host:
+            try:
+                reported = json.loads(get(address + "/quicktunnel")).get("hostname")
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+            else:
+                if reported not in (host, host.removeprefix("https://")):
+                    host = None
     except (OSError, ValueError, TimeoutError):
         return {"ok": False, "busy": False, "count": None}
     ok = bool(connected and host and ready(host, expected, headers))
-    return {"ok": ok, "busy": busy, "count": total[1] if total else None, "url": host if ok else None}
+    return {"ok": ok, "busy": busy, "count": total[1] if total else None, "url": host if ok else None,
+            "registration": hashlib.sha256(host.encode()).hexdigest() if host else None}
 
 
 def decide(state, observations, now):
@@ -87,7 +116,14 @@ def decide(state, observations, now):
     for label, obs in observations.items():
         row = state.setdefault(label, {})
         traffic = obs["count"] is not None and row.get("count") != obs["count"]
-        failures = 0 if obs["ok"] or obs["busy"] or traffic else row.get("failures", 0) + 1
+        registering = False
+        if identity := obs.get("registration"):
+            if row.get("registration") != identity:
+                row.update(registration=identity, first_seen=now, verified=False, failures=0)
+            if obs["ok"]:
+                row["verified"] = True
+            registering = not row["verified"] and 0 <= now - row["first_seen"] < REGISTRATION_GRACE
+        failures = 0 if obs["ok"] or obs["busy"] or traffic or registering else row.get("failures", 0) + 1
         row.update(count=obs["count"], failures=failures)
         if failures >= THRESHOLD:
             candidates.append(label)
@@ -122,7 +158,7 @@ def run(root, origin, labels, routes):
     with (maintenance / "tunnel-health.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         observations = {label: observe(root, label, expected, headers) for label in labels}
-        healthy = [r["url"] for r in observations.values() if r["ok"]]
+        healthy = list(dict.fromkeys(r["url"] for r in observations.values() if r["ok"]))
         status = {"status": "healthy" if len(healthy) == 2 else "degraded", "ready": len(healthy)}
         if routes:
             return {**status, "routes": healthy}
@@ -132,7 +168,8 @@ def run(root, origin, labels, routes):
         if label and (healthy or online()):
             # Verify quiescence immediately before stopping a connector.
             current = observe(root, label, expected, headers)
-            if not current["ok"] and not current["busy"] and current["count"] == observations[label]["count"]:
+            if (not current["ok"] and not current["busy"] and current["count"] == observations[label]["count"]
+                    and current.get("registration") == observations[label].get("registration")):
                 result = subprocess.run(["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
                                         timeout=30, check=False)
                 state[label].update(restarted=now, failures=0)

@@ -32,9 +32,10 @@ from .business_graph_overview import gap_overview, project_gaps
 from .business_graphs import MAX_GRAPH_BYTES, BusinessGraphProjection, load_graph_file, missing
 from .documents import _BLOCKS, parse_sections
 from .graph_material import GRAPH_MATERIAL, GRAPH_MATERIAL_KEY, GRAPH_MATERIAL_NAME
+from .graph_parse_cache import ParseCache
 from .inference_pipeline import READ_SESSION
 from .materials import ActivateMaterials, MaterialService, MaterialTrash
-from .models import Artifact, Entity, Release, Revision, Selection
+from .models import Artifact, Entity, Release, Revision, Selection, document_structure
 from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks, permits_project_model
 from .service import Actor, DomainError, canonical, sha
@@ -273,10 +274,17 @@ def parse_manifest(content):
         return None
 
 
+_gap_syntax = ParseCache(384, 256 * 1024)
+
+
 def parse_gap(content):
     # The exact field is mandatory, even for pending gaps.
     if "缺口编号" not in content:
         return None
+    if len(content) <= 4096:
+        parsed = _gap_syntax.get(content)
+        if parsed is not None:
+            return parsed
     title, fields = _fields(content, "h2")
     if not title or not _TITLE.fullmatch(title):
         return None
@@ -285,7 +293,8 @@ def parse_gap(content):
     basis = _exact(fields, _BASIS)
     if not number:
         return None
-    return number[1], status[2] if status else "待补资料", basis[1] if basis else None
+    result = number[1], status[2] if status else "待补资料", basis[1] if basis else None
+    return _gap_syntax.remember(content, result, len(content)) if len(content) <= 4096 else result
 
 
 def _basename(path):
@@ -767,7 +776,7 @@ class GraphSupplements:
         facts = s.info.get("vks_graph_read_facts")
         if release and release.project_id == pid and release.storage_format == "legacy_manifest" and facts:
             reading = self.graphs.reading
-            analysis, release = reading.baseline(s, actor, pid, release_id=release_id)
+            analysis, release = reading.baseline(s, actor, pid, release_id=release_id, graph=True)
             revision_ids = {str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)}
             revisions = reading.revision_rows(s, revision_ids, metadata_only=True)
             return release, facts.manifest_selections(
@@ -791,7 +800,7 @@ class GraphSupplements:
 
         return release, selections_for(tree, pid, release.root_hash, [row.entity_id for row in revisions])
 
-    def review_lookup(self, s, actor, pid):
+    def review_lookup(self, s, actor, pid, *, review_records=None):
         """Share only immutable source reads within one response and one authorization snapshot."""
         @cache
         def load():
@@ -802,8 +811,12 @@ class GraphSupplements:
                 # still authorizes its release and verifies both chapter ends.
                 releases = {str(ref.source_release_id) for ref in links}
                 if len(releases) <= 48:
-                    self._unavailable_versions(s, pid, releases)
-                    facts.prepare_history(s, releases)
+                    unavailable = self._unavailable_versions(s, pid, releases)
+                    facts.prepare_history(s, releases, include_manifests=bool(review_records))
+                    if review_records:
+                        from .graph_progress_evidence import prepare_supplements
+
+                        prepare_supplements(self.graphs, s, pid, links, review_records, unavailable)
             return links, self._baseline_targets(s, actor, pid), self._scope_reader(s, actor, pid)
 
         return load
@@ -896,7 +909,7 @@ class GraphSupplements:
                 for entity, row in self.graphs.links._rows(
                     s, actor, pid, choices, types={"document"}, revision_ids=by_document,
                 )
-                if row.metadata_json.get("status") != "removed"
+                if document_structure(row).get("status") != "removed"
             }
             document_reader.prefetch_section_members(s, docs.values())
             members = {}
