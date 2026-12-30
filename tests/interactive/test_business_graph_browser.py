@@ -596,11 +596,19 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                 fit.press("Enter")
                 page.wait_for_function(all_nodes_fit)
 
+            expect(branch).to_have_attribute("data-neighbor", "downstream")
+            expect(caption).to_have_attribute("data-direction", "downstream")
             locate_and_restore(long_node)
             caption.press("Enter")
             expect(caption).to_have_attribute("aria-pressed", "true")
             locate_and_restore(branch)
             branch.click()
+            expect(long_node).to_have_attribute("data-neighbor", "upstream")
+            expect(caption).to_have_attribute("data-direction", "upstream")
+            expect(canvas.locator('[data-node-id="step:initial"]')).not_to_have_attribute("data-neighbor", "downstream")
+            assert canvas.locator(".react-flow__edge-path").evaluate_all("""edges =>
+                edges.some(path => path.style.strokeWidth === '3.2' && path.hasAttribute('marker-end')) &&
+                edges.some(path => path.style.opacity === '0.25')""")
             expect(branch).to_have_attribute("aria-pressed", "true")
             assert branch.evaluate("""node => {
                 const style = getComputedStyle(node);

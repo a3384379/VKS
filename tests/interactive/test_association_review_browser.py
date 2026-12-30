@@ -6,7 +6,12 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action, open_prototype_package
+from tests.interactive.test_native_documents_browser import (
+    login,
+    native_studio,
+    open_prototype_package,
+    studio_menu_action,
+)
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -116,6 +121,7 @@ def batch_results(route, rows, job_id, state="succeeded", processed=None, timing
                 "processed": len(rows) if processed is None else processed,
                 "total": len(rows),
                 "timing": timing or {"started_at": "2000-01-01T00:00:00Z", "updated_at": "2000-01-01T00:00:15Z"},
+                "active_phases": [{"phase": "generating", "seconds": n} for n in (2, 8)] if state == "running" else [],
                 "matched_total": len(matching),
                 "unresolved_total": sum(not r["can_confirm"] for r in remaining),
                 "items": matching[offset : offset + limit],
@@ -214,6 +220,7 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
             assert len(calls["generate"][0]["items"]) == total
             assert calls["generate"][0]["module_only"] and calls["generate"][0]["mode"] == "all"
             expect(dialog.locator(".task-timing")).to_contain_text("参考历史")
+            expect(dialog.get_by_text("模型生成 2 项，最长 8 秒")).to_be_visible()
             completed(5, 4)
             expect(dialog.get_by_role("status").filter(has_text=f"已处理 5 / {total} 项")).to_be_visible()
             expect(dialog.locator(".task-timing")).to_contain_text("参考历史")

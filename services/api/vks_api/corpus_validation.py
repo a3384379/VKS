@@ -263,9 +263,29 @@ def sources_for(s):
     return tuple(sorted(ids)), tuple(sorted(snapshots)), tuple(sorted(revisions))
 
 
+def template_scope(s, actor, pid, form):
+    from .interactive_ai import ReassociationInput
+    from .prototype_evidence import proof_key
+
+    scope = (actor, pid, form.analysis_set_id, form.package_id)
+    if not isinstance(form, ReassociationInput):
+        return scope
+    # Imported material proofs are shared. A control-specific inspection
+    # changes the candidate corpus and must never leak to a sibling control.
+    proof = proof_key({"package_id": form.package_id, "target": form.target.model_dump()})
+    local = s.scalar(
+        select(Entity.id).join(Selection, Selection.entity_id == Entity.id).where(
+            Selection.analysis_set_id == form.analysis_set_id, Entity.project_id == pid,
+            Entity.type == "prototype_proof", Entity.stable_key == proof,
+        ).limit(1)
+    )
+    return (*scope, form.batch_id, proof if local else None)
+
+
 def remember(assistant, s, actor, pid, form, state, *, key_fields=None):
     if not form.analysis_set_id or form.release_id or requires_full_preparation(s):
         return
+    scope = template_scope(s, actor, pid, form) if key_fields is not None else None
     sources = sources_for(s)
     result = fingerprint(assistant, s, actor, pid, form, sources)
     if result is None:
@@ -289,7 +309,6 @@ def remember(assistant, s, actor, pid, form, state, *, key_fields=None):
             templates = getattr(assistant, "prepared_templates", None)
             if templates is None:
                 assistant.prepared_templates = templates = OrderedDict()
-            scope = (actor, pid, form.analysis_set_id, form.package_id)
             templates[scope] = prepared
             templates.move_to_end(scope)
             while len(templates) > 8:
@@ -316,11 +335,15 @@ def validated(assistant, actor, pid, form, key, *, session=None):
 def template_state(assistant, s, actor, pid, form, generation_contract):
     """Internal batch-only reuse after a fresh check of all shared input facts."""
     from .association_inference import CURRENT_BATCH
+    from .interactive_ai import ReassociationInput
 
     batch = CURRENT_BATCH.get()
-    if batch is None or batch.actor != actor or batch.pid != pid or not form.analysis_set_id or form.release_id:
+    preview = isinstance(form, ReassociationInput) and form.batch_id
+    if not preview and (batch is None or batch.actor != actor or batch.pid != pid):
         return None
-    scope = (actor, pid, form.analysis_set_id, form.package_id)
+    if not form.analysis_set_id or form.release_id:
+        return None
+    scope = template_scope(s, actor, pid, form)
     with assistant.lock:
         prepared = getattr(assistant, "prepared_templates", {}).get(scope)
     if prepared is None or prepared.key_fields["generation_contract"] != generation_contract:
@@ -334,6 +357,8 @@ def template_state(assistant, s, actor, pid, form, generation_contract):
     fields = deepcopy(prepared.key_fields)
     fields["target"] = form.target.model_dump(exclude={"open_steps"})
     fields["context"] = form.context.model_dump()
+    if preview:
+        fields.update(form.request_fields())
     key = sha(canonical(fields))
     state = (fields["config"], prepared.state[1], prepared.state[2], key, result[1], result[2])
     record = Prepared(

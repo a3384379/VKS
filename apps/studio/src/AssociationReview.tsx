@@ -97,12 +97,24 @@ type ReviewPage = {
   processed: number;
   total: number;
   timing?: Timing;
+  active_phases?: ActivePhase[];
   failure_message?: string;
   matched_total: number;
   unresolved_total: number;
   items: ReviewRow[];
   next_offset?: number | null;
 };
+const phaseLabels = { waiting: "等待目标", retrieving: "检索依据", generating: "模型生成", validating: "校验引用" };
+type ActivePhase = { phase: keyof typeof phaseLabels; seconds: number };
+function phaseSummary(phases: ActivePhase[]) {
+  return (Object.keys(phaseLabels) as ActivePhase["phase"][]).flatMap(phase => {
+    const seconds = phases.filter(row => row.phase === phase).map(row => row.seconds);
+    if (!seconds.length) return [];
+    const elapsed = seconds.length === 1 ? seconds[0] : `${seconds.length} 项，最长 ${Math.max(...seconds)}`;
+    return [`${phaseLabels[phase]} ${elapsed} 秒`];
+  }).join(" · ");
+}
+
 type ReviewFilter = "all" | "needs_attention" | ReviewRow["status"];
 type PreviewEdit = { title: string; summary: string };
 type ReviewTiming = {
@@ -209,6 +221,7 @@ export function AssociationReview({
     processed: number;
     total: number;
     timing?: Timing;
+    phases?: ActivePhase[];
   } | null>(() =>
     resumeJobId ? { id: resumeJobId, state: "queued", processed: 0, total: 0 } : null,
   );
@@ -359,6 +372,7 @@ export function AssociationReview({
           processed: result.processed,
           total: result.total,
           timing: result.timing,
+          phases: result.active_phases,
         });
         setMatched(result.matched_total);
         setUnresolved(result.unresolved_total);
@@ -835,6 +849,9 @@ export function AssociationReview({
                 已处理 {job.processed} / {job.total} 项
                 {" · "}{jobStatus[job.state] || "等待生成"}
               </span>
+              {job.state === "running" && job.phases?.length ? (
+                <span>{phaseSummary(job.phases)}</span>
+              ) : null}
               <TaskTiming
                 timing={job.timing}
                 state={job.state}

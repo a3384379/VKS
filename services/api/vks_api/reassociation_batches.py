@@ -13,7 +13,6 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.pool import QueuePool
 
-from .owner_snapshot import snapshot_read
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import host_request_ceiling, request_concurrency
 from .bulk_association import BulkAssociationService, target_id
@@ -22,6 +21,8 @@ from .interactive_ai import InteractiveAssistant, ReassociationEdit, Reassociati
 from .jobs import current_actor, job_timing
 from .materials import MaterialService
 from .models import Analysis, Artifact, Job, Project, Revision, now
+from .owner_snapshot import snapshot_read
+from .preview_coordination import draft_stamp, foreground, independent_change, progress
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref, version
 from .reading import ReadingService, artifact_policy
@@ -481,6 +482,7 @@ class ReassociationBatchService:
                     {
                         "analysis_set_id": analysis.id,
                         "selection_version": analysis.selection_version,
+                        "draft_stamp": draft_stamp(s, analysis.id),
                         "instruction": form.instruction,
                         "mode": form.mode,
                         "items": items,
@@ -545,6 +547,7 @@ class ReassociationBatchService:
                 else:
                     hidden.add(identity)
             visible = [item for item in visible if item["item_id"] not in hidden]
+            phases = progress(self.service, jid, {x["item_id"] for x in visible})
             outcomes = job.result_json.get("items", {})
             state = job.state
             timing = job_timing(job)
@@ -625,6 +628,8 @@ class ReassociationBatchService:
                         "unmapped_citation": "正文引用编号没有对应章节，请重新生成本项。",
                     }.get(outcome.get("reason_code"), "本项预览未完成，可修改方向后重试。"),
                 }
+                if outcome.get("error_code") == "VKS_VERSION_CONFLICT":
+                    row["error"]["message"] = "此项依据或关联已更改，已保留其他结果。请使用最新内容重新生成此项。"
             elif status == "insufficient" and item["item_id"] not in insufficient:
                 message = outcome.get("detail_loss") or {
                     "no_citations": "模型未返回可核对的章节引用，请补充直接说明本项的资料或明确关联方向。",
@@ -640,6 +645,7 @@ class ReassociationBatchService:
             "state": state,
             "timing": timing,
             "processed": done,
+            "active_phases": list(phases.values()) if state == "running" else [],
             "total": len(visible),
             "counts": {status: counts[status] for status in ("generated", "failed", "insufficient", "pending")},
             "items": rows,
@@ -684,7 +690,10 @@ def run_reassociation_batch(service, jid):
         actor = current_actor(service, owner, pid, s, job=row)
         service.require(s, actor, pid, "knowledge:edit")
         analysis = s.get(Analysis, payload["analysis_set_id"], populate_existing=True)
-        if not analysis or analysis.selection_version != payload["selection_version"]:
+        if (not analysis or analysis.project_id != pid or analysis.state == "frozen"
+                or pending_migration(s, pid, analysis.id)
+                or (analysis.selection_version != payload["selection_version"]
+                    and not independent_change(s, analysis.id, payload.get("draft_stamp")))):
             raise DomainError("VKS_VERSION_CONFLICT", "生成期间资料或关联已变化，请重新预览", 412)
         return actor
 
@@ -712,7 +721,13 @@ def run_reassociation_batch(service, jid):
             )
             return preview_outcome(answer)
         except DomainError as error:
-            if error.code in {"VKS_CANCELLED", "VKS_UNAUTHENTICATED", "VKS_FORBIDDEN", "VKS_VERSION_CONFLICT"}:
+            if error.code == "VKS_VERSION_CONFLICT":
+                # Abort the job on draft-wide invalidation. A target-only conflict
+                # must not cancel or repeat independent successful calls.
+                with ReadingService(service).db() as s:
+                    fence(s)
+                return {"status": "failed", "error_code": error.code}
+            if error.code in {"VKS_CANCELLED", "VKS_UNAUTHENTICATED", "VKS_FORBIDDEN"}:
                 raise
             reason = error.details.get("reason_code")
             return {"status": "failed", "error_code": error.code,
@@ -751,7 +766,10 @@ def run_reassociation_batch(service, jid):
     db_pool = service.engine.pool
     database_capacity = max(1, db_pool.size() // 2) if isinstance(db_pool, QueuePool) else 1
     capacity = min(request_concurrency(payload.get("concurrency", 3)), host_request_ceiling(), database_capacity)
-    with ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="vks-association-preview") as pool:
+    with (
+        foreground(service, pid, payload["analysis_set_id"], (x["item_id"] for x in payload["items"]), jid),
+        ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="vks-association-preview") as pool,
+    ):
         pending = {}
 
         def admit():
