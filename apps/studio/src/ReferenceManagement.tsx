@@ -9,9 +9,11 @@ import {
   useReferencePage,
   type OpenReference,
 } from "./DocumentReferences";
+import { initialProgress, matchReferences, type BatchProgress } from "./referenceBatch";
 import { useReferenceDocument } from "./ReferencePreview";
 import {
   canSuggestReference,
+  suggestibleStatuses,
   displayPath,
   referenceLocation,
   referencePosition,
@@ -147,6 +149,7 @@ export function ReferenceManagement({
         ) : (
           <ReferenceProblems
             context={context}
+            load={load}
             documentIds={docIds}
             highlighted={doc?.id === initialDocument ? highlighted : undefined}
             editable={editable}
@@ -195,6 +198,7 @@ const structural = Object.keys(referenceStatus).filter(
 ) as ResolutionStatus[];
 function ReferenceProblems({
   context,
+  load,
   documentIds,
   highlighted,
   editable,
@@ -205,6 +209,7 @@ function ReferenceProblems({
   scopeFilters,
 }: {
   context: ReferenceContext;
+  load: LoadReferenceDocument;
   documentIds?: string[];
   highlighted?: string;
   editable: boolean;
@@ -244,7 +249,33 @@ function ReferenceProblems({
           : {}),
   });
   const page = query.data;
+  const [batch, setBatch] = useState<BatchProgress>();
+  const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const active = useRef<{ controller: AbortController; stop: boolean } | null>(null);
+  useEffect(() => () => active.current?.controller.abort(), [context.project, scopeId, editable]);
+  const batchScope = JSON.stringify([context.project, scopeId, documentIds, reason, filter, editable]);
+  useEffect(() => setBatch(undefined), [batchScope]);
+  async function startBatch(retry?: Set<string>) {
+    if (active.current || rebuilding || !editable || !("analysis_set_id" in context.scope)) return;
+    const task = { controller: new AbortController(), stop: false };
+    active.current = task;
+    setBatch(initialProgress);
+    setRunning(true);
+    setStopping(false);
+    setRebuildResult(undefined);
+    setRebuildError("");
+    await matchReferences(context, load, {
+      document_ids: documentIds,
+      resolution_status: reason ? [reason] : suggestibleStatuses,
+    }, task.controller.signal, () => task.stop, setBatch, retry);
+    active.current = null;
+    setRunning(false);
+    if (task.controller.signal.aborted) return;
+    onRefresh();
+  }
   async function rebuild() {
+    setBatch(undefined);
     if (rebuilding || !editable || !("analysis_set_id" in context.scope))
       return;
     setRebuilding(true);
@@ -317,11 +348,24 @@ function ReferenceProblems({
     <>
       {heading(
         <>
-          <button className="reference-recheck" type="button" disabled={query.busy || rebuilding} onClick={query.refresh}>
+          <button className="reference-recheck" type="button" disabled={query.busy || rebuilding || running} onClick={query.refresh}>
             <RefreshCw size={14} aria-hidden="true" /> 重新检查
           </button>
+          {editable && "analysis_set_id" in context.scope && (
+            running ? (
+              <button type="button" disabled={stopping} onClick={() => {
+                if (active.current) active.current.stop = true;
+                setStopping(true);
+              }}>{stopping ? "正在收尾…" : "停止匹配"}</button>
+            ) : !exactReference && filter !== "changed" && (!reason || suggestibleStatuses.includes(reason)) && (
+              <button type="button" className="primary"
+                title="匹配当前筛选下所有分页的待处理引用，自动保存明确目标。每条最多调用一次模型。"
+                disabled={query.busy || rebuilding || !items.length || !page || !["ready", "partial"].includes(page.index_state)}
+                onClick={() => void startBatch()}>AI 批量匹配</button>
+            )
+          )}
           {editable && (
-            <button className="reference-repair-action" type="button" disabled={rebuilding || !page} onClick={() => void rebuild()}>
+            <button className="reference-repair-action" type="button" disabled={running || rebuilding || !page} onClick={() => void rebuild()}>
               {rebuilding
                 ? "正在检查并修复…"
                 : page?.index_state === "ready" || page?.index_state === "partial"
@@ -331,7 +375,7 @@ function ReferenceProblems({
           )}
         </>,
       )}
-      <div className="reference-filters">
+      <div className="reference-filters" inert={running}>
         {scopeFilters}
         {filter !== "changed" && (
           <label className="reference-field">
@@ -360,7 +404,7 @@ function ReferenceProblems({
         </label>
       </div>
       <div className="reference-results-toolbar">
-        <div className="reference-problem-filters" role="group" aria-label="问题范围">
+        <div className="reference-problem-filters" inert={running} role="group" aria-label="问题范围">
           {filters.map(({ value, label, count }) => (
             <button key={value} type="button" aria-pressed={filter === value} onClick={() => setProblemFilter(value)}>
               {label}
@@ -388,6 +432,26 @@ function ReferenceProblems({
         </p>
       )}
       {page && <ReferenceIndexNotice page={page} />}
+      {batch && (
+        <aside className="reference-repair-result" aria-label="AI 批量匹配结果">
+          <p role="status">
+            <strong>{batch.phase}</strong>
+            <span>已处理 {batch.processed} / {batch.total} 条 · 已保存 {batch.saved} 条 · 未匹配 {batch.unmatched} 条 · 失败 {batch.failed} 条</span>
+          </p>
+          {running && <p>正在跨页处理当前筛选范围，请保持页面打开。停止后会保存已匹配的结果。</p>}
+          {batch.error && <p role="alert">{batch.error} 请刷新后核对已保存的引用。</p>}
+          {!running && !batch.error && batch.failed > 0 && (
+            <button type="button" disabled={query.busy || rebuilding || !page}
+              onClick={() => void startBatch(new Set(batch.failedKeys))}>仅重试失败项</button>
+          )}
+          {!!batch.details.length && (
+            <details>
+              <summary>查看未匹配和失败原因</summary>
+              {batch.details.map((detail, index) => <p key={index}>{detail}</p>)}
+            </details>
+          )}
+        </aside>
+      )}
       {rebuildError && <p role="alert">{rebuildError}</p>}
       {rebuildResult !== undefined && (
         <aside className="reference-repair-result" aria-label="本次批量修复结果">
@@ -463,10 +527,10 @@ function ReferenceProblems({
               <td role="cell">
                 <div className="reference-actions">
                   {editable && canSuggestReference(item) && (
-                    <button type="button" className="primary" onClick={() => onRepair(item, true)}>AI 匹配</button>
+                    <button type="button" className="primary" disabled={running} onClick={() => onRepair(item, true)}>AI 匹配</button>
                   )}
                   {editable ? (
-                    <button type="button" onClick={() => onRepair(item)}>{item.excluded ? "恢复" : "手动修复"}</button>
+                    <button type="button" disabled={running} onClick={() => onRepair(item)}>{item.excluded ? "恢复" : "手动修复"}</button>
                   ) : (
                     <button type="button" onClick={() => onPreview(target, item)}>预览</button>
                   )}

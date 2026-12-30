@@ -132,8 +132,10 @@ export type ReferencePage = {
   } | null;
 };
 
+export const suggestibleStatuses: ResolutionStatus[] = ["missing_document", "missing_section", "ambiguous"];
+
 export function canSuggestReference(item: DocumentReference) {
-  return !item.excluded && ["missing_document", "missing_section", "ambiguous"].includes(item.resolution_status);
+  return !item.excluded && suggestibleStatuses.includes(item.resolution_status);
 }
 
 export const referenceStatus: Record<ResolutionStatus, string> = {

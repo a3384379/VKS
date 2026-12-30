@@ -18,12 +18,12 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import load_only
 
-from .owner_snapshot import snapshot_read
 from .diagram_statistics import document_diagram_total, remember_document_counts
 from .document_presentation import PresentationSettings, presentation_for_analysis, presentation_for_release
 from .documents import DocumentService
 from .knowledge import SourceSnapshot
 from .models import Artifact, Entity, Evidence, Relation, Revision, Selection
+from .owner_snapshot import snapshot_read
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import (
     Input,
@@ -320,7 +320,7 @@ class InteractiveKnowledgeService:
         return result
 
     def _visible_rows(self, s, actor, pid, candidates, *, metadata_only=False, types=None):
-        allowed_types = types if types is not None else {"page", "action", "document", "section", "business_point"}
+        allowed_types = types if types is not None else {"page", "action", "document", "section", "business_point", "prototype_proof"}
         candidates = list(candidates)
         # Batch and retain immutable identities for this transaction. A fully
         # authorized reader need not recompute the same source/trace policy for
@@ -637,10 +637,9 @@ class InteractiveKnowledgeService:
                     return cached
             from .document_navigation import build_navigation
             from .graph_material import graph_evidence
+            from .inference_pipeline import READ_SESSION
             from .materials import primary
             from .native_documents import catalog_locations, index_modified
-
-            from .inference_pipeline import READ_SESSION
 
             if key and READ_SESSION.get() is None:
                 s.info["vks_catalog_inputs"] = True
@@ -761,7 +760,10 @@ class InteractiveKnowledgeService:
             from packages.analyzers.document_references import STABLE_PREFIX
 
             _, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
-            entity, row = selected_id(s, self.service, actor, pid, choices, rid, "document")
+            revision = s.get(Revision, rid)
+            owner = s.get(Entity, revision.entity_id) if revision else None
+            kind = "prototype_proof" if owner and owner.type == "prototype_proof" else "document"
+            entity, row = selected_id(s, self.service, actor, pid, choices, rid, kind)
             chapters = self.documents._sections(s, entity, row)
             from .document_projection import readable_document
             from .native_documents import describe
@@ -789,7 +791,7 @@ class InteractiveKnowledgeService:
                 "name": row.name,
                 "reference_href": href,
                 "row_version": row.metadata_json.get("row_version", 1)
-                if not release and not projection["partial"] and self.service._can(s, actor, pid, "knowledge:edit")
+                if kind == "document" and not release and not projection["partial"] and self.service._can(s, actor, pid, "knowledge:edit")
                 else None,
                 **projection,
                 "native": describe(
@@ -802,7 +804,7 @@ class InteractiveKnowledgeService:
                     chapters,
                     self._packages(s, actor, pid, choices, kind="handbook"),
                 )
-                if native
+                if native and kind == "document"
                 else None,
             }
 
@@ -1148,7 +1150,7 @@ class InteractiveKnowledgeService:
         documents = [
             (entity, revision)
             for entity, revision in rows
-            if entity.type == "document" and entity.stable_key in by_key
+            if entity.type in {"document", "prototype_proof"} and entity.stable_key in by_key
         ]
         if len(documents) > 1:
             self.documents.prefetch_section_members(s, documents)
@@ -1170,15 +1172,16 @@ class InteractiveKnowledgeService:
         scoped = s.info.get("vks_completion_batch") or s.info.get("vks_read_batch")
         entities = s.info.setdefault("vks_document_entities", {}) if scoped else {}
         for batch in chunks(key for key in keys if (pid, key) not in entities):
-            entities.update({(pid, key): None for key in batch})
+            entities.update({(pid, key): [] for key in batch})
             for entity in s.scalars(
-                select(Entity).where(Entity.project_id == pid, Entity.type == "document", Entity.stable_key.in_(batch))
+                select(Entity).where(Entity.project_id == pid, Entity.type.in_(("document", "prototype_proof")),
+                                     Entity.stable_key.in_(batch))
             ):
-                entities[(pid, entity.stable_key)] = entity.id
+                entities[(pid, entity.stable_key)].append(entity.id)
         for key in keys:
-            eid = entities.get((pid, key))
-            if eid in choices:
-                ids.add(choices[eid])
+            for eid in entities.get((pid, key), ()):
+                if eid in choices:
+                    ids.add(choices[eid])
         return ids
 
     def _selected_citation_documents(self, s, actor, pid, choices, sections):

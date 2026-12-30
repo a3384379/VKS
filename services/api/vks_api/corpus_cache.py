@@ -9,7 +9,7 @@ from .immutable_facts import revision_fact
 from .models import Artifact, Entity, Revision, Selection
 
 
-def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
+def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None, proof_key=None):
     """Refresh selected identities and artifact policies in every transaction.
 
     Only revision facts enter the shared cache. Current entities, project grants,
@@ -29,11 +29,18 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
     # These identities are refreshed on every preparation. Fully authorized
     # corpus readers only need current ownership, type and stable keys; avoid
     # materializing thousands of ORM instances merely to validate those facts.
+    kinds = Entity.type.in_(("document", "section"))
+    if proof_key:
+        # Converted inspection batches still own the original section IDs so
+        # saved explanations continue to resolve after their packages are trashed.
+        kinds |= (Entity.type == "prototype_proof") & (
+            (Entity.stable_key == proof_key) | Entity.stable_key.startswith("material.")
+        )
     if analysis_id:
         conditions = (
             Selection.analysis_set_id == analysis_id,
             Entity.project_id == pid,
-            Entity.type.in_(("document", "section")),
+            kinds,
         )
         if project_identities:
             selected.extend(
@@ -57,7 +64,7 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
             )
     else:
         for batch in chunks(choices):
-            conditions = (Entity.id.in_(batch), Entity.project_id == pid, Entity.type.in_(("document", "section")))
+            conditions = (Entity.id.in_(batch), Entity.project_id == pid, kinds)
             if project_identities:
                 selected.extend(
                     (SimpleNamespace(id=eid, project_id=project, type=kind, stable_key=stable), choices[eid])
@@ -96,6 +103,13 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
             continue
         if row.artifact_id and (not art or art.project_id != pid):
             continue
+        if entity.type == "prototype_proof" and entity.stable_key != proof_key:
+            suffix = " · 原型核对 " + proof_key.rsplit(".", 1)[-1]
+            if not row.metadata_json.get("legacy_inspection") or not any(
+                part.name.endswith(suffix)
+                for rid in row.metadata_json["section_revision_ids"] if (part := revisions.get(rid))
+            ):
+                continue
         if complete or assistant.service._visible_revision(s, actor, pid, row):
             result.append((entity, row))
     return result
@@ -118,7 +132,7 @@ def corpus_projection(assistant, s, rows, policy_for, *, for_model, allow_source
             facts = []
             sections = {r.id for e, r in rows if e.type == "section"}
             for entity, document in rows:
-                if entity.type != "document":
+                if entity.type not in {"document", "prototype_proof"}:
                     continue
                 for chapter in assistant.links.documents._sections(s, entity, document):
                     if chapter.id in sections:
