@@ -94,7 +94,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
   const params = new URLSearchParams(encoded.length <= 4096 ? encoded : "");
   const route = Object.fromEntries(fields.map((key) => [key, params.get(key) || ""])) as Route;
   if (route.view === "knowledge-workbench" && ["", "changes", "library"].includes(route.knowledge_tab)) route.knowledge_tab = "maintenance";
-  const legacyStorage = route.view === "versions" && route.version_tab === "storage";
+  const storageTab = route.view === "versions" && route.version_tab === "storage";
   const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review || route.reference_document || route.reference_problem);
   const graphView = route.view === "business-graph";
   const directoryView = route.view === "business-graphs" || route.view === "prototypes";
@@ -123,7 +123,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (!!route.integration_profile && !toolProfiles.includes(route.integration_profile)) ||
     (!!route.integration_tool_profile && (!route.integration_tool || !toolProfiles.includes(route.integration_tool_profile))) ||
     (route.view !== "versions" && versionFields.some((key) => !!route[key])) ||
-    (!!route.version_tab && !legacyStorage && !versionTabs.includes(route.version_tab)) ||
+    (!!route.version_tab && !storageTab && !versionTabs.includes(route.version_tab)) ||
     (!!route.history_domain && route.history_domain !== "document_packages" &&
       !VERSION_DOMAINS.some((domain) => domain === route.history_domain)) ||
     (!!route.selected_commit && !!route.selected_release) ||
@@ -158,7 +158,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     !!(route.page_ref && (!route.package || !/^[a-f0-9]{64}$/.test(route.page_ref))) ||
     (!route.project && !!(route.analysis || route.release || hasTarget)) ||
     (hasTarget && !(route.analysis || route.release));
-  if (!invalid && (legacyStorage || route.view === "storage")) storageRoute(route);
+  if (!invalid && (storageTab || route.view === "storage")) storageRoute(route);
   if (!invalid && route.view === "business-graphs") {
     if (route.graph_tab === "directory") route.graph_tab = "";
     if (route.graph_update || route.graph_run || route.graph_diagnostic === "1" ||
@@ -208,16 +208,22 @@ function linkedGraphPosition(target: Partial<Route>): ReturnLocation["linkedGrap
 }
 
 function routeHash(route: Partial<Route>) {
+  // Keep the storage data loader isolated even when entered from version history.
+  if (route.view === "storage") route = { ...route, view: "versions", version_tab: "storage" };
   return "#" + new URLSearchParams(
     fields.flatMap((key) => route[key] ? [[key, route[key]]] : []),
   ).toString();
 }
 
+function versionArea(route: Route) {
+  return route.view === "versions" || route.view === "storage";
+}
+
 function readVersionHistoryOrigin(target: Route) {
   const saved = history.state?.vksVersionHistoryOrigin;
-  if (target.view !== "versions" || typeof saved?.hash !== "string") return undefined;
+  if (!versionArea(target) || typeof saved?.hash !== "string") return undefined;
   const { route, invalid } = parseStudioRoute(saved.hash);
-  if (invalid || route.project !== target.project || route.view === "versions") return undefined;
+  if (invalid || route.project !== target.project || versionArea(route)) return undefined;
   return {
     route,
     label: typeof saved.label === "string" ? saved.label : undefined,
@@ -340,7 +346,9 @@ export function useStudioNavigation() {
       (graphFromDraft || continueGraphReading) ? next.project : undefined;
     history[replace ? "replaceState" : "pushState"](
       { ...(sameScope && { vksReturnKey: history.state?.vksReturnKey }),
-        ...(previous.project === next.project && next.view === "versions" && previous.view === "versions" && {
+        ...(previous.project === next.project && versionArea(next) && versionArea(previous) && {
+          vksVersionTabFocus: document.activeElement?.getAttribute("role") === "tab"
+            ? next.view === "storage" ? "storage" : next.version_tab : undefined,
           vksVersionHistoryOrigin: history.state?.vksVersionHistoryOrigin,
         }),
         vksDraftLinkedSnapshot: linkedSnapshot,
@@ -363,7 +371,7 @@ export function useStudioNavigation() {
       selected_commit: options.commitId || "", selected_release: options.releaseId || "", version_read: "",
       from_commit: "", to_commit: "", from_release: "", to_release: "",
     };
-    if (from.view === "versions") {
+    if (versionArea(from)) {
       navigate(target);
       return;
     }

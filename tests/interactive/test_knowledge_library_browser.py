@@ -29,9 +29,8 @@ def test_unified_management_and_old_library_links(materials, tmp_path, monkeypat
         menu = page.get_by_role("navigation", name="项目工作区")
         for old in ("图谱管理", "知识工作台", "关联管理"):
             expect(menu.get_by_role("button", name=old, exact=True)).to_have_count(0)
-        page.route("**/knowledge/autopilot?**", lambda route: route.fulfill(json={
-            "enabled": True, "recent": [{"state": "running", "task": {"totals": {"open_lectures": 2, "open_bindings": 1, "remaining_lectures": 5}}}],
-        }))
+        maintenance_requests = []
+        page.on("request", lambda req: maintenance_requests.append(req.url) if "/knowledge/autopilot?" in req.url else None)
         page.route("**/materials/sync?**", lambda route: route.fulfill(json={
             "sources": [{"state": {"pending": 2, "conflicts": 1}}],
         }))
@@ -39,9 +38,10 @@ def test_unified_management_and_old_library_links(materials, tmp_path, monkeypat
         nav = page.get_by_role("navigation", name="知识管理分类")
         tabs = ["原型关联", "图谱管理", "自动维护", "资料同步"]
         expect(nav.get_by_role("button")).to_have_text(tabs)
-        expect(nav.get_by_role("button", name="自动维护")).to_have_attribute("aria-description", "运行中 · 待处理 3")
+        maintenance = nav.get_by_role("button", name="自动维护")
+        expect(maintenance.locator("small")).to_have_count(0)
         expect(nav.get_by_role("button", name="资料同步")).to_have_attribute("aria-description", "待同步 2 · 冲突 1")
-        page.unroute("**/knowledge/autopilot?**")
+        assert not maintenance_requests
         page.unroute("**/materials/sync?**")
         for name in tabs:
             tab = nav.get_by_role("button", name=name, exact=True)
@@ -53,6 +53,8 @@ def test_unified_management_and_old_library_links(materials, tmp_path, monkeypat
         expect(nav.get_by_role("button", name="自动维护")).to_have_attribute("aria-current", "page")
         expect(page.get_by_role("heading", name="AI 知识维护")).to_be_visible()
         expect(page.get_by_role("region", name="资料库查询")).to_have_count(0)
+        expect(page.get_by_text("自动维护已关闭", exact=True)).to_be_visible()
+        expect(maintenance.locator("small")).to_have_count(0)
         assert nav.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         page.get_by_role("button", name="搜索知识", exact=True).click()
         expect(page.get_by_label("检索视图").locator("option", has_text="原文筛选")).to_have_count(1)

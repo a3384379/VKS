@@ -1,4 +1,3 @@
-import { useWatchBadge } from "./KnowledgeTabs";
 import { EvidenceExcerpt } from "./SourceExcerpt";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
@@ -281,7 +280,6 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
       .catch(e => { if (!c.signal.aborted) setDetailError(e.message); });
     return () => c.abort();
   }, [root, selected, detailTick]);
-  useWatchBadge(cursor ? undefined : info);
   const active = info?.recent.some(busy);
   useEffect(() => {
     const c = new AbortController();

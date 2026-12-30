@@ -177,7 +177,7 @@ function AssistantBody({
 
 const IntegrationCenter = lazy(() => import("./IntegrationCenter"));
 const VersionCenter = lazy(() => import("./VersionCenter"));
-const StorageSettings = preloadable(() => import("./StorageSettings"));
+const StorageSettings = lazy(() => import("./StorageSettings"));
 
 type DocRef = {
   id: string;
@@ -461,7 +461,6 @@ export default function Workspace({
     if (route.view === "knowledge-workbench" || route.view === "dashboard") KnowledgeWorkbench.preload();
     if (inDocuments || inMaterials) DocumentSearch.preload();
     if (inDocuments || inGraphLanding || inBusinessGraph) BusinessGraphGapsPanel.preload();
-    if (inMaterials || inGraphLanding || inBusinessGraph) StorageSettings.preload();
   }, [route.project, route.view, inPrototype, inDocuments, inMaterials, inGraphLanding, inBusinessGraph]);
   const savedMaterials = inMaterials && !!route.release;
   const requestedGraphVersion = inGraphLanding
@@ -4149,19 +4148,6 @@ export default function Workspace({
       navigate({ view: "integrations" });
       return;
     }
-    if (destination === "storage") {
-      if (!inStorage) {
-        if (currentView === "documents") rememberReadingPosition();
-        jump({ view: "storage" }, {}, {
-          vksStoragePrototypeKey: currentView === "prototype" ? p?.package_key || p?.id : undefined,
-        });
-      }
-      return;
-    }
-    if (inStorage && previousRoute && destination !== "prototype" && destination === (previousRoute.view || "prototype")) {
-      returnToPrevious();
-      return;
-    }
     if (destination === "versions") {
       if (currentView === "documents") rememberReadingPosition();
       openVersionHistory({
@@ -4554,7 +4540,7 @@ export default function Workspace({
             ))}
           </select>
         </div>
-        <StudioProjectNav current={inBusinessGraph ? "business-graphs" : inPrototypeDirectory ? "prototype" : inKnowledgeWorkbench ? "links" : currentView}
+        <StudioProjectNav current={inStorage ? "versions" : inBusinessGraph ? "business-graphs" : inPrototypeDirectory ? "prototype" : inKnowledgeWorkbench ? "links" : currentView}
           hasProject={!!route.project}
           onNavigate={openProjectDestination} />
         <div className="top-actions">
@@ -5054,7 +5040,9 @@ export default function Workspace({
           )}
           {inStorage && route.project && (
             <Suspense fallback={<div className="splash">正在打开存储与备份…</div>}>
-              <StorageSettings key={route.project} project={route.project} />
+              <StorageSettings key={route.project} project={route.project}
+                onTab={version_tab => navigate({ view: "versions", version_tab })}
+                onReturnOrigin={versionHistoryOrigin ? returnFromVersionHistory : undefined} />
             </Suspense>
           )}
           {currentView === "projects" && (

@@ -42,6 +42,9 @@ def test_version_workbench_history_naming_comparison_and_restore(materials, tmp_
             page.goto(url + f"/#project={pid}&analysis={aid}&view=documents")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            storage_requests = []
+            page.on("request", lambda request: storage_requests.append(request.url)
+                    if "/storage/summary" in request.url or "/api/v5/backups" in request.url else None)
             studio_menu_action(page, "版本管理").click()
             tabs = page.get_by_role("tablist", name="版本管理分类")
             history = tabs.get_by_role("tab", name="历史版本", exact=True)
@@ -59,6 +62,7 @@ def test_version_workbench_history_naming_comparison_and_restore(materials, tmp_
             expect(page.get_by_role("heading", name="原型历史", exact=True)).to_be_visible()
             docs.click()
             expect(page.get_by_role("heading", name="文档历史", exact=True)).to_be_visible()
+            assert not storage_requests
             history.press("ArrowRight")
             changes = tabs.get_by_role("tab", name="最近变更", exact=True)
             expect(changes).to_be_focused()
