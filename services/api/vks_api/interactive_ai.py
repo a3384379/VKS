@@ -95,6 +95,8 @@ class AssistanceInput(Input):
 
 class ReassociationInput(AssistanceInput):
     _maintenance: bool = PrivateAttr(default=False)
+    # Retain IDs only within one maintenance attempt and its citation correction.
+    _recall: tuple[str, tuple[str, ...]] | None = PrivateAttr(default=None)
     instruction: str = Field(default="", max_length=4000)
     additional_section_revision_ids: list[Ref] = Field(default_factory=list, max_length=12)
     binding_id: Ref | None = None
@@ -1643,7 +1645,21 @@ class InteractiveAssistant:
                 }
             )
         fixed_sections = explaining and current and current["validity_status"] == "valid"
-        if fixed_sections:
+        recall_key = None
+        reused = None
+        if guided and form._maintenance and not config.get("_chatgpt_plan"):
+            recall_key = sha(canonical([
+                actor.id, sorted(actor.scopes), pid, form.analysis_set_id, form.package_id,
+                corpus, retrieval_form.target.model_dump(), retrieval_form.context.model_dump(),
+                self.rag.store.settings(pid).model_dump(), config,
+            ]))
+            if form._recall and form._recall[0] == recall_key:
+                by_id = {row["revision_id"]: row for row in chapters}
+                if all(rid in by_id for rid in form._recall[1]):
+                    reused = [by_id[rid] for rid in form._recall[1]]
+        if reused is not None:
+            candidates = reused
+        elif fixed_sections:
             bound_ids = {c["revision_id"] for c in current["sections"]}
             candidates = [row for row in chapters if row["revision_id"] in bound_ids]
             if form._control_proof and form._business_proofs:
@@ -1662,12 +1678,14 @@ class InteractiveAssistant:
                 **({"limit": 12, "excerpt": 1800} if question else {}),
             )
         if (
-            not fixed_sections
+            not fixed_sections and reused is None
             and not config.get("_chatgpt_plan")
             and (not question or form.retrieval_mode != "keyword")
         ):
             try:
                 candidates = self.rag.hybrid(actor, pid, retrieval_form, chapters, corpus, candidates, optional_config=True)
+                if recall_key:
+                    form._recall = recall_key, tuple(row["revision_id"] for row in candidates)
             except DomainError as e:
                 if e.code not in {"VKS_DEPENDENCY_UNAVAILABLE", "VKS_LIMIT_EXCEEDED"}:
                     raise

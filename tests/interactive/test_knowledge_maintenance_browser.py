@@ -628,3 +628,29 @@ def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatc
         expect(page.locator(".watch-activities")).to_contain_text("已复核并更新 1 条过期引用")
         task.click()
         expect(page.locator(".watch-activities")).to_have_count(0)
+
+
+def test_live_queue_estimate_and_wait_reason_fit_phone(materials, tmp_path, monkeypatch):
+    web, _, _, _, projects = materials
+    pid, aid = projects[0]
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        totals = {"open_bindings": 5, "open_lectures": 2, "seconds_per_item": 12,
+                  "wait_seconds": 17, "waiting_foreground": 1}
+        row = {"run_id": "now", "event_kind": "ai_continue", "created_at": "2026-12-19T15:37:51Z",
+               "state": "queued", "assessment_ids": [], "new_revision_ids": [], "steps": [],
+               "task": {"id": "root", "started": "2026-12-19T15:35:51Z", "trigger": "manual",
+                        "count": 7, "totals": totals}}
+        page.route("**/autopilot?*", lambda route: route.fulfill(json={"recent": [row]}))
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        task = page.locator(".watch-task > button")
+        expect(task).to_contain_text("待修复关联 5 条 · 已关联待讲解 2 条")
+        expect(task).to_contain_text("平均 12 秒/项 · 关联和讲解预计还需 3 分钟")
+        expect(task).to_contain_text("等待前台处理，约 17 秒后重试")
+        assert task.evaluate("el => el.scrollWidth <= el.clientWidth")

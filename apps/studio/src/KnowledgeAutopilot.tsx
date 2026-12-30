@@ -133,6 +133,19 @@ function Activity({run, select}: {run: Run; select: (row: Run) => void}) {
   </button>;
 }
 
+function MaintenancePace({totals}: {totals: Record<string, number>}) {
+  const {open_bindings: links, open_lectures: lectures, seconds_per_item: seconds, wait_seconds: wait} = totals;
+  const work = 2 * links + lectures;
+  if (!work && !wait) return null;
+  return <span className="watch-pace">
+    {work > 0 && <span>待修复关联 {links} 条 · 已关联待讲解 {lectures} 条</span>}
+    {work > 0 && seconds > 0 && <span title="按含排队时间的平均速度估算，每条待修复关联还需生成讲解，实际进度以复核为准">
+      平均 {seconds} 秒/项 · 关联和讲解预计还需 {Math.ceil(work * seconds / 60)} 分钟
+    </span>}
+    {wait > 0 && <span>{totals.waiting_foreground ? "等待前台处理" : "模型暂时繁忙"}，约 {wait} 秒后重试</span>}
+  </span>;
+}
+
 function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; select: (row: Run) => void}) {
   const task = run.task;
   const [open, expand] = useState(false);
@@ -174,6 +187,7 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
       <span><strong>{title}<em>{task.count} 条动态</em></strong>
         <p>{triggerName(task.trigger)} · {counts.join(" · ") || outcome(run)}</p>
         {!busy(run) && checked_bindings > 0 && <small>已复核 {checked_bindings} 条关联 · {pending ? "待处理 " + pending : "关联、章节依据和讲解均有效"}</small>}
+        {busy(run) && <MaintenancePace totals={task.totals}/>}
         {busy(run) && total > 0 && <span className="watch-progress">
           <progress aria-label="讲解生成进度" value={done} max={total}/>讲解 {done} / {total}
         </span>}

@@ -54,6 +54,26 @@ def background_ready(service, s, actor, pid):
     return True
 
 
+def task_totals(cp, pending, *, live=True):
+    """Expose aggregate work only. Use elapsed wall time, including dispatch waits."""
+    totals = dict(cp.get("totals", {}))
+    if pending and not pending.processed:
+        wait = (datetime.fromisoformat(pending.created_at) - datetime.fromisoformat(now())).total_seconds()
+        if wait > 0 and cp.get("retry_delay"):
+            totals["wait_seconds"] = max(1, round(wait))
+            totals["waiting_foreground"] = int(bool(cp.get("preview_busy")))
+    start = totals.pop("sample_from", None)
+    baseline = totals.pop("sample_before", 0)
+    done = totals.get("refresh_binding", 0) + totals.get("save_explanation", 0) - baseline
+    if not live:
+        for key in ("open_bindings", "open_lectures", "lanes", "wait_seconds", "waiting_foreground"):
+            totals.pop(key, None)
+    elif start and done > 0:
+        elapsed = max(1, int(datetime.fromisoformat(now()).timestamp()) - start)
+        totals["seconds_per_item"] = max(1, round(elapsed / done))
+    return totals
+
+
 def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False, grouped=False, task_id=None):
     from .graph_read_facts import read_facts
     from .knowledge_maintenance import prefetch_runs
@@ -183,7 +203,8 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
                     item["task"] = {
                         "id": row.id, "started": row.created_at,
                         "trigger": s.get(KnowledgeOriginEvent, row.event_id).kind,
-                        "count": cp.get("batch", 1), "totals": cp.get("totals", {}),
+                        "count": cp.get("batch", 1),
+                        "totals": task_totals(cp, pending, live=item["state"] in ("queued", "running")),
                         "attention": bool(cp.get("attention") or cp.get("prototype_attention")),
                     }
                 recent.append(item)
@@ -269,15 +290,11 @@ def insert_evidence(markdown, section, assessment, target, escape, endpoint, ref
     return markdown.replace(section, updated, 1)
 
 
-WINDOW_SECONDS = 900
-WINDOW_CALLS = 32
+SNAPSHOT_INTERVAL = 32
 
 
 def next_window(run, inputs, checkpoint, version):
-    """Budget at batch boundaries. Reserve a correction for each admitted prototype or a full document batch."""
-    started = inputs.get("window_started", run.created_at)
-    calls = inputs.get("window_calls", 0) + checkpoint.get("model_calls", 0)
-    elapsed = (datetime.fromisoformat(now()) - datetime.fromisoformat(started)).total_seconds()
+    """Yield between batches, backing off only on actual contention or failure."""
     cursor = sha(canonical([
         version, checkpoint.get("next_offset"), checkpoint.get("after_document"),
         checkpoint.get("prototype_first"), checkpoint.get("prototype_tried"),
@@ -299,13 +316,21 @@ def next_window(run, inputs, checkpoint, version):
     delay = checkpoint.get("retry_delay") or 15 * checkpoint.get("retry_attempt", 0) or 1
     budget = {"task_calls": inputs.get("task_calls", 0) + checkpoint.get("model_calls", 0),
               "cursor": cursor, "stalled": stalled}
-    reserve = 2 if checkpoint.get("prototype_first") and not checkpoint.get("needs_document_window") else 8
-    if calls + reserve > WINDOW_CALLS or elapsed >= WINDOW_SECONDS:
-        # Start the next window on actual dispatch, even after a long offline period.
-        delay = max(delay, 60, WINDOW_SECONDS - int(elapsed))
-        checkpoint["window_deferred"] = True
-    else:
-        budget.update(window_started=started, window_calls=calls)
+    # Keep periodic recovery points independent of throughput. Old events
+    # may carry a window counter, which no longer limits the next dispatch.
+    calls = inputs.get("since_snapshot", inputs.get("window_calls", 0)) + checkpoint.get("model_calls", 0)
+    if calls >= SNAPSHOT_INTERVAL or checkpoint.get("retry_delay"):
+        checkpoint["snapshot_due"] = True
+        calls = 0
+    budget["since_snapshot"] = calls
+    lanes = inputs.get("lanes", 3)
+    if checkpoint.get("retry_attempt"):
+        lanes = 1
+    elif checkpoint.get("preview_busy") or checkpoint.get("foreground"):
+        lanes = max(1, lanes // 2)
+    elif checkpoint.get("model_calls") and wrote:
+        lanes = min(4, lanes + 1)
+    budget["lanes"] = lanes
     return delay, budget
 
 
@@ -334,6 +359,7 @@ def continue_when_idle(s, run, checkpoint):
     # Citation and evidence batches have no new model attempt. Keep prior
     # failures across them so they cannot reset the bounded retry pass.
     tried = checkpoint.get("prototype_tried", source.inputs_json.get("prototype_tried", []))
+    failures = checkpoint.get("prototype_failures", source.inputs_json.get("prototype_failures", {}))
     analysis = s.get(Analysis, run.analysis_set_id)
     if checkpoint.get("covered_version", analysis.selection_version) != analysis.selection_version:
         return
@@ -362,6 +388,8 @@ def continue_when_idle(s, run, checkpoint):
                 "refresh_sources": checkpoint.get("refresh_sources", False),
                 "policy_version": policy.row_version,
                 **({"prototype_first": True} if checkpoint.get("prototype_first") else {}),
+                **({"prototype_failures": {key: code for key, code in failures.items() if key in tried}}
+                   if failures and tried else {}),
                 **({"prototype_tried": tried} if tried and (checkpoint.get("prototype_first") or "prototype_tried" in checkpoint) else {}),
                 **({"after_document": checkpoint["after_document"]} if "after_document" in checkpoint else {}),
             },

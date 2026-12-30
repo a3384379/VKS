@@ -1,8 +1,9 @@
 """Refresh model-owned stale bindings and missing bound explanations."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
-from .association_limits import host_request_ceiling
+from .association_limits import active_request_slots, host_request_ceiling
 from .explanation_batches import binding_reference, readable_capabilities, saved_explanations
 from .interactive_ai import ExplanationInput, InteractiveAssistant, ReassociationInput
 from .materials import MaterialService, SaveMaterialVersion
@@ -34,6 +35,14 @@ def business_proofs(s, aid, ref):
 def deferred_explanations(valid, saved, tried):
     """One final pass for unresolved lectures after all independent work has run."""
     return [item for item in valid if item["id"] not in saved and tried.count(item["id"]) == 1]
+
+
+def retry_with_proof(item, reasons):
+    # Reprobe only content failures. A new source/policy version starts a new
+    # sweep. Never use the evidence pass to repeat an ambiguous transport call.
+    reason = reasons.get(item["id"])
+    return reason in (None, "LOW_CONFIDENCE", "NO_DIRECT_ANSWER", "VKS_INVALID_EVIDENCE",
+                      "BINDING_NOT_CONFIRMED", "EXPLANATION_NOT_SAVED")
 
 
 def verification_instruction(deferred):
@@ -157,6 +166,21 @@ def renew_preview(engine, actor, pid, form, validate, executor, key, deferred):
     return engine.reassociate(actor, pid, followup, validate_scope=validate, preview=True)
 
 
+def wave(items, renewing, width):
+    """Admit both ready lectures and renewals, keeping each queue stable."""
+    if width == 1:
+        return items[:1]
+    groups = [[item for item in items if renewing(item) == kind] for kind in (True, False)]
+    result = []
+    for i in range(width):
+        for group in groups:
+            if i < len(group):
+                result.append(group[i])
+                if len(result) == width:
+                    return result
+    return result
+
+
 def maintain_prototype(executor, actor, pid, aid, version, step):
     service = executor.service
     engine = InteractiveAssistant(service)
@@ -196,6 +220,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         caps = readable_capabilities(service, s, actor, pid)
         event = s.get(KnowledgeOriginEvent, run.event_id)
         tried = event.inputs_json.get("prototype_tried", [])
+        reasons = event.inputs_json.get("prototype_failures", {})
+        open_bindings = len(stale)
         blocked = [b for b in stale if tried.count(b["id"]) == 1]
         stale = [b for b in stale if b["id"] not in tried]
         saved = saved_explanations(service, s, pid, [binding_reference(b) for b in valid], caps)
@@ -211,6 +237,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 return False
             unresolved = [b for b in deferred_explanations(valid, saved, tried) if eligible(s, b)]
             unresolved.extend(b for b in blocked if eligible(s, b))
+            unresolved = [item for item in unresolved if retry_with_proof(item, reasons)]
             verified = available(service, s, actor, pid, aid, unresolved)
             candidates = [
                 b for b in unresolved if marker(b) in verified
@@ -219,26 +246,23 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if not candidates:
                 return False
         from .bulk_association import target_id
-        from .knowledge_autopilot import WINDOW_CALLS
 
         busy = prioritized(service, pid, aid)
         available_items = [b for b in candidates if target_id(b["package_id"], b["target"]) not in busy]
-        remaining = min(
-            config.limits.max_model_calls - run.checkpoint_json.get("model_calls", 0),
-            WINDOW_CALLS - event.inputs_json.get("window_calls", 0) - run.checkpoint_json.get("model_calls", 0),
-        )
+        pressure = max(len(busy), active_request_slots(s))
+        remaining = config.limits.max_model_calls - run.checkpoint_json.get("model_calls", 0)
         # A renewal or a grounded control explanation may require one correction.
         # Don't fan out a transport retry or a recovered reservation.
-        width = min(3, host_request_ceiling(), max(1, remaining // 2), max(1, 512 - len(tried)))
+        width = min(event.inputs_json.get("lanes", 3), host_request_ceiling(), max(1, remaining // 2), max(1, 512 - len(tried)))
+        if pressure:
+            width = min(width, max(1, 3 - pressure))
         if event.inputs_json.get("retry_attempt") or run.checkpoint_json.get("evaluation_calls") or deferred:
             width = 1
         if available_items:
-            first = available_items[0]
-
             def renewing(row):
                 return bool(additions.get(row["id"])) or row["validity_status"] == "stale"
 
-            group = [b for b in available_items if renewing(b) == renewing(first)][:width]
+            group = wave(available_items, renewing, width)
             proofs = available(service, s, actor, pid, aid, [b for b in group if eligible(s, b)])
             work = []
             for item in group:
@@ -250,7 +274,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 caption = direct.name.split(" · 原型核对")[0] if direct else ""
                 independent = business_proofs(s, aid, ref) if direct and not renewing(item) else frozenset()
                 work.append((item, ref, additions.get(item["id"], []), evidence_id, caption, independent))
-            if renewing(first):
+            if any(renewing(b) for b in group):
                 baseline = draft_stamp(s, aid)
 
     def defer():
@@ -268,6 +292,11 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
     def progress(s, job, run, principal, config, state):
         totals = dict(state.get("totals", {}))
         totals["lectures"] = max(totals.get("lectures", 0), totals.get("save_explanation", 0) + missing_count)
+        totals.setdefault("sample_from", int(datetime.fromisoformat(run.created_at).timestamp()))
+        totals.setdefault("sample_before", totals.get("refresh_binding", 0) + totals.get("save_explanation", 0))
+        totals.update(open_bindings=open_bindings, open_lectures=missing_count, lanes=len(work))
+        if pressure:
+            state["foreground"] = True
         state["totals"] = totals
 
     executor._change(progress)
@@ -282,8 +311,11 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if not any(item.get("code") == "VKS_MODEL_NOT_CONFIGURED" for item in run.checkpoint_json.get("steps", [])):
             executor._record_step(step("prototype", "waiting_input", code="VKS_MODEL_NOT_CONFIGURED"))
         return False
-    if (not additions.get(first["id"]) and not work[0][3]
-            and investigate(executor, actor, pid, aid, version, available_items, step)):
+    # Inspect every selected target that still needs evidence, even when the
+    # first lane already has a verified proof. Keep the normal bulk inspection.
+    inspect = [item for item, _, extra, evidence, *_ in work if not extra and not evidence]
+    if inspect and investigate(executor, actor, pid, aid, version,
+                               inspect + [b for b in available_items if b not in group], step):
         return True
 
     def generate(item, ref, extra, evidence_id, caption, independent):
@@ -304,6 +336,16 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if pending.count(item["id"]) > tried.count(item["id"]):
                 pending.remove(item["id"])
             state["prototype_tried"] = pending
+
+        def reject(code):
+            def remember(s, job, run, principal, policy, state):
+                state["prototype_failures"] = {
+                    **state.get("prototype_failures", reasons), item["id"]: code,
+                }
+
+            executor._change(remember)
+            executor._record_step(step("prototype", "waiting_input", code=code))
+            return False
 
         target = item["target"]
         options = {
@@ -396,8 +438,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 executor._change(backoff)
                 executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
                 return False
-            executor._record_step(step("prototype", "waiting_input", code=error.code))
-            return False
+            return reject(error.code)
         if not done:
             reason = "NO_DIRECT_ANSWER"
             if result.get("sections"):
@@ -405,8 +446,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                     reason = "LOW_CONFIDENCE"
                 else:
                     reason = "BINDING_NOT_CONFIRMED" if reassociating else "EXPLANATION_NOT_SAVED"
-            executor._record_step(step("prototype", "waiting_input", code=reason))
-            return False
+            return reject(reason)
 
         def save(s, job, run, principal, policy, checkpoint):
             checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
@@ -414,6 +454,15 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             # Successful items leave the missing set naturally. Only blocked items
             # consume the finite skip list. A refreshed link still needs a lecture.
             unmark(checkpoint)
+            totals = dict(checkpoint["totals"])
+            if reassociating:
+                if item["validity_status"] == "stale":
+                    totals["open_bindings"] = max(0, totals["open_bindings"] - 1)
+                if item["validity_status"] == "stale" or item["id"] in saved:
+                    totals["open_lectures"] += 1
+            else:
+                totals["open_lectures"] = max(0, totals["open_lectures"] - 1)
+            checkpoint["totals"] = totals
             checkpoint["prototype_point"] = (
                 s.get(Relation, binding_id).to_revision_id if reassociating else item["point_revision_id"]
             )

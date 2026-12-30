@@ -186,9 +186,9 @@ def test_continuation_budget_and_stalled_cursor():
     for i in range(71):
         delay, inputs = next_window(run, inputs, {"model_calls": 4, "next_offset": i + 1}, 1)
         assert inputs["task_calls"] == 4 * (i + 1)
-        assert inputs.get("window_calls", 0) <= 32
-        assert (delay >= 60) == ((i + 1) % 7 == 0)
-    assert next_window(run, {"window_started": future(-901)}, {}, 1)[0] >= 60
+        assert inputs["since_snapshot"] == (i + 1) * 4 % 32
+        assert delay == 1
+    assert next_window(run, {"window_started": future(-901)}, {}, 1)[0] == 1
     checkpoint = {"next_offset": 5}
     _, inputs = next_window(run, {}, checkpoint, 1)
     _, inputs = next_window(run, inputs, checkpoint, 1)
@@ -592,20 +592,59 @@ def test_external_answer_requires_eligible_original_chapter(pilot, heading, elig
         ) is eligible
 
 
-def test_watch_limits_short_prototype_waves_and_rechecks_document_capacity():
+def test_watch_adapts_after_backoff_without_fixed_window():
     from types import SimpleNamespace
 
     from vks_api.knowledge_autopilot import next_window
     from vks_api.service import now
 
     run = SimpleNamespace(created_at=now())
-    inputs = {"window_calls": 25}
-    for count in (3, 2):
-        delay, inputs = next_window(run, inputs, {"model_calls": count, "prototype_first": True,
-                                                  "steps": [{"action": "save_explanation", "state": "completed"}]}, 1)
-        assert delay == 1
-    assert inputs["window_calls"] == 30
-    for changes in ({"model_calls": 1}, {"needs_document_window": True}):
-        checkpoint = {"prototype_first": True, **changes}
-        delay, budget = next_window(run, inputs, checkpoint, 1)
-        assert checkpoint["window_deferred"] and delay >= 60 and "window_calls" not in budget
+    inputs = {"window_calls": 31}
+    success = {"model_calls": 1, "prototype_first": True,
+               "steps": [{"action": "save_explanation", "state": "completed"}]}
+    delay, inputs = next_window(run, inputs, success, 1)
+    assert success["snapshot_due"] and delay == 1 and inputs["lanes"] == 4
+    assert inputs["since_snapshot"] == 0
+    delay, inputs = next_window(run, inputs, {"retry_delay": 123, "retry_attempt": 1}, 1)
+    assert delay == 123 and inputs["lanes"] == 1
+    delay, inputs = next_window(run, inputs, dict(success), 1)
+    assert delay == 1 and inputs["lanes"] == 2
+    delay, inputs = next_window(run, inputs, {"preview_busy": True, "retry_delay": 10}, 1)
+    assert delay == 10 and inputs["lanes"] == 1
+
+
+def test_wave_mixes_ready_lectures_with_independent_renewals():
+    from vks_api.knowledge_prototype_review import wave
+
+    items = ["L1", "L2", "R1", "R2", "L3"]
+    renew = lambda entry: entry.startswith("R")
+    assert wave(items, renew, 1) == ["L1"]
+    assert wave(items, renew, 4) == ["R1", "L1", "R2", "L2"]
+    assert wave(items[:2], renew, 4) == items[:2]
+
+
+def test_proof_pass_does_not_replay_uncertain_transport_or_permission_failures():
+    from vks_api.knowledge_prototype_review import retry_with_proof
+
+    item = {"id": "target"}
+    for code in ("VKS_FORBIDDEN", "VKS_DEPENDENCY_UNAVAILABLE", "VKS_LIMIT_EXCEEDED", "VKS_EVIDENCE_STALE"):
+        assert not retry_with_proof(item, {"target": code})
+    for code in ("LOW_CONFIDENCE", "NO_DIRECT_ANSWER", "VKS_INVALID_EVIDENCE"):
+        assert retry_with_proof(item, {"target": code})
+
+
+def test_pace_counts_dispatch_wait_and_reports_foreground(monkeypatch):
+    from types import SimpleNamespace
+    from vks_api import knowledge_autopilot as auto
+
+    monkeypatch.setattr(auto, "now", lambda: "2026-12-30T01:02:03Z")
+    pending = SimpleNamespace(processed=False, created_at="2026-12-30T01:02:11Z")
+    start = int(auto.datetime.fromisoformat(auto.now()).timestamp()) - 36
+    cp = {"preview_busy": True, "retry_delay": 10, "totals": {
+        "sample_from": start, "sample_before": 7, "save_explanation": 5, "refresh_binding": 5}}
+    metrics = auto.task_totals(cp, pending)
+    assert metrics["seconds_per_item"] == 12 and metrics["wait_seconds"] == 8
+    assert metrics["waiting_foreground"] and "sample_from" not in metrics
+    assert "wait_seconds" not in cp["totals"]
+    finished = auto.task_totals(cp, pending, live=False)
+    assert "wait_seconds" not in finished and "seconds_per_item" not in finished
