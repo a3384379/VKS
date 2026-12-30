@@ -260,6 +260,7 @@ export function AssociationReview({
   const currentPreview = current?.preview_id || current?.display_id;
   const value = preview && preview.id === currentPreview ? preview.value : null;
   const sources = value?.revision_context ?? [];
+  const originalPositions = new Set(sources.map(source => source.position)).size;
   const changedSources = sources.filter(row => row.changed).length;
   const unusedSources = sources.filter(row => !row.citation).length;
   const changedUnused = sources.filter(row => row.changed && !row.citation);
@@ -1055,13 +1056,13 @@ export function AssociationReview({
                       )}
                       {sources.length > 0 && (
                         <details className="association-review-coverage">
-                          <summary>原引用核对 · 已对齐 {sources.length} 章 · 正文变化 {changedSources} 章 · 新稿未引用 {unusedSources} 章
+                          <summary>原引用核对 · 已对齐 {originalPositions} 章{originalPositions !== sources.length && `（拆分后共 ${sources.length} 项）`} · 正文变化 {changedSources} 章 · 新稿未引用 {unusedSources} 章
                             {changedUnused.length > 0 && <strong> · 有变化但未引用 {changedUnused.length} 章</strong>}
                           </summary>
                           {changedUnused.length > 0 && <p>请核对原引用 {changedUnused.map(row => "[" + row.position + "]").join("、")} 的变化是否影响本项。需要保留时，可在关联方向中说明具体规则后重新生成。</p>}
                           <ol>
                             {sources.map(source => (
-                              <li key={source.position}>
+                              <li key={`${source.position}:${source.revision_id}`}>
                                 <span>原 [{source.position}]</span>
                                 <span>{source.document_name} · {source.name}</span>
                                 <span>{source.changed ? "正文有变" : "正文相同"}</span>

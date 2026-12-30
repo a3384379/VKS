@@ -127,6 +127,32 @@ def related_sources(service, s, actor, pid, aid, groups, valid, tried):
     return result
 
 
+def renew_preview(engine, actor, pid, form, validate, executor, key, deferred):
+    """One separately budgeted correction for a known omission, never replay a transport failure."""
+    try:
+        result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=True)
+    except DomainError as error:
+        if error.code != "VKS_INVALID_EVIDENCE" or error.details.get("reason_code") != "missing_citations" or deferred:
+            raise
+        positions = "、".join(map(str, error.details["positions"]))
+        correction = f"上次缺少 citation_plan 中第 {positions} 项的正文标注。核对这些来源，分别写明它们支持的条件、范围和结果。"
+    else:
+        from .association_text import DETAIL_LOSS_PREFIX
+
+        if (deferred or result.get("can_confirm") or not any(
+            note.startswith(DETAIL_LOSS_PREFIX) for note in result.get("unknowns", [])
+        )):
+            return result
+        # Never forward a local warning containing data from a withheld baseline.
+        correction = "逐节核对当前资料，完整写出全部适用规则、公式编码、计算表、示例和例外。逐行检查不得遗漏。"
+
+    followup = form.model_copy(update={"instruction": form.instruction + "\n" + correction})
+    fingerprint = sha(canonical([key, followup.instruction]))
+    if executor._claim_model("prototype.citations." + key, fingerprint) is not True:
+        raise DomainError("VKS_INVALID_EVIDENCE", "本批核对额度已用完，原关联保留")
+    return engine.reassociate(actor, pid, followup, validate_scope=validate, preview=True)
+
+
 def maintain_prototype(executor, actor, pid, aid, version, step):
     service = executor.service
     engine = InteractiveAssistant(service)
@@ -243,20 +269,18 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                     point_revision_id=item["point_revision_id"],
                 )
                 form._maintenance = True
-                result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=bool(extra or evidence_id))
-                if extra or evidence_id:
-                    required = set(ref["section_ids"] + extra) if extra else {evidence_id}
-                    done = result["can_confirm"] and required.issubset({section["revision_id"] for section in result["sections"]})
-                    if done:
-                        confirmed = engine.confirm_reassociations(
-                            actor, pid, [result["preview_id"]], validate_scope=validate,
-                        )
-                        expected = confirmed["selection_version"]
-                        binding_id = confirmed["binding_ids"][0]
-                else:
-                    done = result["saved"]
-                    expected = result["selection_version"]
-                    binding_id = result["binding_id"]
+                # A stale source can only be rebuilt from current, authorized evidence.
+                # Use the same revision fences as interactive confirmation, including
+                # when there is no separate prototype supplement.
+                result = renew_preview(engine, actor, pid, form, validate, executor, key, deferred)
+                required = set(ref["section_ids"] + extra) if extra else ({evidence_id} if evidence_id else set())
+                done = result["can_confirm"] and required.issubset({section["revision_id"] for section in result["sections"]})
+                if done:
+                    confirmed = engine.confirm_reassociations(
+                        actor, pid, [result["preview_id"]], validate_scope=validate,
+                    )
+                    expected = confirmed["selection_version"]
+                    binding_id = confirmed["binding_ids"][0]
             else:
                 if evidence_id:
                     options["context"]["section_title"] = "仅讲解当前页面或控件的核对与操作边界。优先引用原型核对章节，区分演示与真实处理。"
