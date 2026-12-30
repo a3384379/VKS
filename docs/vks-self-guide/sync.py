@@ -181,6 +181,17 @@ def graph_for_plan(plan, release, menu, pid, docs):
     return graph
 
 
+def registered_menu(call, prefix, key, release, page_menu):
+    """A renamed prototype page may still have its former label in a pinned graph."""
+    context = call("GET", f"{prefix}/business-graphs/{key}/authoring?release_id={release['id']}")
+    menu = context["menu"]
+    if (context["graph_key"] != key or context["release_id"] != release["id"]
+            or context["manifest_sha256"] != release["manifest_sha256"]
+            or any(menu[field] != page_menu[field] for field in ("kind", "package_key", "page_ref"))):
+        raise RuntimeError(f"保存版登记的图谱菜单与原型页面不一致：{key}")
+    return menu
+
+
 def sync_graphs(studio, graph_dir, prefix, pid, release, pages, docs, plans, *, finish_version=None):
     call = studio.call
     folder = graph_dir / "projects"
@@ -205,6 +216,8 @@ def sync_graphs(studio, graph_dir, prefix, pid, release, pages, docs, plans, *, 
                     source_page_ref=old.get("source_page_ref", old["menu"]["page_ref"]),
                 )
             rows[plan["key"]] = row
+        if finish_version is not None and old is not None:
+            menu = registered_menu(call, prefix, plan["key"], release, menu)
         graphs.append(graph_for_plan(plan, release, menu, pid, docs))
     updated = {**registry, "menus": list(rows.values())}
     if updated != registry:

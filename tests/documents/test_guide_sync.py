@@ -48,3 +48,24 @@ def test_evidence_review_rejects_unrelated_draft_changes_and_keeps_receipt(tmp_p
     assert module["read_json"](journal) == {
         "analysis": "draft", "prior": "prior", "documents": {"receipt.md": "reviewed"},
     }
+
+
+def test_guide_uses_registered_label_only_for_same_version_and_page(monkeypatch):
+    folder = Path(__file__).resolve().parents[2] / "docs/vks-self-guide"
+    monkeypatch.syspath_prepend(str(folder))
+    resolve = run_path(str(folder / "sync.py"))["registered_menu"]
+    release = {"id": "r1", "manifest_sha256": "hash"}
+    page = {"label": "new", "kind": "menu", "package_key": "package", "page_ref": "page"}
+    context = {"graph_key": "g", "release_id": "r1", "manifest_sha256": "hash", "menu": dict(page, label="old")}
+
+    def call(method, path):
+        assert (method, path) == ("GET", "/project/business-graphs/g/authoring?release_id=r1")
+        return context
+
+    assert resolve(call, "/project", "g", release, page)["label"] == "old"
+    for field in ("kind", "package_key", "page_ref"):
+        with pytest.raises(RuntimeError):
+            resolve(call, "/project", "g", release, {**page, field: "different"})
+    for field in ("graph_key", "release_id", "manifest_sha256"):
+        with pytest.raises(RuntimeError):
+            resolve(lambda *_: {**context, field: "different"}, "/project", "g", release, page)
