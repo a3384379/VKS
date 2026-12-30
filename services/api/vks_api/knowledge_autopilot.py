@@ -274,7 +274,7 @@ WINDOW_CALLS = 32
 
 
 def next_window(run, inputs, checkpoint, version):
-    """Budget at batch boundaries. Reserve room for an entire eight-call batch."""
+    """Budget at batch boundaries. Reserve a correction for each admitted prototype or a full document batch."""
     started = inputs.get("window_started", run.created_at)
     calls = inputs.get("window_calls", 0) + checkpoint.get("model_calls", 0)
     elapsed = (datetime.fromisoformat(now()) - datetime.fromisoformat(started)).total_seconds()
@@ -288,6 +288,8 @@ def next_window(run, inputs, checkpoint, version):
         } for step in checkpoint.get("steps", [])
     )
     stalled = inputs.get("stalled", 0) + 1 if not wrote and inputs.get("cursor") == cursor else 0
+    if checkpoint.get("preview_busy"):
+        stalled = 0
     if stalled >= 2 and not checkpoint.get("retry_attempt"):
         checkpoint["attention"] = True
         checkpoint["steps"] = [*checkpoint.get("steps", []), {
@@ -297,7 +299,8 @@ def next_window(run, inputs, checkpoint, version):
     delay = checkpoint.get("retry_delay") or 15 * checkpoint.get("retry_attempt", 0) or 1
     budget = {"task_calls": inputs.get("task_calls", 0) + checkpoint.get("model_calls", 0),
               "cursor": cursor, "stalled": stalled}
-    if calls + 8 > WINDOW_CALLS or elapsed >= WINDOW_SECONDS:
+    reserve = 2 if checkpoint.get("prototype_first") and not checkpoint.get("needs_document_window") else 8
+    if calls + reserve > WINDOW_CALLS or elapsed >= WINDOW_SECONDS:
         # Start the next window on actual dispatch, even after a long offline period.
         delay = max(delay, 60, WINDOW_SECONDS - int(elapsed))
         checkpoint["window_deferred"] = True

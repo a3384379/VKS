@@ -433,7 +433,22 @@ def test_one_command_groups_followups_and_keeps_mode(assistant, operation):
     assert len(calls) == 1 and read()["recent"][0]["task"]["totals"]["save_explanation"] == 1
 
 
-def test_one_shot_restarts_between_batches_and_saves_once(assistant):
+@pytest.mark.parametrize("width", [1, 3])
+def test_one_shot_restarts_between_batches_and_saves_once(assistant, monkeypatch, width):
+    from threading import Barrier
+
+    from vks_api import knowledge_prototype_review
+
+    monkeypatch.setattr(knowledge_prototype_review, "host_request_ceiling", lambda: width)
+    barrier = Barrier(width, timeout=8)
+    model = ai_gateway.request_model
+
+    def concurrent(config, body):
+        if len(calls) < width:
+            barrier.wait()
+        return model(config, body)
+
+    monkeypatch.setattr(ai_gateway, "request_model", concurrent)
     from time import sleep
 
     from vks_api.jobs import run_pending
@@ -441,7 +456,8 @@ def test_one_shot_restarts_between_batches_and_saves_once(assistant):
 
     (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
     url = f"/api/v4/projects/{pid}/knowledge/autopilot"
-    for i in range(3):
+    total = 3 if width == 1 else 4
+    for i in range(total):
         body = form(aid, package, section)
         body["target"].update(selector=f"#button{i}", label=f"Control {i}")
         body["point"]["title"] = f"Control {i}"
@@ -452,7 +468,7 @@ def test_one_shot_restarts_between_batches_and_saves_once(assistant):
                         headers=_headers(grant, 0, "restart"))
     assert response.is_success
     run_pending(service, run_pipeline=False)
-    assert len(calls) == 1
+    assert len(calls) == width
     worker = Service(service.data_dir, str(service.engine.url))
     try:
         for _ in range(3):
@@ -462,13 +478,13 @@ def test_one_shot_restarts_between_batches_and_saves_once(assistant):
         worker.engine.dispose()
     result = web.get(url, params={"analysis_set_id": aid, "compact": True, "grouped": True},
                      headers=_headers(grant, 0, "read-restart")).json()["data"]
-    assert not result["enabled"] and len(calls) == 3
+    assert not result["enabled"] and len(calls) == total
     task, = result["recent"]
-    assert task["state"] == "completed" and task["task"]["count"] == 4
+    assert task["state"] == "completed" and task["task"]["count"] == (4 if width == 1 else 3)
     totals = task["task"]["totals"]
-    assert totals["checked_bindings"] >= 3
+    assert totals["checked_bindings"] >= total
     assert totals["remaining_lectures"] == 0
-    assert totals["save_explanation"] == totals["lectures"] == 3 and totals["save_snapshot"] == 1
+    assert totals["save_explanation"] == totals["lectures"] == total and totals["save_snapshot"] == 1
 
 
 def test_maintenance_throttle_then_stop_one_shot(assistant, monkeypatch):
@@ -756,3 +772,74 @@ def test_review_missing_evidence_is_scoped_and_repeatable(assistant, monkeypatch
     answer = reply.json()["data"]
     assert answer["retrieval"] == "已保存 AI 讲解"
     assert [c["revision_id"] for c in answer["sections"]] == [proof_id]
+
+
+def test_watch_renews_independent_targets_and_defers_foreground(assistant, monkeypatch):
+    from threading import Barrier
+
+    from vks_api.bulk_association import target_id
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+    from vks_api.models import Relation
+    from vks_api.preview_coordination import foreground
+
+    (web, service, _, pid, aid, grant, package, _, _), body, calls = assistant
+    targets = [{**body["target"], "selector": f"#test{i}", "label": f"Control {i}"} for i in range(3)]
+    ids = []
+    for target in targets:
+        result = web.post(root(pid) + "/assist", json={**body, "target": target}, headers=_headers(grant, 0, uid()))
+        ids.append(result.json()["data"]["binding_id"])
+    with service.db() as s:
+        for rid in ids:
+            s.get(Relation, rid).validity_status = "stale"
+
+    original = ai_gateway.request_model
+    barrier = Barrier(2, timeout=8)
+
+    def cited(config, payload):
+        barrier.wait()
+        reply = original(config, payload)
+        content = reply["output"][0]["content"][0]
+        answer = json.loads(content["text"])
+        answer["explanation"] += " [1]"
+        content["text"] = json.dumps(answer)
+        return reply
+
+    monkeypatch.setattr(ai_gateway, "request_model", cited)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    task = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                    headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    with foreground(service, pid, aid, [target_id(package, targets[0])]):
+        execute_job(service, task["job_id"])
+    with service.db() as s:
+        cp = s.get(KnowledgeMaintenanceRun, task["run_id"]).checkpoint_json
+        assert cp["model_calls"] == 2 and len(calls) == 5, cp
+        assert [s.get(Relation, rid).validity_status for rid in ids] == ["stale", "valid", "valid"], cp
+        assert cp["continuation"] and not cp["prototype_tried"]
+        assert [row["action"] for row in cp["steps"]].count("refresh_binding") == 2
+
+
+def test_busy_autopilot_resumes_without_spending_a_model_claim(assistant):
+    from vks_api.bulk_association import target_id
+    from vks_api.jobs import execute_job, run_pending
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+    from vks_api.models import KnowledgeOriginEvent
+    from vks_api.preview_coordination import foreground
+
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    body = form(aid, package, section)
+    assert web.post(root(pid) + "/bindings", json=body, headers=_headers(
+        grant, current(web, pid, aid, grant)["selection_version"], uid())).is_success
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    task = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                    headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    with foreground(service, pid, aid, [target_id(package, body["target"])]):
+        execute_job(service, task["job_id"])
+        with service.db() as s:
+            state = s.get(KnowledgeMaintenanceRun, task["run_id"]).checkpoint_json
+            assert state["preview_busy"] and not state.get("model_calls") and not calls
+            continuation = s.get(KnowledgeOriginEvent, state["continuation"])
+            assert continuation.created_at > future(5)
+            continuation.created_at = future(0)
+    run_pending(service, run_pipeline=False)
+    assert len(calls) == 1

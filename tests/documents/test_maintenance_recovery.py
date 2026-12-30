@@ -590,3 +590,22 @@ def test_external_answer_requires_eligible_original_chapter(pilot, heading, elig
         assert validate_document_receipt(
             service, session, owner, pid, aid, subject, gap, receipt, {}, False,
         ) is eligible
+
+
+def test_watch_limits_short_prototype_waves_and_rechecks_document_capacity():
+    from types import SimpleNamespace
+
+    from vks_api.knowledge_autopilot import next_window
+    from vks_api.service import now
+
+    run = SimpleNamespace(created_at=now())
+    inputs = {"window_calls": 25}
+    for count in (3, 2):
+        delay, inputs = next_window(run, inputs, {"model_calls": count, "prototype_first": True,
+                                                  "steps": [{"action": "save_explanation", "state": "completed"}]}, 1)
+        assert delay == 1
+    assert inputs["window_calls"] == 30
+    for changes in ({"model_calls": 1}, {"needs_document_window": True}):
+        checkpoint = {"prototype_first": True, **changes}
+        delay, budget = next_window(run, inputs, checkpoint, 1)
+        assert checkpoint["window_deferred"] and delay >= 60 and "window_calls" not in budget

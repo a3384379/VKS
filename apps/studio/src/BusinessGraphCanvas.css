@@ -544,3 +544,23 @@
   white-space: nowrap;
   font-size: 12px;
 }
+
+.business-graph-canvas .business-graph-canvas-node[data-neighbor="upstream"] {
+  box-shadow: 0 0 0 2px #006e70;
+  background: #edfffb;
+}
+.business-graph-canvas .business-graph-canvas-node[data-neighbor="downstream"] {
+  box-shadow: 0 0 0 2px #5b35cf;
+  background: #f5f2ff;
+}
+.business-graph-canvas .business-graph-canvas-node[data-neighbor="both"] {
+  box-shadow: 0 0 0 2px #006e70, 0 0 0 4px #5b35cf;
+}
+.business-graph-canvas .business-graph-canvas-edge-label[data-direction][data-quiet="false"] {
+  border-color: currentColor;
+  background: white;
+  font-weight: 650;
+}
+.business-graph-canvas .business-graph-canvas-edge-label[data-muted="true"]:not(:hover, :focus-visible) {
+  opacity: 0.55;
+}

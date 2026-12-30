@@ -40,6 +40,7 @@ from .association_text import (
 )
 from .interactive import DOMTarget, InteractiveBinding, InteractiveCitation, InteractiveKnowledgeService
 from .models import Analysis, Artifact, Idempotency, Job, Project, Revision
+from .preview_coordination import draft_stamp, foreground, independent_change, phase
 from .project_token_usage import (
     ProjectTokenUsage,
     TokenPeriodUsage,
@@ -72,6 +73,7 @@ class PreparedInference:
     equivalent_inputs: dict[str, str] | None = None
     retained_formulas: dict | None = None
     required_order: tuple[str, ...] = ()
+    preview_stamp: dict | None = None
 
 
 class ControlContext(Input):
@@ -102,6 +104,15 @@ class ReassociationInput(AssistanceInput):
     batch_id: Ref | None = None
     item_id: str | None = Field(default=None, min_length=1, max_length=160)
     base_preview_id: Ref | None = None
+
+    def request_fields(self):
+        return {
+            "instruction": self.instruction,
+            "additional_section_revision_ids": self.additional_section_revision_ids,
+            "reassociation_basis": [
+                self.binding_id, self.binding_version, self.point_revision_id, self.base_preview_id,
+            ],
+        }
 
 
 class ReassociationConfirmInput(Input):
@@ -632,6 +643,7 @@ class InteractiveAssistant:
         self.lock = threading.RLock()
         self.index_builds = weakref.WeakValueDictionary()
         self.requests = weakref.WeakValueDictionary()
+        self.preview_preparation = threading.Lock()
         from .vector_rag import VectorRag
 
         self.rag = VectorRag(service, self)
@@ -641,7 +653,9 @@ class InteractiveAssistant:
 
         selected_plan = current_selection(actor, pid) if for_model else None
         with nullcontext(session) if session is not None else self.links.reader.reading.db() as s:
-            if for_model and type(form) is AssistanceInput and not selected_plan:
+            preview_batch = isinstance(form, ReassociationInput) and bool(form.batch_id)
+            share = for_model and not selected_plan and (type(form) is AssistanceInput or preview_batch)
+            if share:
                 from .corpus_validation import template_state
 
                 shared = template_state(
@@ -760,20 +774,7 @@ class InteractiveAssistant:
                     )
                 ),
                 "rag": self.rag.store.settings(pid).model_dump(),
-                **(
-                    {
-                        "instruction": form.instruction,
-                        "additional_section_revision_ids": form.additional_section_revision_ids,
-                        "reassociation_basis": [
-                            form.binding_id,
-                            form.binding_version,
-                            form.point_revision_id,
-                            form.base_preview_id,
-                        ],
-                    }
-                    if isinstance(form, ReassociationInput)
-                    else {}
-                ),
+                **(form.request_fields() if isinstance(form, ReassociationInput) else {}),
             }
             if isinstance(form, ExplanationInput):
                 binding = self._binding(actor, pid, form, session=s)
@@ -803,7 +804,7 @@ class InteractiveAssistant:
                     pid,
                     form,
                     state,
-                    key_fields=key_fields if for_model and type(form) is AssistanceInput else None,
+                    key_fields=key_fields if share else None,
                 )
             return state
 
@@ -997,11 +998,23 @@ class InteractiveAssistant:
             request_lock = control_lock(
                 self.service, pid, form.analysis_set_id, form.package_id, form.target.model_dump(mode="json")
             )
-        with request_lock:
-            return self._run(
-                actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview,
-                record_preview=record_preview, persist_bound=persist_bound,
-            )
+        live = isinstance(form, ReassociationInput) and preview and not form._maintenance
+        if live:
+            from .bulk_association import target_id
+
+            target = target_id(form.package_id, form.target.model_dump())
+            phase(self.service, form, "waiting")
+        try:
+            with (foreground(self.service, pid, form.analysis_set_id, [target]) if live else nullcontext()), request_lock:
+                if live:
+                    phase(self.service, form, "retrieving")
+                return self._run(
+                    actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview,
+                    record_preview=record_preview, persist_bound=persist_bound,
+                )
+        finally:
+            if live:
+                phase(self.service, form, None)
 
     def local_answer(self, actor, pid, form):
         """Permission-filtered original snippets, no embedding/model request."""
@@ -1124,7 +1137,7 @@ class InteractiveAssistant:
 
     def _save_reassociation_preview(
         self, actor, pid, form, result, key, generation, validate_scope=None, *, usage_id, record_preview=None,
-        rebuilt_from_current_sources=False, equivalent_inputs=None,
+        rebuilt_from_current_sources=False, equivalent_inputs=None, initial_version=None, initial_stamp=None,
     ):
         from .prototype_edit import _artifact
         from .reading import revision_policy
@@ -1133,7 +1146,14 @@ class InteractiveAssistant:
             current = self._reassociation_guard(s, actor, pid, form)
             if validate_scope:
                 validate_scope(s)
-            self._unchanged(actor, pid, form, key, result["selection_version"], s)
+            # Recheck the exact target and full request in the write snapshot.
+            # A concurrent change between response validation and persistence
+            # cannot bypass either guard.
+            self._unchanged(actor, pid, form, key, None, s)
+            latest = s.get(Analysis, form.analysis_set_id).selection_version
+            if initial_version != latest and not independent_change(s, form.analysis_set_id, initial_stamp):
+                failure("VKS_VERSION_CONFLICT", "生成期间资料已变化，请重新预览", 412)
+            result["selection_version"] = latest
             original = s.get(Artifact, form.package_id)
             inherited = [row["revision_id"] for row in current["sections"]] if current else []
             if form.point_revision_id:
@@ -1181,7 +1201,10 @@ class InteractiveAssistant:
                 }
                 for row in rows
             ]
-            content = {"form": form.model_dump(), "result": result, "request_key": key, "generation": generation}
+            content = {
+                "form": form.model_dump(), "result": result, "request_key": key, "generation": generation,
+                "draft_stamp": draft_stamp(s, form.analysis_set_id),
+            }
             artifact = _artifact(
                 s,
                 self.service,
@@ -1350,9 +1373,10 @@ class InteractiveAssistant:
             # saved receipt after someone has replaced or excluded its result.
             for preview_id, form, value in forms:
                 if not previous:
-                    # All selected previews must start at the locked draft
-                    # version. Check each exact input when its write runs.
-                    if value["result"]["selection_version"] != analysis.selection_version:
+                    # Validate all baselines before the first write. Each save
+                    # also rechecks permissions, target and full request key.
+                    if (value["result"]["selection_version"] != analysis.selection_version
+                            and not independent_change(s, analysis.id, value.get("draft_stamp"))):
                         failure("VKS_VERSION_CONFLICT", "资料或模型配置已变化，请重试", 412)
                     continue
                 self._unchanged(actor, pid, form, value["request_key"], None, s)
@@ -1512,16 +1536,25 @@ class InteractiveAssistant:
                     self._reassociation_guard(session, actor, pid, form)
                     if guided else self._binding(actor, pid, form, session=session)
                 )
-                return prepared, current
+                stamp = draft_stamp(session, form.analysis_set_id) if guided and preview else None
+                return prepared, current, stamp
+
+        def shared_state():
+            if guided and form.batch_id and not pipeline:
+                # Coalesce cold corpus loads only. Retrieval, model requests and
+                # post-response validation run outside this preparation lock.
+                with self.preview_preparation:
+                    return state()
+            return state()
 
         initial = (
             pipeline.read(state, priority=True, binding=(pid, form.analysis_set_id, form.package_id, form.target))
             if pipeline
-            else state()
+            else shared_state()
         )
         if isinstance(initial, dict):
             return initial
-        prepared, current = initial
+        prepared, current, stamp = initial
         config, chapters, corpus, key, version, editable = prepared
         additional_ids = set(form.additional_section_revision_ids) if guided else set()
         if additional_ids - {row["revision_id"] for row in chapters}:
@@ -1967,7 +2000,7 @@ class InteractiveAssistant:
             config, chapters, key, version, editable, current, candidates, body, usage_id, reserve,
             rebuilt_from_current_sources=bool(guided and current and original_for_model is None),
             required_order=tuple(required_order), retained_formulas=retained_formulas,
-            revision_context=revision_context, equivalent_inputs=equivalent_inputs,
+            revision_context=revision_context, equivalent_inputs=equivalent_inputs, preview_stamp=stamp,
         )
 
     def _run(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, record_preview=None, persist_bound=False):
@@ -2061,6 +2094,8 @@ class InteractiveAssistant:
 
                         if stream := CURRENT_MODEL_STREAM.get():
                             stream.validate = lambda: self._unchanged(actor, pid, form, key, None, None)
+                    if guided:
+                        phase(self.service, form, "generating")
                     settings = {**config, "_association_preflight": revalidate} if config.get("_adaptive_association") else config
                     try:
                         return ai_gateway.request_model(settings, body)
@@ -2181,6 +2216,9 @@ class InteractiveAssistant:
                     retention_warning = "预览遗漏了原关联的关键细节。当前章节中仍有未保留的公式编码，请逐项核对。"
             if retention_warning:
                 answer["unknowns"] = [retention_warning, *answer["unknowns"]]
+
+            if guided:
+                phase(self.service, form, "validating")
 
             def check_current(session=None):
                 nonlocal current, version
@@ -2364,6 +2402,8 @@ class InteractiveAssistant:
                             record_preview=record_preview,
                             rebuilt_from_current_sources=prepared.rebuilt_from_current_sources,
                             equivalent_inputs=prepared.equivalent_inputs,
+                            initial_version=prepared.version,
+                            initial_stamp=prepared.preview_stamp,
                         )
                         if eligible
                         else None

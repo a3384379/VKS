@@ -65,6 +65,7 @@ type CanvasEdgeKind =
   | "pending";
 type CanvasNode = Node<
   {
+    neighbor?: Direction | "both";
     kind: CanvasNodeKind;
     label: string;
     eyebrow: string;
@@ -74,10 +75,15 @@ type CanvasNode = Node<
   },
   "businessNode"
 >;
+const directionColors = { upstream: "#006e70", downstream: "#5b35cf" };
+type Direction = keyof typeof directionColors;
+
 type CanvasEdge = Edge<
   {
     kind: CanvasEdgeKind;
     selectedBy: string;
+    direction?: Direction;
+    muted?: boolean;
     caption?: CanvasCaption;
     accessibleLabel?: string;
     railY?: number;
@@ -260,6 +266,8 @@ function GraphCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
         className="business-graph-canvas-node nodrag nopan"
         data-kind={data.kind}
         data-node-id={id}
+        data-neighbor={data.neighbor}
+        aria-description={data.neighbor === "both" ? "上游和下游" : data.neighbor === "upstream" ? "上游" : data.neighbor ? "下游" : undefined}
         aria-pressed={!!selected}
         aria-label={`${data.label}，${data.eyebrow}${data.pending ? "，待核实" : ""}`}
         title={data.label}
@@ -365,9 +373,9 @@ function GraphCanvasEdge(props: EdgeProps<CanvasEdge>) {
         markerEnd={props.markerEnd}
         interactionWidth={18}
         style={{
-          stroke: selected ? "#3045bc" : edgeColors[data.kind],
-          strokeWidth: selected ? 2.6 : data.kind === "data" ? 1.25 : 1.65,
-          opacity: !selected && data.kind === "data" ? 0.58 : 1,
+          stroke: data.direction ? directionColors[data.direction] : selected ? "#3045bc" : edgeColors[data.kind],
+          strokeWidth: data.direction ? 3.2 : selected ? 2.6 : data.kind === "data" ? 1.25 : 1.65,
+          opacity: data.muted ? 0.25 : !data.direction && !selected && data.kind === "data" ? 0.58 : 1,
           strokeDasharray:
             data.kind === "feedback"
               ? "2 4"
@@ -383,10 +391,13 @@ function GraphCanvasEdge(props: EdgeProps<CanvasEdge>) {
             className="business-graph-canvas-edge-label nodrag nopan"
             data-kind={data.kind}
             data-quiet={caption.quiet}
+            data-direction={data.direction}
+            data-muted={data.muted}
             aria-label={data.accessibleLabel}
             aria-pressed={!!selected}
             title={data.accessibleLabel}
             style={{
+              color: data.direction && !caption.quiet ? directionColors[data.direction] : undefined,
               transform: `translate(${caption.box.x}px, ${caption.box.y}px)`,
               width: caption.box.width,
               minHeight: caption.box.height,
@@ -767,14 +778,35 @@ export default function BusinessGraphCanvas({
   }, [model, readableStart, scene.start_step, inPreview]);
   const selectedId = edgeKey ? `edge:${edgeKey}` : effectKey ? `effect:${effectKey}`
     : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;
-  const nodes = useMemo(() => model.nodes.map(node =>
-    node.id === selectedId ? { ...node, selected: true } : node), [model, selectedId]);
-  const edges = useMemo(() => {
+  const { nodes, edges, upstream, downstream } = useMemo(() => {
     const visible = showImpacts && !showAllConnections ? focusedImpactEdges(model.edges, selectedId) : model.edges;
-    return visible.map((edge) => edge.data?.selectedBy === selectedId ? {
-      ...edge, selected: true,
-      markerEnd: typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color: "#3045bc" } : edge.markerEnd,
-    } : edge);
+    const upstream = new Set<string>();
+    const downstream = new Set<string>();
+    for (const edge of visible) {
+      if (edge.target === selectedId) upstream.add(edge.source);
+      if (edge.source === selectedId) downstream.add(edge.target);
+    }
+    const focused = upstream.size + downstream.size > 0;
+    const nodes = model.nodes.map((node): CanvasNode => {
+      if (node.id === selectedId) return { ...node, selected: true };
+      const neighbor = upstream.has(node.id) ? downstream.has(node.id) ? "both" : "upstream"
+        : downstream.has(node.id) ? "downstream" : undefined;
+      return neighbor ? { ...node, data: { ...node.data, neighbor } } : node;
+    });
+    const edges = visible.map((edge): CanvasEdge => {
+      if (!edge.data) return edge;
+      const direction = edge.target === selectedId ? "upstream" : edge.source === selectedId ? "downstream" : undefined;
+      const selected = edge.data.selectedBy === selectedId;
+      if (!focused && !selected) return edge;
+      const color = direction ? directionColors[direction] : selected ? "#3045bc" : undefined;
+      return {
+        ...edge, selected,
+        data: { ...edge.data, direction, muted: focused && !direction && !selected },
+        zIndex: color ? 1 : 0,
+        markerEnd: color && typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color } : edge.markerEnd,
+      };
+    });
+    return { nodes, edges, upstream, downstream };
   }, [model, selectedId, showImpacts, showAllConnections]);
   const rememberMove = useCallback((_: unknown, position: Viewport) => {
     if (!inlineViewport.current) handlers.current.onViewportChange?.(position);
@@ -907,6 +939,8 @@ export default function BusinessGraphCanvas({
       </dialog>}
       {createPortal(<>
         <div className="business-graph-canvas-key" aria-label="连线图例">
+          {upstream.size > 0 && <span><i style={{ borderColor: directionColors.upstream }} />上游 {upstream.size}</span>}
+          {downstream.size > 0 && <span><i style={{ borderColor: directionColors.downstream }} />下游 {downstream.size}</span>}
           <span>
             <i data-kind="main" />
             主干

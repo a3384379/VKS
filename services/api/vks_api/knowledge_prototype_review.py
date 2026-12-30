@@ -1,9 +1,13 @@
 """Refresh model-owned stale bindings and missing bound explanations."""
 
+from concurrent.futures import ThreadPoolExecutor
+
+from .association_limits import host_request_ceiling
 from .explanation_batches import binding_reference, readable_capabilities, saved_explanations
 from .interactive_ai import ExplanationInput, InteractiveAssistant, ReassociationInput
 from .materials import MaterialService, SaveMaterialVersion
 from .models import Analysis, KnowledgeOriginEvent, Relation, Revision
+from .preview_coordination import draft_stamp, independent_change, prioritized
 from .prototype_evidence import available, eligible, investigate, marker, refresh_citations
 from .reassociation_batches import pending_migration
 from .service import DomainError, canonical, sha
@@ -157,9 +161,13 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
     service = executor.service
     engine = InteractiveAssistant(service)
 
+    baseline = None
+
     def validate(s):
         executor._fence(s)
-        service._version(s.get(Analysis, aid).selection_version, version)
+        analysis = s.get(Analysis, aid)
+        if analysis.selection_version != version and not independent_change(s, aid, baseline):
+            service._version(analysis.selection_version, version)
         if pending_migration(s, pid, aid):
             raise DomainError("VKS_VERSION_CONFLICT", "资料正在迁移", 412)
 
@@ -210,17 +218,52 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             ]
             if not candidates:
                 return False
-        item = candidates[0]
-        extra = additions.get(item["id"], [])
-        reassociating = bool(extra) or item["validity_status"] == "stale"
-        ref = binding_reference(item)
-        direct = available(service, s, actor, pid, aid, [item]).get(marker(item)) if eligible(s, item) else None
-        evidence_id = direct.id if direct else None
-        caption = direct.name.split(" · 原型核对")[0] if direct else ""
-        if not reassociating and evidence_id and evidence_id not in ref["section_ids"]:
-            evidence_id = None
-            caption = ""
-        independent = business_proofs(s, aid, ref) if evidence_id and not reassociating else frozenset()
+        from .bulk_association import target_id
+        from .knowledge_autopilot import WINDOW_CALLS
+
+        busy = prioritized(service, pid, aid)
+        available_items = [b for b in candidates if target_id(b["package_id"], b["target"]) not in busy]
+        remaining = min(
+            config.limits.max_model_calls - run.checkpoint_json.get("model_calls", 0),
+            WINDOW_CALLS - event.inputs_json.get("window_calls", 0) - run.checkpoint_json.get("model_calls", 0),
+        )
+        # A renewal or a grounded control explanation may require one correction.
+        # Don't fan out a transport retry or a recovered reservation.
+        width = min(3, host_request_ceiling(), max(1, remaining // 2), max(1, 512 - len(tried)))
+        if event.inputs_json.get("retry_attempt") or run.checkpoint_json.get("evaluation_calls") or deferred:
+            width = 1
+        if available_items:
+            first = available_items[0]
+
+            def renewing(row):
+                return bool(additions.get(row["id"])) or row["validity_status"] == "stale"
+
+            group = [b for b in available_items if renewing(b) == renewing(first)][:width]
+            proofs = available(service, s, actor, pid, aid, [b for b in group if eligible(s, b)])
+            work = []
+            for item in group:
+                ref = binding_reference(item)
+                direct = proofs.get(marker(item)) if eligible(s, item) else None
+                if direct and not renewing(item) and direct.id not in ref["section_ids"]:
+                    direct = None
+                evidence_id = direct.id if direct else None
+                caption = direct.name.split(" · 原型核对")[0] if direct else ""
+                independent = business_proofs(s, aid, ref) if direct and not renewing(item) else frozenset()
+                work.append((item, ref, additions.get(item["id"], []), evidence_id, caption, independent))
+            if renewing(first):
+                baseline = draft_stamp(s, aid)
+
+    def defer():
+        # Release the worker rather than waiting inside a DB transaction or
+        # consuming a model slot. The next sweep reads the actual binding again.
+        executor._change(lambda s, j, r, a, c, state: state.update(
+            preview_busy=True, retry_delay=max(10, state.get("retry_delay", 0)),
+            prototype_tried=state.get("prototype_tried", list(tried)),
+        ))
+        return True
+
+    if not available_items:
+        return defer()
 
     def progress(s, job, run, principal, config, state):
         totals = dict(state.get("totals", {}))
@@ -239,15 +282,29 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if not any(item.get("code") == "VKS_MODEL_NOT_CONFIGURED" for item in run.checkpoint_json.get("steps", [])):
             executor._record_step(step("prototype", "waiting_input", code="VKS_MODEL_NOT_CONFIGURED"))
         return False
-    if not extra and not evidence_id and investigate(executor, actor, pid, aid, version, candidates, step):
+    if (not additions.get(first["id"]) and not work[0][3]
+            and investigate(executor, actor, pid, aid, version, available_items, step)):
         return True
 
-    def generate():
+    def generate(item, ref, extra, evidence_id, caption, independent):
+        reassociating = bool(extra) or item["validity_status"] == "stale"
         key = sha(canonical([ref, extra] if extra else ref))
         if executor._claim_model("prototype." + key, key) is not True:
             return False
-        if len(tried) < 512:
-            executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=[*tried, item["id"]]))
+
+        def mark(s, j, r, a, c, state):
+            previous = state.get("prototype_tried", tried)
+            if len(previous) < 512:
+                state["prototype_tried"] = [*previous, item["id"]]
+
+        executor._change(mark)
+
+        def unmark(state):
+            pending = list(state.get("prototype_tried", tried))
+            if pending.count(item["id"]) > tried.count(item["id"]):
+                pending.remove(item["id"])
+            state["prototype_tried"] = pending
+
         target = item["target"]
         options = {
             "analysis_set_id": aid,
@@ -332,10 +389,11 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             transient = error.details.get("upstream_status") in (429, 500, 502, 503, 504)
             if (safe or transient) and retry < (3 if safe else 2):
                 delay = max(error.details.get("retry_after", 0), (30, 120, 600)[retry] if safe else 15 * (retry + 1))
-                executor._change(lambda s, j, r, a, c, state: state.update(
-                    prototype_tried=list(tried), retry_attempt=retry + 1,
-                    retry_delay=delay,
-                ))
+                def backoff(s, j, r, a, c, state):
+                    unmark(state)
+                    state.update(retry_attempt=retry + 1, retry_delay=max(delay, state.get("retry_delay", 0)))
+
+                executor._change(backoff)
                 executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
                 return False
             executor._record_step(step("prototype", "waiting_input", code=error.code))
@@ -352,10 +410,10 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
         def save(s, job, run, principal, policy, checkpoint):
             checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], "prototype." + key: "completed"}
-            checkpoint.update(pending_snapshot=True, snapshot_version=expected)
+            checkpoint.update(pending_snapshot=True, snapshot_version=max(expected, checkpoint.get("snapshot_version", 0)))
             # Successful items leave the missing set naturally. Only blocked items
             # consume the finite skip list. A refreshed link still needs a lecture.
-            checkpoint["prototype_tried"] = list(tried)
+            unmark(checkpoint)
             checkpoint["prototype_point"] = (
                 s.get(Relation, binding_id).to_revision_id if reassociating else item["point_revision_id"]
             )
@@ -371,18 +429,29 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
     from .maintenance_targets import control_lock
 
-    with control_lock(service, pid, aid, item["package_id"], item["target"]):
-        with executor.reader.db() as s:
-            validate(s)
-            reused = not reassociating and saved_explanations(
-                service, s, pid, [ref], readable_capabilities(service, s, actor, pid)
-            )
-        if reused:
-            executor._record_step(step("prototype", "skipped", code="EXPLANATION_REUSED"))
-            if len(candidates) > 1:
-                executor._change(lambda s, j, r, a, c, state: state.update(prototype_tried=list(tried)))
-            return False
-        return generate()
+    def process(plan):
+        item, ref, extra, *_ = plan
+        with control_lock(service, pid, aid, item["package_id"], item["target"]):
+            if target_id(item["package_id"], item["target"]) in prioritized(service, pid, aid):
+                return defer()
+            with executor.reader.db() as s:
+                validate(s)
+                reused = not extra and item["validity_status"] == "valid" and saved_explanations(
+                    service, s, pid, [ref], readable_capabilities(service, s, actor, pid)
+                )
+            if reused:
+                executor._record_step(step("prototype", "skipped", code="EXPLANATION_REUSED"))
+                if len(candidates) > 1:
+                    executor._change(lambda s, j, r, a, c, state: state.setdefault("prototype_tried", list(tried)))
+                return False
+            return generate(*plan)
+
+    if len(work) == 1:
+        return process(work[0])
+    with ThreadPoolExecutor(max_workers=len(work), thread_name_prefix="vks-maintain") as pool:
+        # Collect every outcome, including exceptions from later workers.
+        results = list(pool.map(process, work))
+    return any(results)
 
 
 def carry_explanations(service, s, actor, pid, aid, pairs):

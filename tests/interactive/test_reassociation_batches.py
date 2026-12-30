@@ -419,3 +419,45 @@ def test_insufficient_outcomes_only_use_trusted_diagnostics():
     assert preview_outcome(weak)["reason_code"] == "low_confidence"
     warning = preview_outcome({**weak, "_retention_warning": "公式缺失"})
     assert warning == {"status": "insufficient", "preview_id": None, "detail_loss": "公式缺失"}
+
+
+def test_parallel_edits_keep_only_exact_unmodified_targets(assistant, monkeypatch):
+    from vks_api import ai_gateway
+    from vks_api.preview_coordination import prioritized
+
+    from tests.interactive import test_knowledge
+
+    (web, service, _, pid, aid, grant, package, section, _), body, calls = assistant
+    other = {**body, "target": {**body["target"], "selector": "#other", "label": "Other"}}
+    jid = post(web, pid, grant, "/reassociate/batch-preview", {
+        "analysis_set_id": aid, "items": [body, other], "concurrency": 1,
+    })["job_id"]
+    path = "/reassociate/batch-preview/" + jid
+    model = ai_gateway.request_model
+
+    def write(selector):
+        data = test_knowledge.form(aid, package, section)
+        data["target"]["selector"] = selector
+        version = test_knowledge.current(web, pid, aid, grant)["selection_version"]
+        response = web.post(root(pid) + "/bindings", json=data, headers=_headers(grant, version, selector[1:]))
+        assert response.status_code == 200, response.text
+
+    def change_target(config, request):
+        assert len(prioritized(service, pid, aid)) == 2
+        assert get(web, pid, grant, path)["active_phases"][0]["phase"] == "generating"
+        if not calls:
+            write("#add")
+        return model(config, request)
+
+    monkeypatch.setattr(ai_gateway, "request_model", change_target)
+    execute_job(service, jid)
+    result = get(web, pid, grant, path)
+    assert not prioritized(service, pid, aid) and not result["active_phases"]
+    assert result["state"] == "succeeded"
+    first, second = result["items"]
+    assert first["error"]["code"] == "VKS_VERSION_CONFLICT" and not first["preview_id"]
+    assert second["preview_id"] and len(calls) == 2
+    write("#independent")
+    saved = post(web, pid, grant, "/reassociate/batch-confirm", {"job_id": jid, "preview_ids": [second["preview_id"]]})
+    assert saved["saved"] and len(calls) == 2
+    assert len(test_reassociation_preview.bindings(web, pid, aid, grant)) == 3
