@@ -843,3 +843,89 @@ def test_busy_autopilot_resumes_without_spending_a_model_claim(assistant):
             continuation.created_at = future(0)
     run_pending(service, run_pipeline=False)
     assert len(calls) == 1
+
+
+def test_maintenance_pipeline_confirms_and_saves_independent_lecture(assistant, monkeypatch):
+    from threading import Barrier
+
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+    from vks_api.models import Relation
+
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    ids = []
+    for index in range(2):
+        target = {**body["target"], "selector": f"#action{index}", "label": f"Control {index}"}
+        result = web.post(root(pid) + "/assist", json={**body, "target": target}, headers=_headers(grant, 0, uid()))
+        ids.append(result.json()["data"]["binding_id"])
+    with service.db() as s:
+        s.get(Relation, ids[0]).validity_status = "stale"
+    barrier = Barrier(2, timeout=8)
+    model = ai_gateway.request_model
+
+    def reply(config, payload):
+        barrier.wait()
+        result = model(config, payload)
+        content = result["output"][0]["content"][0]
+        answer = json.loads(content["text"])
+        answer["explanation"] += " [1]"
+        content["text"] = json.dumps(answer)
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", reply)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    task = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                    headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    execute_job(service, task["job_id"])
+    with service.db() as s:
+        cp = s.get(KnowledgeMaintenanceRun, task["run_id"]).checkpoint_json
+        assert cp["model_calls"] == 2 and len(calls) == 4, cp
+        assert {row["action"] for row in cp["steps"]} == {"refresh_binding", "save_explanation"}, cp
+        assert cp["totals"]["open_bindings"] == 0 and cp["totals"]["open_lectures"] == 1
+        assert cp["continuation"] and not cp["prototype_tried"]
+
+
+def test_correction_reuses_only_current_retrieval_ids(assistant, monkeypatch):
+    from vks_api.interactive_ai import InteractiveAssistant
+    from vks_api.jobs import execute_job
+    from vks_api.models import Relation
+    from vks_api.service import DomainError
+
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, uid())).json()["data"]
+    with service.db() as s:
+        s.get(Relation, link["binding_id"]).validity_status = "stale"
+    queries = []
+    hybrid = VectorRag.hybrid
+    original = InteractiveAssistant.reassociate
+    model = ai_gateway.request_model
+
+    def search(engine, *args, **kwargs):
+        queries.append(1)
+        return hybrid(engine, *args, **kwargs)
+
+    def cited(config, payload):
+        result = model(config, payload)
+        content = result["output"][0]["content"][0]
+        answer = json.loads(content["text"])
+        answer["explanation"] += " [1]"
+        content["text"] = json.dumps(answer)
+        return result
+
+    def correction(engine, actor, project, form, **kwargs):
+        result = original(engine, actor, project, form, **kwargs)
+        if len(calls) == 2:
+            raise DomainError("VKS_INVALID_EVIDENCE", "missing", 422,
+                              details={"reason_code": "missing_citations", "positions": [1]})
+        return result
+
+    monkeypatch.setattr(VectorRag, "hybrid", search)
+    monkeypatch.setattr(ai_gateway, "request_model", cited)
+    monkeypatch.setattr(InteractiveAssistant, "reassociate", correction)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    task = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                    headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    execute_job(service, task["job_id"])
+    assert len(calls) == 3 and len(queries) == 1
+    assert calls[-1]["chapters"] == calls[-2]["chapters"]
+    assert saved_binding(web, pid, aid, grant)["validity_status"] == "valid"

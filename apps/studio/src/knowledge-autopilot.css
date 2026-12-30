@@ -98,3 +98,5 @@
 .watch-restore { padding: 14px 16px; border-radius: 10px; background: var(--vks-hover); }
 .watch dialog .watch-restore p { margin: 0 0 12px; }
 .watch-restore button + button { margin-left: 8px; }
+
+.watch-pace { display: grid; gap: 4px; margin-top: 6px; color: var(--vks-muted); font-size: 12px; line-height: 1.5; }

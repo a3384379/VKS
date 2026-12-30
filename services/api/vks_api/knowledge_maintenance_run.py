@@ -283,11 +283,6 @@ class MaintenanceExecutor:
             calls = dict(checkpoint.get("evaluation_calls", {}))
             if item in calls and checkpoint.get("retry_item") != item:
                 return calls[item] if calls[item] != "inflight" else None
-            from .knowledge_autopilot import WINDOW_CALLS
-
-            event = s.get(KnowledgeOriginEvent, run.event_id)
-            if event.inputs_json.get("window_calls", 0) + checkpoint.get("model_calls", 0) >= WINDOW_CALLS:
-                return None
             if not _root_budget(s, run, "model_calls", config.limits.max_model_calls, 1):
                 if session is not None:
                     self.review_budget_exhausted = True
@@ -795,7 +790,7 @@ class MaintenanceExecutor:
             if autonomous:
                 if (checkpoint.get("pending_snapshot") and not checkpoint.get("new_revision_ids")
                         and not (checkpoint.get("prototype_first") and checkpoint.get("continuation")
-                                 and not checkpoint.get("window_deferred"))
+                                 and not checkpoint.get("snapshot_due"))
                         and state in ("completed", "waiting_input")):
                     from .knowledge_prototype_review import save_prototypes
                     save_prototypes(self.service, s, actor, run, checkpoint,
@@ -1001,15 +996,6 @@ class MaintenanceExecutor:
                 if continuing:
                     self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
                     return self._complete(state="waiting_input")
-                # A short prototype continuation may finish before a full
-                # document batch fits. Resume that sweep in a fresh window.
-                from .knowledge_autopilot import WINDOW_CALLS
-
-                if event.inputs_json.get("window_calls", 0) + 8 > WINDOW_CALLS:
-                    self._change(lambda s, j, r, a, c, state: state.update(
-                        prototype_first=True, needs_document_window=True,
-                    ))
-                    return self._complete(state="completed")
             if existing:
                 plan = ChangeSetService(self.service).read(actor, pid, existing)
                 return self._apply(
