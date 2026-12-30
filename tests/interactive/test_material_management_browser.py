@@ -370,7 +370,7 @@ def test_current_migration_and_disabled_retry_are_separate_from_history(material
             expect(current).to_contain_text("正在核对关联")
             expect(current).to_contain_text("已处理 3 / 11")
             expect(current.locator(".task-timing")).to_contain_text("预计剩余 等待更多任务结果")
-            expect(page.get_by_role("button", name="打开关联管理", exact=True)).to_be_enabled()
+            expect(page.get_by_role("button", name="打开知识管理", exact=True)).to_be_enabled()
             history = page.locator(".material-job-history")
             expect(history).to_contain_text("迁移历史（1）")
             expect(history.locator(".material-job")).not_to_be_visible()

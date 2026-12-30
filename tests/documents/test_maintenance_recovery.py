@@ -780,3 +780,94 @@ def test_external_question_keeps_verified_body_through_apply(pilot, monkeypatch)
     with pytest.raises(DomainError) as denied:
         service.get_job(ws[1], hidden)
     assert denied.value.code == "VKS_NOT_FOUND"
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_watch_repairs_references_without_browser_and_remembers_no_match(pilot, monkeypatch, disconnect):
+    import json
+    from vks_api.document_references import DocumentReferenceService
+    from vks_api.knowledge_autopilot import control
+    from vks_api.knowledge_maintenance_contracts import AutopilotCommand
+    from uuid import uuid4
+
+    owner, service, aid, pid, *_ = k._fixture(pilot)
+    ws = service, owner, pid, aid, k.test_materials.MaterialService(service)
+    text = "# Guide\n\n[Payment policy](lost.md)\n\n[Payment details](unknown.md)"
+    text += "".join(f"\n\n[Payment option {i}](unknown{i}.md)" for i in range(8))
+    k.install(ws, {"guide.md": text, "pay.md": "# Payment policy\n\nReceipt information."})
+    k.test_business_graph_gap_ai.configure(service, pid)
+    calls = []
+
+    def model(config, body):
+        data = json.loads(body["input"][1]["content"])
+        nonlocal disconnect
+        if disconnect and "Payment policy" in calls:
+            disconnect = False
+            raise k.ai_gateway.ModelNotSent("VKS_DEPENDENCY_UNAVAILABLE", "offline", 503, retryable=True)
+        calls.append(data["link"])
+        choice = next(i["id"] for i in data["candidates"] if i["document"] == "Payment policy")
+        return k.response_for({"candidate": choice if data["link"] == "Payment policy" else None,
+                               "reason": "Only match the policy."}, config["protocol"], (20, 10), ())
+
+    monkeypatch.setattr(k.ai_gateway, "request_model", model)
+    status = control(service, owner, pid, aid, AutopilotCommand(operation="check", analysis_set_id=aid,
+                     expected_version=0), str(uuid4()))
+    jid = status["recent"][0]["job_id"]
+    from vks_api.jobs import reconcile
+    for _ in range(6):
+        reconcile(service)
+        k.execute_job(service, jid)
+        with service.db() as s:
+            job = s.get(Job, jid)
+            cp = s.get(KnowledgeMaintenanceRun, job.input_json["run_id"]).checkpoint_json
+            if job.state == "retry_wait":
+                from vks_api.models import now
+                assert cp["reference_choices"]
+                job.lease_until = now()
+                continue
+            assert job.state == "succeeded", job.error_json
+            if not cp.get("continuation"):
+                break
+            from vks_api.models import now
+            s.get(KnowledgeOriginEvent, cp["continuation"]).created_at = now()
+        k.dispatch_events(service)
+        with service.db() as s:
+            jid = s.scalar(select(KnowledgeMaintenanceRun.job_id).where(KnowledgeMaintenanceRun.event_id == cp["continuation"]))
+    assert not disconnect
+    assert len(calls) == len(set(calls)) == 10
+    assert cp["totals"]["references_fixed"] == 1 and cp["totals"]["reference_tokens"] == 300
+    page = DocumentReferenceService(service).check(owner, pid, {"analysis_set_id": aid})
+    assert page["summary"]["unresolved_reference_count"] == 9
+    with service.db() as s:
+        assert s.get(k.Revision, k.documents(ws)["Guide"]["entity_revision_id"]).content.strip() == text
+
+
+def test_enabled_watch_catches_up_once_after_reference_upgrade(pilot):
+    from uuid import uuid4
+
+    from vks_api.knowledge_autopilot import control
+    from vks_api.knowledge_maintenance import reconcile_watches
+    from vks_api.knowledge_maintenance_contracts import AutopilotCommand
+
+    owner, service, aid, pid, *_ = k._fixture(pilot)
+    ws = service, owner, pid, aid, k.test_materials.MaterialService(service)
+    k.install(ws, {"guide.md": "# Guide\n\n[Payment policy](lost.md)"})
+    k.test_business_graph_gap_ai.configure(service, pid)
+    status = control(service, owner, pid, aid, AutopilotCommand(operation="enable", analysis_set_id=aid,
+                     expected_version=0), str(uuid4()))
+    with service.db() as s:
+        job = s.get(Job, status["recent"][0]["job_id"])
+        job.state = "succeeded"
+        run = s.get(KnowledgeMaintenanceRun, job.input_json["run_id"])
+        run.checkpoint_json = {"state": "completed", "covered_version": job.input_json["expected_selection_version"]}
+        s.flush()
+        for _ in range(2):
+            reconcile_watches(service, s)
+            s.flush()
+        event = s.scalars(select(KnowledgeOriginEvent).where(
+            KnowledgeOriginEvent.project_id == pid, KnowledgeOriginEvent.kind == "watch_catchup")).one()
+        assert event.inputs_json["watch"] == run.rule_id
+        event_id = event.id
+    k.dispatch_events(service)
+    with service.db() as s:
+        assert s.scalar(select(KnowledgeMaintenanceRun.id).where(KnowledgeMaintenanceRun.event_id == event_id))

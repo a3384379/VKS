@@ -63,7 +63,7 @@ def test_adaptive_lanes_overlap_and_match_serial_results(materials, tmp_path, mo
         )
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             for lanes in (1, 3):
                 captures.clear()
                 page.evaluate("window.scanStarts=[]")
@@ -147,7 +147,7 @@ def test_async_wrapper_startup_cannot_override_first_page_in_each_lane(materials
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.get_by_role("button", name="扫描页面变更", exact=True).click()
             expect(page.get_by_label("已保存的预扫描进度", exact=True)).to_contain_text(
                 "已采集 3 / 3 页", timeout=20000

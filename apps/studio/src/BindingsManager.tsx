@@ -460,10 +460,10 @@ export function BindingsManager<T extends ManagedBinding>({
     setReviewSelection(new Map());
   }
   return (
-    <section className="binding-manager" aria-label="关联管理">
+    <section className="binding-manager" aria-label="知识管理">
       <div className="binding-filters">
         <header className="binding-management-heading">
-          <h1>关联管理</h1>
+          <h1>知识管理</h1>
           {(filter !== "current" || query || module || category) && (
             <button
               type="button"

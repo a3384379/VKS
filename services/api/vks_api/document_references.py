@@ -1789,7 +1789,7 @@ class DocumentReferenceService:
     def check(self, actor, project_id, form):
         return self._read(actor, project_id, form, checking=True)
 
-    def _read(self, actor, pid, form, *, checking=False):
+    def _read(self, actor, pid, form, *, checking=False, skip_ids=()):
         with self.reading.db() as s:
             analysis, release = self._scope(s, actor, pid, form)
             scope = _scope(analysis, release)
@@ -1909,7 +1909,7 @@ class DocumentReferenceService:
                 if not item["excluded"]:
                     summary["unresolved_reference_count"] += int(item["resolution_status"] != "resolved")
                     summary["changed_reference_count"] += int(item["content_status"] == "changed")
-                if _filter_matches(item, form, checking=checking) and (
+                if item["id"] not in skip_ids and _filter_matches(item, form, checking=checking) and (
                     not form.get("reference_id") or item["id"] == form["reference_id"]
                 ):
                     projected.append((item, direction))

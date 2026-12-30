@@ -190,7 +190,7 @@ def test_cancelled_existing_binding_edit_uses_binding_control_for_explanation(as
         requests,
     ):
         panel.get_by_role("button", name="助手选项", exact=True).click()
-        panel.get_by_role("button", name="关联管理", exact=True).click()
+        panel.get_by_role("button", name="知识管理", exact=True).click()
         page.get_by_role("button", name="查看关联详情：Saved Add binding", exact=True).click()
         page.get_by_role("article", name="关联详情").get_by_role("button", name="编辑", exact=True).click()
         expect(panel.locator(".knowledge-context")).to_contain_text("Add")

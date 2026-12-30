@@ -173,8 +173,8 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
             login(page, url, pid, aid)
             usage_requests = []
             page.on("request", lambda request: usage_requests.append(request.url) if "/model-usage/period?" in request.url else None)
-            studio_menu_action(page, "关联管理").click()
-            manager_panel = page.get_by_role("region", name="关联管理", exact=True)
+            studio_menu_action(page, "知识管理").click()
+            manager_panel = page.get_by_role("region", name="知识管理", exact=True)
             expect(manager_panel.locator(".binding-table-wrap").get_by_text("新增收费项说明", exact=True)).to_be_visible()
             batch = page.get_by_role("region", name="AI 预关联", exact=True)
             manager_box, task_box = manager_panel.bounding_box(), batch.bounding_box()

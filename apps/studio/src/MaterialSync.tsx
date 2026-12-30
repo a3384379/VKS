@@ -1,3 +1,4 @@
+import { useSyncBadge } from "./KnowledgeTabs";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -340,6 +341,7 @@ export function MaterialSync({
   const { manager } = useDirectories();
   const base = "/api/v3/projects/" + project + "/materials/sync";
   const [data, setData] = useState<Overview>();
+  useSyncBadge(data);
   const [kind, setKind] = useState<Kind | undefined>(initial?.kind);
   const [selection, setSelection] = useState<Partial<Record<Kind, string>>>(
     initial ? { [initial.kind]: initial.sourceId } : {},

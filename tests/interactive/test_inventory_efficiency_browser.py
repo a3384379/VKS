@@ -36,7 +36,7 @@ def capture(materials, tmp_path, monkeypatch, source, *, visible_worker=False):
         )
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             if visible_worker:
                 # Chromium can pause CSS animations in completely offscreen
                 # frames. Paint this fixture to test a real CSS-only change.

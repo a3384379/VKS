@@ -353,7 +353,7 @@ export function LegacyMaterials({
       setStaged([]);
       setReplaceAll(false);
       setNotice(
-        `资料已启用${result.checkpoint_id ? "，替换前版本已自动保存" : ""}。${result.migration?.reattached ? ` 已续接 ${result.migration.reattached} 项引用。` : ""}${result.migration?.reassociate ? ` ${result.migration.reassociate} 项待重新关联，可在关联管理选择生成。` : ""}${result.migration?.unresolved ? ` ${result.migration.unresolved} 项旧位置暂未定位。` : ""}`,
+        `资料已启用${result.checkpoint_id ? "，替换前版本已自动保存" : ""}。${result.migration?.reattached ? ` 已续接 ${result.migration.reattached} 项引用。` : ""}${result.migration?.reassociate ? ` ${result.migration.reassociate} 项待重新关联，可在知识管理选择生成。` : ""}${result.migration?.unresolved ? ` ${result.migration.unresolved} 项旧位置暂未定位。` : ""}`,
       );
     }, true);
   }
@@ -1091,7 +1091,7 @@ export function LegacyMaterials({
               <h2>资料迁移结果</h2>
             </div>
             <p className="management-description">
-              迁移只更新可确认的引用位置。内容有变化的关联可在关联管理中选择生成，向量索引在 AI 设置中更新。
+              迁移只更新可确认的引用位置。内容有变化的关联可在知识管理中选择生成，向量索引在 AI 设置中更新。
             </p>
             <div className="form-actions">
               {currentJob && ["failed", "cancelled"].includes(currentJob.state) && (
@@ -1109,7 +1109,7 @@ export function LegacyMaterials({
               )}
               <button onClick={onAssociations}>
                 <ArrowUpRight size={15} />
-                打开关联管理
+                打开知识管理
               </button>
               {currentJob && migrating(currentJob) && (
                 <button

@@ -14,17 +14,17 @@ VIEWS = {
     "prototype": ("原型浏览", "打开模拟工单台，体验搜索、状态筛选、表单保存和数据恢复。", ("desk", "links")),
     "documents": ("文档阅读与引用", "通过文档目录、正文、引用和嵌入检查原文位置。", ("library", "links")),
     "materials": ("资料管理与保存版本", "示例包含两类资料包和两次保存版本。", ("prototype", "documents")),
-    "links": ("关联管理", "示例展示三个业务控件与原文的关系。", ("desk", "documents")),
+    "links": ("原型关联", "示例展示三个业务控件与原文的关系。", ("desk", "documents")),
     "graphs": ("图谱", "查看星桥服务台的模拟收据更正流程。", ("receipt-graph",)),
     "receipt-graph": ("图谱 · 金额一致", "核对通过后补发收据。还有一条人工核对分支。", ("receipt-manual", "desk")),
     "receipt-manual": ("图谱 · 人工核对", "保留原单与依据缺口。", ("receipt-graph", "documents")),
-    "library": ("知识工作台 · 资料库", "模拟知识文档可按标题、业务模块和资料类型筛选。", ("documents", "search")),
+    "library": ("知识管理", "切换原型关联、图谱管理、自动维护与资料同步。", ("documents", "search")),
     "search": ("全局搜索与依据", "查看收据更正查询的原文和来源范围。", ("documents",)),
-    "maintenance": ("知识工作台 · 自动维护", "模拟 AI 自动检查，在依据不足时保留原文并留下记录。", ("receipt-manual",)),
-    "directory": ("知识工作台 · 资料同步", "在「设备与记录」查看模拟来源的检查时间和应用记录，演练立即检查与暂停。", ("materials",)),
+    "maintenance": ("知识管理 · 自动维护", "模拟 AI 自动检查，在依据不足时保留原文并留下记录。", ("receipt-manual",)),
+    "directory": ("知识管理 · 资料同步", "在「设备与记录」查看模拟来源的检查时间和应用记录，演练立即检查与暂停。", ("materials",)),
     "ai": ("AI 设置", "分别查看 API Key、Codex 授权以及知识检索的设置位置。", ("search",)),
 }
-NAVIGATION = ("index", "prototype", "documents", "library", "materials", "links", "graphs", "ai")
+NAVIGATION = ("index", "prototype", "documents", "materials", "library", "graphs", "ai")
 WORKBENCH_NAV = ("library", "maintenance", "directory")
 SUPPLEMENTAL_ACTIONS = {
     "ai": [("assistant-setup", "演练模型未就绪")],
@@ -84,7 +84,7 @@ def page(view, hotspots):
     action_links += "".join(link(item) for item in destinations if item not in {row["dest"] for row in examples})
     if interactive:
         groups = []
-        for prefix, label in (("nav-", "Studio 导航"), ("tab-", "知识工作台"), ("", "操作演练")):
+        for prefix, label in (("nav-", "Studio 导航"), ("tab-", "知识管理"), ("", "操作演练")):
             entries = [item for item in hotspots if item["id"].startswith(prefix)] if prefix else examples
             links = "".join(control(row, positioned=False, identify=True) for row in entries)
             if links:

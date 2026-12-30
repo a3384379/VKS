@@ -344,9 +344,10 @@ def test_maintenance_rule_pages_and_saved_version_draft_shortcut(materials, tmp_
         page.goto(f"{url}/#project={pid}&release={release['id']}&view=knowledge-workbench&knowledge_tab=directory")
         page.get_by_role("button", name="打开工作草稿").click()
         expect(page.get_by_role("button", name="打开工作草稿")).to_have_count(0)
-        expect(page.get_by_role("navigation", name="知识工作台功能")
+        expect(page.get_by_role("navigation", name="知识管理分类")
                .get_by_role("button", name="资料同步")).to_have_attribute("aria-current", "page")
-        assert "analysis=" in page.url and "release=" not in page.url
+        page.wait_for_url(f"**analysis={aid}**")
+        assert "release=" not in page.url
 
 
 def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):

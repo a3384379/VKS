@@ -593,8 +593,9 @@ def test_reference_table_pagination_and_ai_suggestion_confirmation(materials, tm
         expect(inspector.get_by_role("combobox", name="问题类型")).to_have_value("missing_document")
         expect(inspector).to_contain_text("21 条引用 · 当前 1–20 条")
 
-        tabs = page.get_by_role("navigation", name="关联管理分类")
-        tabs.get_by_role("button", name="文档引用", exact=True).click()
+        tabs = page.get_by_role("navigation", name="知识管理分类")
+        expect(tabs.locator("button")).to_have_text(["原型关联", "图谱管理", "自动维护", "资料同步"])
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=documents")
         references = page.get_by_role("region", name="文档引用", exact=True)
         references.get_by_role("combobox", name="文档", exact=True).select_option(label="引用原文")
         table = references.get_by_role("table")

@@ -1,3 +1,4 @@
+import { KnowledgeTabs } from "./KnowledgeTabs";
 import { moduleKnowledge } from "./bindingModuleTree";
 import { useAssociationManagement } from "./useAssociationManagement";
 import { graphRunActive, useGraphAutomatic } from "./graphAutomatic";
@@ -542,8 +543,7 @@ export default function Workspace({
   const deferDocuments = deferStorageCatalog || (compactView && !route.release && referenceSearch !== generation &&
     (!activeGraphPreview || !!activeGraphPreview.destination.release));
   const dashboardCatalog = catalog && !catalog.prototype_only ? catalog : draftShell;
-  const [associationPreference] = useState(() => localStorage.getItem("vks.studio.association-tab"));
-  const associationTab = route.reference_tab || associationPreference || "prototype";
+  const associationTab = route.reference_tab || "prototype";
   const onManagement = route.view === "links" && associationTab === "prototype";
   const managedDraft = onManagement && !route.release && !!route.analysis && catalog?.editable !== false;
   // The prototype projection is sufficient for listing, filtering and opening
@@ -2089,7 +2089,7 @@ export default function Workspace({
     }
     const existing = currentBindingForTarget(p.id, c.target);
     if (existing?.excluded) {
-      setAssistantError({ message: "此关联已被移除，自动关联不会恢复它；可在关联管理中恢复。" });
+      setAssistantError({ message: "此关联已被移除，自动关联不会恢复它；可在知识管理中恢复。" });
       return;
     }
     const previousExplanation = explanations.current.get(identity);
@@ -2741,7 +2741,7 @@ export default function Workspace({
   ) {
     if (!checkBindingsReady()) return;
     if (binding?.excluded) {
-      setNotice("此关联已被移除，请先在关联管理中恢复");
+      setNotice("此关联已被移除，请先在知识管理中恢复");
       return;
     }
     const destination = prototypePackages.find((pack) => pack.id === packageId);
@@ -3471,7 +3471,7 @@ export default function Workspace({
     navigate({
       ...materialsWorkspaceRoute(),
       view: nextView,
-      knowledge_tab: nextView === "knowledge-workbench" ? route.knowledge_tab || "library" : "",
+      knowledge_tab: nextView === "knowledge-workbench" ? route.knowledge_tab || "maintenance" : "",
       reference_tab: "", reference_document: "", reference_problem: "",
     }, false, { vksReturnKey: undefined });
   }
@@ -4140,11 +4140,6 @@ export default function Workspace({
       jump({ view: "prototypes" });
       return;
     }
-    if (destination === "graph-gaps") {
-      if (inDocuments) rememberReadingPosition();
-      openGraphGapManagement();
-      return;
-    }
     if (destination === "links" && inGraphManagement) {
       navigate({ view: "links", reference_tab: "prototype", reference_document: "", reference_problem: "" });
       return;
@@ -4212,7 +4207,7 @@ export default function Workspace({
     const resume = lastReader.current?.key === readingScope ? lastReader.current.location : undefined;
     navigate({
       view: destination,
-      ...(destination === "knowledge-workbench" && { knowledge_tab: "library" }),
+      ...(destination === "links" && { reference_tab: "prototype", reference_document: "", reference_problem: "" }),
       ...(destination === "documents" && !inDocuments && !route.doc && !route.book && resume &&
         (!resume.doc || catalog?.documents.some(doc => doc.revision_id === resume.doc)) && resume),
     }, false, inBusinessGraph || inGraphLanding ? { vksReturnKey: undefined } : {});
@@ -4319,7 +4314,7 @@ export default function Workspace({
           <span className="context-badge">
             {currentView === "prototype"
               ? p?.name || "交互原型"
-              : inPrototypeDirectory ? "原型" : inKnowledgeWorkbench ? "知识工作台"
+              : inPrototypeDirectory ? "原型" : inKnowledgeWorkbench ? "知识管理"
               : inBusinessGraph || inGraphLanding ? "图谱" : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
@@ -4328,7 +4323,7 @@ export default function Workspace({
                     ? "资料管理"
                     : currentView === "projects"
                       ? "项目中心"
-                      : "关联管理"}
+                      : "知识管理"}
           </span>
           <ChevronRight size={13} />
           <span>
@@ -4559,7 +4554,7 @@ export default function Workspace({
             ))}
           </select>
         </div>
-        <StudioProjectNav current={inBusinessGraph ? "business-graphs" : inPrototypeDirectory ? "prototype" : inGraphManagement ? "graph-gaps" : currentView}
+        <StudioProjectNav current={inBusinessGraph ? "business-graphs" : inPrototypeDirectory ? "prototype" : inKnowledgeWorkbench ? "links" : currentView}
           hasProject={!!route.project}
           onNavigate={openProjectDestination} />
         <div className="top-actions">
@@ -4887,45 +4882,58 @@ export default function Workspace({
               onOpenGraph={!originalBook ? () => setReferenceGraph(referenceGraphKey) : undefined} />
           </Panel>
         )}
-        {workbench && (
-          <div hidden={!visibleWorkbench}>
-            <Panel key={workbench.key}>
-              <KnowledgeWorkbench
-                syncTarget={history.state?.vksSyncTarget}
-                openPackage={(pkg) => navigate({ view: "materials", release: "" }, false, {
-                  vksMaterialsPosition: {
-                    tab: "current", category: pkg.kind, status: "active", search: pkg.name, pages: 1, scroll: 0,
-                  },
-                })}
-                projectId={workbench.project}
-                scope={workbench.scope}
-                tab={workbench.tab}
-                selectionVersion={workbench.catalog.selection_version}
-                editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
-                documents={workbench.catalog.documents}
-                blockedReason={associationBlocked || undefined}
-                onOpenDraft={() => openWorkingDraft("knowledge-workbench")}
-                onTab={(tab) => navigate({ knowledge_tab: tab })}
-                onOpen={(target, exact, versioned) => {
-                  if (!visibleWorkbench) return;
-                  if (versioned && exact.release_id) {
-                    openFixedVersion(exact.release_id, target.document_id);
-                    return;
-                  }
-                  setRetainedWorkbench({
-                    ...visibleWorkbench,
-                    focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-                    scroll: workbenchHost.current?.scrollTop || 0,
-                  });
-                  navigate({
-                    view: "documents", doc: target.document_revision_id, section: target.section_revision_id || "",
-                    release: exact.release_id || "", analysis: exact.analysis_set_id || "", reader: "standard",
-                  }, false, { vksReferenceOrigin: true, vksKnowledgeReturn: "返回知识工作台" });
-                }}
-                onSaved={refreshReferenceWorkspace}
-              />
-            </Panel>
-          </div>
+        {(currentView === "links" || inKnowledgeWorkbench || workbench) && (
+          <KnowledgeTabs key={workspaceReferenceKey} project={route.project}
+            analysis={!route.release && workbenchCatalog?.editable && !associationBlocked ? route.analysis : ""}
+            selected={inKnowledgeWorkbench ? route.knowledge_tab || "maintenance" : currentView === "links" ? associationTab : ""}
+            onSelect={key => {
+              if (key === "maintenance" || key === "directory") {
+                navigate({ view: "knowledge-workbench", knowledge_tab: key });
+              } else {
+                navigate({ view: "links", reference_tab: key, reference_document: "", reference_problem: "",
+                  graph_tab: "", graph_run: "", graph_update: "" });
+              }
+            }}>
+            {workbench && (
+              <div hidden={!visibleWorkbench}>
+                <Panel key={workbench.key}>
+                  <KnowledgeWorkbench key={workbench.tab}
+                    syncTarget={history.state?.vksSyncTarget}
+                    openPackage={(pkg) => navigate({ view: "materials", release: "" }, false, {
+                      vksMaterialsPosition: {
+                        tab: "current", category: pkg.kind, status: "active", search: pkg.name, pages: 1, scroll: 0,
+                      },
+                    })}
+                    projectId={workbench.project}
+                    scope={workbench.scope}
+                    tab={workbench.tab}
+                    selectionVersion={workbench.catalog.selection_version}
+                    editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
+                    documents={workbench.catalog.documents}
+                    blockedReason={associationBlocked || undefined}
+                    onOpenDraft={() => openWorkingDraft("knowledge-workbench")}
+                    onOpen={(target, exact, versioned) => {
+                      if (!visibleWorkbench) return;
+                      if (versioned && exact.release_id) {
+                        openFixedVersion(exact.release_id, target.document_id);
+                        return;
+                      }
+                      setRetainedWorkbench({
+                        ...visibleWorkbench,
+                        focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                        scroll: workbenchHost.current?.scrollTop || 0,
+                      });
+                      navigate({
+                        view: "documents", doc: target.document_revision_id, section: target.section_revision_id || "",
+                        release: exact.release_id || "", analysis: exact.analysis_set_id || "", reader: "standard",
+                      }, false, { vksReferenceOrigin: true, vksKnowledgeReturn: "返回知识管理" });
+                    }}
+                    onSaved={refreshReferenceWorkspace}
+                  />
+                </Panel>
+              </div>
+            )}
+          </KnowledgeTabs>
         )}
         <Panel key={currentView}>
           {inMaterials && !route.analysis && (
@@ -5105,16 +5113,6 @@ export default function Workspace({
             />
           )}
         </Panel>
-        {currentView === "links" && (
-          <nav className="reference-management-nav" aria-label="关联管理分类">
-            {[["prototype", "原型关联"], ["graph-gaps", "图谱管理"], ["documents", "文档引用"], ["check", "引用检查"]].map(([key, label]) => (
-              <button key={key} type="button" aria-current={associationTab === key ? "page" : undefined} onClick={() => {
-                if (key !== "graph-gaps") localStorage.setItem("vks.studio.association-tab", key);
-                navigate({ reference_tab: key, reference_document: "", reference_problem: "", graph_tab: "", graph_run: "", graph_update: "" });
-              }}>{label}</button>
-            ))}
-          </nav>
-        )}
         {inGraphManagement && (
           <Panel>
             <GraphManagementPanel
@@ -5689,7 +5687,7 @@ export default function Workspace({
                     }}
                   >
                     <Link2 size={16} />
-                    关联管理
+                    知识管理
                     <ChevronRight size={15} />
                   </button>
                   <button

@@ -14,7 +14,7 @@ from tests.ui.test_frontend_browser import chromium_path
 materials = test_materials.materials
 
 
-def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_path, monkeypatch):
+def test_saved_filter_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_path, monkeypatch):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     png = BytesIO()
@@ -51,23 +51,11 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             content_type="image/png", body=png.getvalue(),
         ))
         login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
-        library = page.get_by_role("region", name="资料库查询")
-        expect(library.get_by_role("heading", name="资料库", exact=True)).to_be_visible()
-        library.get_by_role("textbox", name="搜索资料").fill("开票申请")
-        library.get_by_role("textbox", name="搜索资料").press("Enter")
-        expect(library.get_by_role("button", name="开票申请")).to_be_visible()
-        expect(library.get_by_role("button", name="保存规则")).to_have_count(0)
-
-        library.get_by_role("button", name="保存为新视图").click()
-        dialog = page.get_by_role("dialog", name="保存视图")
+        studio_menu_action(page, "知识管理").click()
+        from vks_api.knowledge_views import ViewWrite, save_view
         view_name = "开票资料视图" + "归档规则" * 20
-        dialog.get_by_label("名称").fill(view_name)
-        dialog.get_by_role("button", name="保存视图", exact=True).click()
-        expect(dialog).to_have_count(0)
-        expect(page.get_by_role("navigation", name="保存视图").get_by_role("button", name=view_name)).to_be_visible()
-
-        panel_nav = page.get_by_role("navigation", name="知识工作台功能")
+        save_view(service, owner, pid, ViewWrite(name=view_name, definition={"query": "开票申请"}), "seed-search-view")
+        panel_nav = page.get_by_role("navigation", name="知识管理分类")
         expect(panel_nav.get_by_role("button", name="证据检索")).to_have_count(0)
         page.get_by_role("button", name="搜索知识", exact=True).click()
         result = page.get_by_role("dialog", name="检索知识")
@@ -166,37 +154,3 @@ def test_saved_history_keeps_context_and_pages_past_fifty_references(materials, 
         assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [named["release_id"]]
         page.get_by_role("button", name="知识文档", exact=True).first.click()
         assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [named["release_id"]]
-
-
-def test_saved_view_opens_the_original_from_its_pinned_version(materials, tmp_path, monkeypatch):
-    from vks_api.knowledge_views import ViewWrite, save_view
-
-    web, service, owner, manager, projects = materials
-    pid, aid = projects[0]
-    service.catalogue_writes = True
-    install((service, owner, pid, aid, manager), {"audit.md": "# 验收规则\n\n保存在准确版本中的正文。"})
-    save_view(
-        service, owner, pid, ViewWrite(name="原文筛选", visibility="private", definition={"query": "验收规则"}),
-        "save-browser-view",
-    )
-    with (
-        native_studio(web.app, tmp_path, monkeypatch) as url,
-        sync_playwright() as playwright,
-        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
-    ):
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
-        page.get_by_role("navigation", name="保存视图").get_by_role("button", name="原文筛选").click()
-        page.get_by_text("视图管理", exact=True).click()
-        page.get_by_role("button", name="将视图保存到新快照", exact=True).click()
-        dialog = page.get_by_role("dialog", name="保存快照")
-        with page.expect_response(lambda response: response.url.endswith("/versions/workspace")) as pending:
-            dialog.get_by_role("button", name="创建保存版", exact=True).click()
-        saved = pending.value.json()["data"]
-        assert saved["storage_format"] == "state_root"
-        page.get_by_role("button", name="查看保存的视图", exact=True).click()
-        page.get_by_role("region", name="资料库查询").get_by_role("button", name="验收规则").click()
-        page.get_by_role("button", name="打开原文", exact=True).click()
-        expect(page.get_by_text("保存在准确版本中的正文。", exact=True)).to_be_visible()
-        assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [saved["release_id"]]

@@ -51,7 +51,7 @@ def test_management_pages_hide_assistants_and_preserve_document_and_prototype_dr
 
         def management_pages_have_no_assistant_or_empty_dock():
             for button, heading in (
-                ("资料管理", "原型与文档"), ("关联管理", "关联管理"), ("AI 设置", "AI 设置"), ("存储与备份", "存储与备份"),
+                ("资料管理", "原型与文档"), ("知识管理", "知识管理"), ("AI 设置", "AI 设置"), ("存储与备份", "存储与备份"),
             ):
                 studio_menu_action(page, button).click()
                 expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
@@ -79,7 +79,7 @@ def test_management_pages_hide_assistants_and_preserve_document_and_prototype_dr
             expect(document.locator("#fh-ai-question")).to_be_visible()
             expect(document.locator("#fh-ai-question")).to_have_value("文档页未发送草稿")
 
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.get_by_role("article", name="关联详情").get_by_role("button", name="打开原型", exact=True).click()
             original = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             expect(original.get_by_role("button", name="新增收费项", exact=True)).to_be_visible(timeout=15000)

@@ -47,7 +47,7 @@ def test_association_card_keeps_large_reading_area_and_one_scroll_owner(material
         )
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             card = page.get_by_role("article", name="关联详情", exact=True)
             expect(card.get_by_role("heading", name="模块00", exact=True)).to_be_visible()
             expect(page.locator(".binding-inventory-status")).to_be_empty()

@@ -886,7 +886,7 @@ function MaterialTasks({ project, prefix, analysis, data, busy, onAI, onAssociat
             await api(`/jobs/${running.id}/cancel?project_id=${project}`, mutation("POST", {}));
             setRefresh(value => value + 1);
           })}>停止迁移</button>}
-        <button type="button" onClick={onAssociations}>打开关联管理</button>
+        <button type="button" onClick={onAssociations}>打开知识管理</button>
         <button type="button" onClick={onAI}>模型与向量库</button>
       </div>
       <ReadState error={error} loading={!jobs && !error} empty={jobs?.length === 0 ? "暂无引用检查任务。" : undefined}
