@@ -21,17 +21,27 @@ def fragments(text):
     return {text[i:i + 8] for i in range(len(text) - 7)}
 
 
+def passage(name, content):
+    """Match parse_sections' stored ATX and Setext headings, preserving any preface."""
+    atx = re.match(r"^ {0,3}#{1,6}(?:[ \t]+[^\n]*)?(?:\n|$)", content)
+    if atx:
+        return content[atx.end():].strip()
+    title, sep, rest = content.partition("\n")
+    if sep and title.strip() == name.strip():
+        underline, _, body = rest.partition("\n")
+        if re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", underline):
+            return body.strip()
+    return content.strip()
+
+
 def successors(name, content, rows):
     """Match distinctive passages, including 1:N splits and N:1 merges within one document."""
-    original = fragments(content)
+    text = passage(name, content)
+    original = fragments(text)
     if len(original) < 24:
         # Short statements lack enough distinct windows. Require the same
         # unnumbered title and byte-identical nonempty body after the heading.
-        def body(text):
-            return re.sub(r"^#{1,6}[ \t]+[^\n]*(?:\n|$)", "", text).strip()
-
-        text = body(content)
-        exact = [r for r in rows if heading(r["name"]) == heading(name) and body(r["content"]) == text]
+        exact = [r for r in rows if heading(r["name"]) == heading(name) and passage(r["name"], r["content"]) == text]
         return exact if text and len(exact) == 1 else []
     # The old heading may now be an introduction, with the table rows
     # promoted to headings. Only include the intro when descendants match.
@@ -40,7 +50,7 @@ def successors(name, content, rows):
     matches = []
     counts = Counter()
     for row in rows:
-        terms = fragments(row["content"])
+        terms = fragments(passage(row["name"], row["content"]))
         common = terms & original
         if len(common) < 12:
             continue
@@ -53,6 +63,11 @@ def successors(name, content, rows):
     if not chosen or len(chosen) > 20:
         return []
     covered = set().union(*(common for _, common in chosen))
+    if len(chosen) > 1:
+        # A former table cell can become the title of a child. Count this
+        # evidence only after the body independently qualified for the split.
+        for row, _ in chosen:
+            covered.update(fragments(row["content"]) & original)
     if len(titles) == 1 and titles[0] not in [row for row, _ in chosen]:
         parent = titles[0]
         level = re.match(r"^(#{1,6})[ \t]", parent["content"])
@@ -64,17 +79,20 @@ def successors(name, content, rows):
                     break
                 descendants.append(row)
             if all(row in descendants for row, _ in chosen):
-                shared = fragments(parent["content"]) & original
-                if len(shared) >= 12:
+                intro = passage(parent["name"], parent["content"])
+                if intro:
+                    # Preserve a unique split introduction (including a short
+                    # table header), but never credit its title as old prose.
+                    shared = fragments(intro) & original
                     chosen.insert(0, (parent, shared))
                     covered.update(shared)
     # Count windows that cross a split only if the exact original sequence
     # is recovered by joining the current bodies in their document order.
     if len(chosen) > 1:
-        joined = "".join(re.sub(r"^#{1,6}[ \t]+[^\n]*\n", "", row["content"]) for row, _ in chosen)
+        joined = "".join(passage(row["name"], row["content"]) for row, _ in chosen)
         covered.update(fragments(joined) & original)
     same_title = any(heading(row["name"]) == normalized for row, _ in chosen)
-    if len(covered) < (.90 if same_title else .95) * len(original):
+    if len(chosen) > 20 or len(covered) < (.90 if same_title else .95) * len(original):
         return []
     return [row for row, _ in chosen]
 

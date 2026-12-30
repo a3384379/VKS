@@ -118,3 +118,19 @@ def test_short_rules_must_match_in_full():
     assert successors("2.1 退回", "### 2.1 退回\n\n禁止销毁。", [candidate]) == [candidate]
     assert not successors("退回", "## 退回\n\n允许销毁。", [candidate])
     assert not successors("退回", "## 退回\n", [chapter("退回", "")])
+
+
+def test_renamed_split_uses_stored_markdown_body_without_heading():
+    from vks_api.documents import parse_sections
+
+    rows = [chapter("入库", A), chapter("出库", B)]
+    for title in ("## 历史工作流", "历史工作流\n==========", "   ### 历史工作流"):
+        [prior] = parse_sections(f"{title}\n\n{A}{B}", "fallback")
+        assert successors(prior["title"], prior["content"], rows) == rows
+        assert not successors(prior["title"], prior["content"], rows[:1])
+
+
+def test_split_keeps_short_parent_introduction_without_crediting_heading_as_prose():
+    rows = [chapter("出入库流程", "**操作 · 条件**"), chapter("入库", A, level=3), chapter("出库", B, level=3)]
+    assert successors("1. 出入库流程", "## 1. 出入库流程\n\n" + A + B, rows) == rows
+    assert not successors("1. 出入库流程", "## 1. 出入库流程\n\n" + A + B, rows[:2])
