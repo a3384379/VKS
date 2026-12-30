@@ -281,7 +281,7 @@ function App() {
         <button className="primary" type="submit" disabled={signingIn}>
           打开交互工作台 <ArrowUpRight size={16} />
         </button>
-        <small>VKS {studioVersion} · 原型与知识工作台</small>
+        <small>VKS {studioVersion} · 原型与知识管理</small>
       </form>
     </main>
   );

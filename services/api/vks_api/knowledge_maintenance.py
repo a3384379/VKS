@@ -457,6 +457,27 @@ def reconcile_watches(service, s):
             if not pending_migration(s, rule.project_id, aid):
                 _resume_model(service, s, rule, latest, prior, version)
             continue
+        if (version == seen and prior.state == "succeeded"
+                and "references_checked" not in latest.checkpoint_json.get("totals", {})
+                and not latest.checkpoint_json.get("continuation")):
+            # An existing enabled watch may have finished before reference
+            # maintenance was available. Schedule once without requiring an edit.
+            from .document_reference_suggestions import SUPPORTED
+            from .models import DocumentReferenceIndex as Index
+
+            digest = sha(canonical(["reference_catchup", rule.id, rule.row_version, version]))
+            if (not pending_migration(s, rule.project_id, aid)
+                    and not s.scalar(select(KnowledgeOriginEvent.id).where(
+                        KnowledgeOriginEvent.input_sha256 == digest).limit(1))
+                    and s.scalar(select(Index.reference_id).where(
+                        Index.analysis_set_id == aid, Index.excluded.is_(False),
+                        Index.resolution_status.in_(SUPPORTED)).limit(1))):
+                s.add(KnowledgeOriginEvent(
+                    id=uid(), actor_id=rule.owner_id, project_id=rule.project_id, analysis_set_id=aid,
+                    kind="watch_catchup", processed=False, input_sha256=digest,
+                    inputs_json={"watch": rule.id, "selection_version": version, "policy_version": rule.row_version},
+                ))
+            continue
         if version <= seen or pending_migration(s, rule.project_id, aid):
             continue
         # Never turn a permission-filtered event or a self-write into a fresh trigger.

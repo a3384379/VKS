@@ -725,3 +725,25 @@
 .reference-dialog .search-modes { margin-bottom: 12px; flex-wrap: wrap; }
 .reference-dialog .search-modes button { padding-inline: 10px; }
 .reference-dialog .reference-choice-list { margin-top: 12px; max-height: min(45vh, 450px); }
+
+.reference-management-nav small::after {
+  content: attr(data-status);
+  display: inline-block;
+  margin-inline-start: 7px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--vks-hover);
+  color: var(--vks-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (max-width: 860px) {
+  .reference-management-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px;
+  }
+  .reference-management-nav button { white-space: normal; padding: 8px 2px; }
+  .reference-management-nav small { display: block; }
+  .reference-management-nav small::after { margin: 3px 0 0; }
+}

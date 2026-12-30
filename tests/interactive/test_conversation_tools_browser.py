@@ -86,7 +86,7 @@ def test_prompt_reassociate_chat_edit_followup_and_export_download(materials, tm
         page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.get_by_role("article", name="关联详情").get_by_role("button", name="编辑", exact=True).click()
             panel = page.get_by_role("complementary", name="知识助手")
             panel.get_by_role("button", name="取消", exact=True).click()
@@ -244,7 +244,7 @@ def test_new_target_reassociation_saves_and_is_visible_after_reload(materials, t
             expect(panel.get_by_role("alert")).to_have_count(0)
             assert len(calls) == 1
             page.reload()
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             expect(page.get_by_role("article", name="关联详情")).to_contain_text("重新关联的说明已经写入数据库。")
         finally:
             browser.close()

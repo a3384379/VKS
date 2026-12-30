@@ -7,7 +7,6 @@ import {
   ListTree,
   Network,
   PanelsTopLeft,
-  Waypoints,
 } from "lucide-react";
 import type { ProjectNavigationDestination } from "./StudioProjectNav";
 import type { GraphGapOverview, GraphResult } from "./businessGraph";
@@ -242,14 +241,7 @@ export default function ProjectDashboard({
           </button>
           <button onClick={() => onOpen("links")}>
             <Link2 size={17} />
-            关联管理<span>检查控件与文档的关联</span>
-          </button>
-          <button onClick={() => onOpen("graph-gaps")}>
-            <Waypoints size={17} />
-            图谱管理
-            <span>
-              {overview ? overview.gap_count + " 处资料缺口" : "查看构建情况"}
-            </span>
+            知识管理<span>{overview ? "图谱缺口 " + overview.gap_count + " 处" : "原型关联、图谱、维护与同步"}</span>
           </button>
           {graphs.phase === "failed" && (
             <button onClick={onRetry}>重新读取图谱统计</button>

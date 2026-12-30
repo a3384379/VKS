@@ -351,8 +351,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             switched_location = parse_qs(urlsplit(page.url).fragment)
             assert switched_location["analysis"] == [aid] and switched_location["graph"] == ["another-menu"]
             assert {"release", "scenario", "step", "edge"}.isdisjoint(switched_location)
-            studio_menu_action(page, "关联管理").click()
-            page.get_by_role("navigation", name="关联管理分类").get_by_role("button", name="图谱管理", exact=True).click()
+            studio_menu_action(page, "知识管理").click()
+            page.get_by_role("navigation", name="知识管理分类").get_by_role("button", name="图谱管理", exact=True).click()
             gap_panel = page.get_by_role("region", name="资料缺口", exact=True)
             gap_panel.get_by_role("button", name="试点菜单", exact=True).click()
             gap_panel.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
@@ -1109,7 +1109,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert parse_qs(urlsplit(page.url).fragment).get("release")
             page.reload()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
-            studio_menu_action(page, "知识工作台").click()
+            studio_menu_action(page, "知识管理").click()
+            page.get_by_role("navigation", name="知识管理分类").get_by_role("button", name="自动维护").click()
             expect(page.locator(".contextbar")).to_contain_text("当前工作草稿")
             expect(page).to_have_url(re.compile(rf"analysis={aid}(?:&|$)"))
             working = parse_qs(urlsplit(page.url).fragment)
@@ -1119,7 +1120,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             # reader explicitly returns to the working draft.
             page.goto(url + "/?archive=explicit#" + urlencode(direct_saved_graph))
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
-            studio_menu_action(page, "知识工作台").click()
+            studio_menu_action(page, "知识管理").click()
+            page.get_by_role("navigation", name="知识管理分类").get_by_role("button", name="自动维护").click()
             expect(page.locator(".contextbar")).to_contain_text("固定保存版")
             assert parse_qs(urlsplit(page.url).fragment)["release"] == [release_id]
             page.set_viewport_size({"width": 390, "height": 840})

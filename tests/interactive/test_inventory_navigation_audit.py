@@ -57,7 +57,7 @@ def test_three_route_pipeline_survives_navigation_and_refresh_without_duplicate_
 
             page.on("request", observe)
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             with page.expect_response(
                 lambda response: (
                     response.request.method == "PUT"
@@ -82,7 +82,7 @@ def test_three_route_pipeline_survives_navigation_and_refresh_without_duplicate_
             page.get_by_role("region", name="手册阅读总览").get_by_role("button", name="开始阅读").click()
             expect(page.locator(".document-reader").get_by_role("heading", name="收费项", level=1, exact=True)).to_be_visible()
             studio_menu_action(page, "AI 设置").click()
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             returned = page.request.get(endpoint).json()["data"]["run"]
             assert returned["id"] == before["id"] and returned["pages_completed"] >= before["pages_completed"]
             assert returned["pages_completed"] < 3, (
@@ -142,7 +142,7 @@ def test_partial_pipeline_refresh_keeps_failures_and_only_admits_captured_page_c
                 ),
             )
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             browser_inventory.start_legacy_pipeline(page, service, owner, pid, aid)
             saved = page.get_by_label("已保存的预扫描进度", exact=True)
             expect(saved.get_by_text("预扫描部分完成", exact=True)).to_be_visible(timeout=20000)
@@ -210,7 +210,7 @@ def test_three_parallel_workers_have_distinct_storage_origins_and_stop_before_la
             )
             login(page, url, pid, aid)
             page.evaluate("localStorage.setItem('audit-worker-isolation','USER')")
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             browser_inventory.start_legacy_pipeline(page, service, owner, pid, aid)
             frames = page.locator('iframe[title="预扫描原型"]')
             expect(frames).to_have_count(3)

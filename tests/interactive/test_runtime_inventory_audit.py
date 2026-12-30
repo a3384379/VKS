@@ -35,7 +35,7 @@ def test_scanning_current_single_html_never_invokes_source_named_navigation_api(
                 "window.businessClicks=0;addEventListener('message',event=>{if(event.data?.type==='fixture.business-clicked')businessClicks++});localStorage.setItem('vks.studio.auto-associate','off')"
             )
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.get_by_role("button", name="扫描页面变更", exact=True).click()
             expect(page.get_by_label("动态原型预扫描", exact=True)).to_be_visible()
             page.wait_for_function("!document.querySelector('[aria-label=\"动态原型预扫描\"]')", timeout=18000)
@@ -67,7 +67,7 @@ def test_ambiguous_child_frame_identities_are_never_reported_as_complete(materia
                 ),
             )
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.get_by_role("button", name="扫描页面变更", exact=True).click()
             expect(page.get_by_label("动态原型预扫描", exact=True)).to_be_visible()
             page.wait_for_function("!document.querySelector('[aria-label=\"动态原型预扫描\"]')", timeout=18000)
@@ -106,7 +106,7 @@ def test_prescan_has_separate_persistent_origin_and_blocks_source_network(materi
             original = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             expect(original.get_by_role("heading", name="Storage default page", exact=True)).to_be_visible()
             original.locator("body").evaluate("() => localStorage.setItem('inventory-marker','CURRENT_USER_SETTING')")
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.get_by_role("button", name="扫描页面变更", exact=True).click()
             expect(page.get_by_label("动态原型预扫描", exact=True)).to_be_visible()
             page.wait_for_function("!document.querySelector('[aria-label=\"动态原型预扫描\"]')", timeout=18000)

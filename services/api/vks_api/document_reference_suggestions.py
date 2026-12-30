@@ -88,7 +88,7 @@ def _body(config, item, candidates):
             "max_completion_tokens": config["max_output_tokens"]}
 
 
-def suggest_reference(service, actor, pid, page):
+def suggest_reference(service, actor, pid, page, *, maintenance=None):
     items = page["items"]
     if len(items) != 1 or items[0]["excluded"] or items[0]["resolution_status"] not in SUPPORTED:
         raise DomainError("VKS_STATE_CONFLICT", "当前引用已更新或不适用 AI 匹配，请重新检查", 409)
@@ -107,7 +107,7 @@ def suggest_reference(service, actor, pid, page):
 
     with reading.db() as s:
         analysis = verify(s)
-        initial = gap_model_config(service, actor, pid, session=s)
+        initial = gap_model_config(service, actor, pid, session=s, background=maintenance is not None)
         sources = {item["source_document_revision_id"], item.get("source_section_revision_id")} - {None}
         source_rows = reading.revision_rows(s, sources)
         if len(source_rows) != len(sources) or not all(_may_send(s, service, actor, pid, row, initial) for row in source_rows):
@@ -137,7 +137,7 @@ def suggest_reference(service, actor, pid, page):
     if not targets:
         return {"target": None, "reason": "没有找到依据充分的候选目标，请手动选择目标。"}
 
-    config = {**initial, "max_output_tokens": min(initial["max_output_tokens"], 500)}
+    config = {**initial, "max_output_tokens": min(initial["max_output_tokens"], 1600 if maintenance else 500)}
     while candidates:
         body = _body(config, item, candidates)
         input_tokens = request_input_tokens(body)
@@ -151,7 +151,9 @@ def suggest_reference(service, actor, pid, page):
     def revalidate():
         with reading.db() as s:
             verify(s)
-            if gap_model_config(service, actor, pid, session=s) != initial:
+            if maintenance:
+                maintenance._validate_job(s)
+            if gap_model_config(service, actor, pid, session=s, background=maintenance is not None) != initial:
                 raise DomainError("VKS_VERSION_CONFLICT", "AI 设置已更新，请重新匹配", 412)
             ids = sources | {rid for target in targets for rid in
                              (target["document_revision_id"], target["section_revision_id"]) if rid}
@@ -160,6 +162,8 @@ def suggest_reference(service, actor, pid, page):
                 raise DomainError("VKS_FORBIDDEN", "匹配资料的访问范围已更新，请重新检查", 403)
 
     ai = ai_gateway.AiService(service)
+    if maintenance:
+        revalidate()
     usage_id = ai.reserve(actor, pid, config, input_tokens, purpose="association")
     tokens, sent = (0, 0), False
     try:
@@ -167,6 +171,9 @@ def suggest_reference(service, actor, pid, page):
         sent, tokens = True, (None, None)
         response = ai_gateway.request_model(config, body)
         tokens = usage(response)
+        if maintenance:
+            metrics = maintenance.metrics
+            metrics["reference_tokens"] = metrics.get("reference_tokens", 0) + sum(tokens)
         if tokens[1] > config["max_output_tokens"]:
             raise DomainError("VKS_LIMIT_EXCEEDED", "模型回复超出匹配预算", 422)
         decision = Decision.model_validate(structured_model_data(config["protocol"], response))

@@ -1037,6 +1037,9 @@ class MaintenanceExecutor:
             for name, value in self.metrics.items():
                 totals[name] = totals.get(name, 0) + value
             checkpoint["totals"] = totals
+            if count := checkpoint.get("reference_writes"):
+                totals["references_fixed"] = totals.get("references_fixed", 0) + count
+                totals["references_pending"] = max(0, totals.get("references_pending", 0) - count)
             checkpoint["new_revision_ids"] = applied
             checkpoint["current_selection_version"] = result["current_selection_version"]
             checkpoint["steps"] = [*checkpoint.get("steps", []), _step("apply_changes")]
@@ -1120,6 +1123,11 @@ class MaintenanceExecutor:
                 return
             if checkpoint.get("pending_snapshot") and not checkpoint.get("release_id"):
                 save_prototypes(self.service, s, actor, run, checkpoint, expected, _step)
+            if "reference_ms" in self.metrics:
+                totals = dict(checkpoint.get("totals", {}))
+                for name in ("reference_ms", "reference_tokens"):
+                    totals[name] = totals.get(name, 0) + self.metrics.pop(name, 0)
+                checkpoint["totals"] = totals
             # A timeout or a dropped response does not prove non-submission.
             if (self.last_claim and error.retryable and job.attempt <= 3
                     and isinstance(error, ModelNotSent)):
@@ -1158,6 +1166,16 @@ class MaintenanceExecutor:
                 from .prototype_semantics import review
 
                 self._change(partial(self._repair_graphs, semantic=review(self, pid, aid)))
+            if (not existing and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id
+                    and (event.kind != "ai_continue" or event.inputs_json.get("references_first"))):
+                from .knowledge_reference_review import review_references
+
+                plan, more = self._timed("reference_ms", review_references, self, actor, pid, aid, origin,
+                                         event, config, _step)
+                if plan:
+                    return self._apply(plan, actor, pid, config, origin, aid=aid, selection_hash=None, view={})
+                if more:
+                    return self._complete(state="completed")
             # Start with prototype gaps so a large graph backlog cannot starve them.
             if (not existing and row.rule_id == identity(pid, aid, actor.id)
                     and (event.kind != "ai_continue" or event.inputs_json.get("prototype_first"))):

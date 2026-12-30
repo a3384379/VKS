@@ -25,7 +25,7 @@ def test_association_list_detail_search_remove_restore_and_reveal(materials, tmp
             login(page, url, pid, aid)
             reads = []
             page.on("request", lambda req: reads.append(req.url) if req.method == "GET" else None)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             row = page.get_by_role("button", name="查看关联详情：新增收费项说明", exact=True)
             expect(row).to_be_visible()
             detail = page.get_by_role("article", name="关联详情")
@@ -163,8 +163,8 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
         page.route("**/associations/batch?*", batch)
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
-            panel = page.get_by_role("region", name="关联管理", exact=True)
+            studio_menu_action(page, "知识管理").click()
+            panel = page.get_by_role("region", name="知识管理", exact=True)
             nav = panel.get_by_role("navigation", name="关联列表分页")
             rows = panel.locator(".binding-table tbody tr")
             detail = panel.get_by_role("article", name="关联详情")
@@ -283,7 +283,7 @@ def test_result_totals_jump_and_global_search_with_status_filter(materials, tmp_
         page.route("**/associations/batch/items?*", items)
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             page.locator(".batch-task-details > summary").click()
             page.get_by_text("查看逐项结果", exact=True).click()
             nav = page.get_by_role("navigation", name="逐项结果分页", exact=True)
@@ -389,7 +389,7 @@ def test_module_tree_parent_feature_search_keyboard_and_mobile(materials, tmp_pa
         page.route("**/associations/inventory?*", inventory)
         try:
             login(page, url, pid, aid)
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             caption = page.locator(".binding-list-caption")
             expect(caption).to_contain_text("共 6 项")
             trigger = page.get_by_role("button", name="筛选关联模块", exact=True)
@@ -558,7 +558,7 @@ def test_detached_document_draft_can_switch_to_binding_edit_and_return(materials
             popup.on("pageerror", lambda error: errors.append(str(error)))
             detached_document = popup.frame_locator('iframe[title="知识手册 AI 助手"]')
             expect(detached_document.locator("#fh-ai-question")).to_have_value("保持未发送的文档草稿")
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             expect(page.get_by_role("button", name="打开知识助手", exact=True)).to_have_count(0)
             detail = page.get_by_role("article", name="关联详情")
             detail.get_by_role("button", name="编辑", exact=True).click()

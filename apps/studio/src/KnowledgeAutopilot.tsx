@@ -1,3 +1,4 @@
+import { useWatchBadge } from "./KnowledgeTabs";
 import { EvidenceExcerpt } from "./SourceExcerpt";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
@@ -167,7 +168,7 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
     return () => c.abort();
   }, [open, task?.id, endpoint, cursor, revision, tick]);
   if (!task || task.count === 1 && !busy(run) && !task.totals.checked_bindings
-      && !task.totals.pending_graph_sources && !task.totals.pending_snapshot && !task.totals.prototype_checked) return <Activity run={run} select={select}/>;
+      && task.totals.references_checked == null && !task.totals.pending_graph_sources && !task.totals.pending_snapshot && !task.totals.prototype_checked) return <Activity run={run} select={select}/>;
   const warning = task.attention || attention(run);
   const counts = [["refresh_citation","更新引用"], ["refresh_pointer","更新章节指引"], ["inspect_prototype","核对界面"], ["supplement_binding","补充依据"],
     ["refresh_binding","修复关联"], ["save_explanation","生成讲解"], ["repair_graph_effect","修复图谱"], ["retire_binding","归档入口"],
@@ -183,7 +184,7 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
     lecture_tokens = 0, unsaved_tokens = 0} = task.totals;
   const phases = Object.entries({
     prototype_ms: "原型", checkpoint_ms: "保存版本", discovery_ms: "查找问题", graph_ms: "图谱评估",
-    document_ms: "文档", dispatch_ms: "批间等待",
+    document_ms: "文档", reference_ms: "文档引用", dispatch_ms: "批间等待",
   }).filter(([key]) => task.totals[key] > 0)
     .map(([key, label]) => label + " " + (task.totals[key] / 1000).toFixed(1) + " 秒");
   const total = task.totals.lectures;
@@ -199,6 +200,10 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
         <p>{triggerName(task.trigger)} · {counts.join(" · ") || outcome(run)}</p>
         {!busy(run) && checked_bindings > 0 && <small>已复核 {checked_bindings} 条关联 · {pending ? "待处理 " + pending : "关联、章节依据和讲解均有效"}</small>}
         {busy(run) && !!pending_snapshot && <small>已有草稿更新，待保存版本</small>}
+        {task.totals.references_checked != null && <small>
+          文档引用 · 已检查 {task.totals.references_checked.toLocaleString()} 条 · 已修复 {task.totals.references_fixed || 0} 条 · 未解析 {task.totals.references_pending || 0} 条 · 内容变化 {task.totals.references_changed || 0} 条
+          {!!task.totals.reference_tokens && <> · {task.totals.reference_tokens.toLocaleString()} Token</>}
+        </small>}
         {!!pending_graph_sources && <small>图谱有 {pending_graph_sources} 个问题待补依据，已保留原判断</small>}
         {binding_tokens + lecture_tokens > 0 && <small title="仅统计本任务中模型已返回用量的关联与讲解请求，包含重试">
           模型已报告用量 · 关联 {binding_tokens.toLocaleString()} · 讲解 {lecture_tokens.toLocaleString()} Token
@@ -276,6 +281,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
       .catch(e => { if (!c.signal.aborted) setDetailError(e.message); });
     return () => c.abort();
   }, [root, selected, detailTick]);
+  useWatchBadge(cursor ? undefined : info);
   const active = info?.recent.some(busy);
   useEffect(() => {
     const c = new AbortController();
@@ -362,7 +368,7 @@ function Overview({ projectId, analysis, onOpenChangeSet, onOpenSource, selectio
     return () => c.abort();
   }, [root, ids]);
   return <section aria-label="AI 知识维护" className="watch">
-    <header><div><h1>AI 知识维护</h1><p>核对业务依据，更新文档与讲解，归档已移除的原型入口。</p></div>
+    <header><div><h1>AI 知识维护</h1><p>自动检查文档引用、匹配失效目标，更新关联和讲解。</p></div>
       {active && !info?.enabled ? <button className="watch-primary" disabled={saving}
         onClick={() => command("pause")}>停止本轮检查</button> :
       <button className="watch-primary" disabled={!info || saving || active} onClick={() => command("check")}>

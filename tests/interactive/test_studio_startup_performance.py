@@ -137,7 +137,7 @@ def test_chosen_prototype_is_retained_after_leaving_view(materials, tmp_path, mo
             expect(page.locator('iframe[title="原 HTML 手册"]')).to_have_count(0)
             assert not any(f"/packages/{document['artifact_id']}/content" in request for request in requests)
             source.get_by_label("Default memo", exact=True).fill("Keep default entry state")
-            studio_menu_action(page, "关联管理").click()
+            studio_menu_action(page, "知识管理").click()
             expect(page.get_by_role("status").filter(has_text="正在加载关联…")).to_be_visible()
             expect(page.get_by_role("button", name="选择控件并关联知识", exact=True)).to_have_count(0)
             expect(page.get_by_label("知识标题", exact=True)).to_have_count(0)

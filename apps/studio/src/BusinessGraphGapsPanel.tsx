@@ -747,7 +747,7 @@ export default function BusinessGraphGapsPanel({
                 {canUpdate && dialog && onAssess && <button type="button" disabled={busy}
                   onClick={() => onAssess([])}>分析缺口</button>}
                 {onManage && (canUpdate || !dialog) && <button type="button" onClick={onManage}>
-                  {dialog ? "在关联管理分析缺口" : "查看当前分析"}
+                  {dialog ? "在知识管理分析缺口" : "查看当前分析"}
                 </button>}
                 {(overview.gap_count > 0 || overview.available_count < overview.module_count) && (
                   <GapPromptExport prepare={complete ? undefined : () => setExportRequested(true)} overview={overview} project={project} projectName={projectName} onStatus={setStatus} />

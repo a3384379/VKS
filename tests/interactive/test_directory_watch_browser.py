@@ -33,7 +33,7 @@ def test_materials_and_workbench_do_not_mount_legacy_collector(materials, tmp_pa
         studio_menu_action(page, "资料管理").click()
         expect(page.locator(".management-count")).to_contain_text("0 个已启用资料包")
         expect(page.get_by_role("region", name="本机目录同步")).to_have_count(0)
-        studio_menu_action(page, "知识工作台").click()
+        studio_menu_action(page, "知识管理").click()
         page.get_by_role("button", name="资料同步").click()
         panel = page.get_by_role("region", name="资料同步", exact=True)
         expect(panel.get_by_role("heading", name="先添加文档包")).to_be_visible()
@@ -59,7 +59,7 @@ def test_manual_material_sync_only_transmits_changed_file(materials, tmp_path, m
     ):
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
+        studio_menu_action(page, "知识管理").click()
         page.get_by_role("button", name="资料同步").click()
         panel = page.get_by_role("region", name="资料同步", exact=True)
         panel.get_by_text("添加来源").click()
@@ -117,7 +117,7 @@ def test_paired_browser_syncs_immediately_and_reschedules_without_repairing(mate
     ):
         page = browser.new_page(viewport={"width": 1366, "height": 900})
         login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
+        studio_menu_action(page, "知识管理").click()
         page.get_by_role("button", name="资料同步").click()
         panel = page.get_by_role("region", name="资料同步", exact=True)
         panel.get_by_text("添加来源").click()
@@ -127,7 +127,7 @@ def test_paired_browser_syncs_immediately_and_reschedules_without_repairing(mate
         panel.get_by_text("自动同步", exact=True).click()
         device = browser.new_page(viewport={"width": 1280, "height": 960}, timezone_id="UTC")
         login(device, url, pid, aid)
-        studio_menu_action(device, "知识工作台").click()
+        studio_menu_action(device, "知识管理").click()
         device.get_by_role("button", name="资料同步").click()
         # Simulate the OS folder grant. The Site, API, database and timers are real.
         device.evaluate("""() => {
@@ -224,7 +224,7 @@ def test_directory_recovers_on_login_without_opening_sync_panel(materials, tmp_p
                 expect(page.get_by_role("button", name="阅读 Test", exact=True).first).to_be_visible(timeout=15000)
             page.bring_to_front()
             wait_for_paint(page)
-            studio_menu_action(page, "知识工作台").click()
+            studio_menu_action(page, "知识管理").click()
             sync_tab = page.get_by_role("button", name="资料同步", exact=True)
             expect(sync_tab).to_be_visible()
             wait_for_paint(page)
@@ -350,7 +350,7 @@ def test_bad_text_preflight_switch_handbook_and_cancel_upload(materials, tmp_pat
     ):
         page = browser.new_page(viewport={"width": 1366, "height": 900})
         login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
+        studio_menu_action(page, "知识管理").click()
         page.get_by_role("button", name="资料同步").click()
         panel = page.get_by_role("region", name="资料同步", exact=True)
         panel.get_by_text("添加来源").click()
@@ -453,7 +453,7 @@ def test_separate_html_sources_and_large_handbook(materials, tmp_path, monkeypat
     ):
         page = browser.new_page(viewport={"width": 1366, "height": 940})
         login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
+        studio_menu_action(page, "知识管理").click()
         page.get_by_role("button", name="资料同步").click()
         panel = page.get_by_role("region", name="资料同步", exact=True)
         kinds = panel.get_by_role("navigation", name="同步资料类型")
@@ -634,7 +634,7 @@ def test_handbook_only_sends_changed_text_and_refreshes_reader(materials, tmp_pa
           playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser):
         page = browser.new_page()
         login(page, url, pid, aid)
-        studio_menu_action(page, "知识工作台").click()
+        studio_menu_action(page, "知识管理").click()
         page.get_by_role("button", name="资料同步").click()
         panel = page.get_by_role("region", name="资料同步", exact=True)
         panel.get_by_text("添加来源").click()

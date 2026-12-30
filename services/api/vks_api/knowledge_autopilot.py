@@ -305,7 +305,7 @@ def next_window(run, inputs, checkpoint, version):
     """Yield between batches, backing off only on actual contention or failure."""
     cursor = sha(canonical([
         version, checkpoint.get("next_offset"), checkpoint.get("after_document"),
-        checkpoint.get("prototype_first"), checkpoint.get("prototype_tried"),
+        checkpoint.get("prototype_first"), checkpoint.get("prototype_tried"), checkpoint.get("reference_cursor"),
     ]))
     wrote = checkpoint.get("release_id") or checkpoint.get("new_revision_ids") or any(
         step["state"] == "completed" and step["action"] in {
@@ -354,6 +354,7 @@ def continue_when_idle(s, run, checkpoint):
         (not policy.enabled and not once)
         or (
             not checkpoint.get("next_offset")
+            and not checkpoint.get("reference_cursor")
             and not checkpoint.get("pending_review")
             and "after_document" not in checkpoint
             and not checkpoint.get("prototype_first")
@@ -391,6 +392,7 @@ def continue_when_idle(s, run, checkpoint):
                 "selection_version": analysis.selection_version,
                 **budget,
                 "previous_run": run.id,
+                **({"references_first": True, "prototype_first": True} if checkpoint.get("reference_cursor") else {}),
                 "once": bool(once and not policy.enabled),
                 "retry_attempt": checkpoint.get("retry_attempt", 0),
                 "refresh_sources": checkpoint.get("refresh_sources", False),

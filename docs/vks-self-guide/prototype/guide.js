@@ -65,17 +65,6 @@ const demo = {
     help: "来源是《资料与版本》的「导入和启用资料」章节。",
     run: () => "已显示模拟引用范围。请在外层 Studio 的文档页查看原文、修订与章节定位。",
   },
-  "library-filter": {
-    title: "模拟资料筛选",
-    help: "输入资料标题关键词，检查命中演示资料。",
-    field: "搜索资料",
-    value: "演示",
-    run: value => {
-      const titles = ["快速开始","资料与版本","原型与关联","文档阅读与引用","知识工作台","AI 与 MCP","维护与回归","演示业务","排查与维护边界","演示操作清单"];
-      const matches = titles.filter(title => title.includes(value));
-      return matches.length ? matches.map(title => "《"+title+"》").join("、") : "筛选结果为空。";
-    },
-  },
   "assistant-setup": {
     title: "项目模型未就绪",
     help: "这个模拟项目尚未启用回答来源。可以继续查看文档。",

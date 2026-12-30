@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Bot, ChevronDown, Database, FolderClosed, Layers, Library, Link2, ListTree, Plug, Waypoints } from "lucide-react";
+import { Bot, ChevronDown, Database, FolderClosed, Layers, Link2, ListTree, Plug } from "lucide-react";
 import "./StudioProjectNav.css";
 
 const primary = [
@@ -15,9 +15,7 @@ const groups = [
     items: [
       ["prototypes", "原型导览", ListTree],
       ["materials", "资料管理", FolderClosed],
-      ["links", "关联管理", Link2],
-      ["graph-gaps", "图谱管理", Waypoints],
-      ["knowledge-workbench", "知识工作台", Library],
+      ["links", "知识管理", Link2],
     ],
   },
   {
