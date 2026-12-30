@@ -45,7 +45,18 @@ def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None, unordere
         )
         if cutoff:
             query = query.where(Artifact.created_at <= cutoff)
-        for artifact in s.scalars(query.order_by(Artifact.created_at.desc(), Artifact.id.desc())):
+        artifacts = list(s.scalars(query.order_by(Artifact.created_at.desc(), Artifact.id.desc())))
+        # Prime only authorized catalogue rows. Keep strong references while
+        # read_original verifies each object's bytes and the artifact digest.
+        if len(batch) > 1 and s.info.get("vks_read_only"):
+            from .object_store import ObjectCatalog
+
+            keys = {a.object_key for a in artifacts if allow_artifact(a, caps, s)
+                    and (a.metadata_json.get("point_revision_id"), a.metadata_json.get("anchor_digest")) in by_anchor}
+            _catalogue = [row for group in chunks(keys) for row in s.scalars(
+                select(ObjectCatalog).where(ObjectCatalog.hash.in_(group))
+            )]
+        for artifact in artifacts:
             meta = artifact.metadata_json
             binding = by_anchor.get((meta.get("point_revision_id"), meta.get("anchor_digest")))
             if (

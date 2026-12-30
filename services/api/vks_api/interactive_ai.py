@@ -84,6 +84,8 @@ class ControlContext(Input):
 
 
 class AssistanceInput(Input):
+    # Server-only accumulator shared with a single target's citation correction.
+    _maintenance_usage: list[tuple[int, int]] | None = PrivateAttr(default=None)
     analysis_set_id: Ref | None = None
     release_id: Ref | None = None
     package_id: Ref
@@ -1644,6 +1646,65 @@ class InteractiveAssistant:
                     "context": form.context.model_copy(update={"section_title": query, "nearby_labels": []}),
                 }
             )
+        # Reject incomplete or inaccessible baselines before hybrid search.
+        # This also avoids an embedding request for an unrepairable target.
+        previous_preview = None
+        original_for_model = current
+        required_sections = set()
+        retained_formulas = None
+        recovered_details = []
+        current_sources = set()
+        revision_context = []
+        equivalent_inputs = {}
+        if guided:
+            with self.links.reader.reading.db() as s:
+                if current:
+                    inherited = {row["revision_id"] for row in current["sections"]}
+                    point = (
+                        s.get(Revision, current.get("point_revision_id")) if current.get("point_revision_id") else None
+                    )
+                    artifact = s.get(Artifact, point.artifact_id) if point else None
+                    if artifact:
+                        inherited.update(
+                            artifact.metadata_json.get("interactive_generation", {}).get("input_revision_ids", [])
+                        )
+                    authorized = {row["revision_id"]: row for row in chapters}
+                    direct = point.metadata_json.get("citation_revision_ids", []) if point else []
+                    inherited.update(direct)
+                    if inherited - authorized.keys():
+                        if not preview:
+                            failure("VKS_FORBIDDEN", "当前模型可用的资料不包含原关联的完整依据。", 403)
+                        original_for_model = None
+                    if direct and not current["excluded"]:
+                        _, _, selection, _ = self.links.reader.scope(
+                            s, actor, pid, form.analysis_set_id, form.release_id,
+                        )
+                        revision_context = self._revision_context(s, actor, pid, direct, selection, authorized)
+                        current_sources = {item["revision_id"] for item in revision_context}
+                        if form._maintenance and current["validity_status"] == "stale" and (
+                            {r["position"] for r in revision_context} != set(range(1, len(direct) + 1))
+                        ):
+                            raise DomainError("VKS_EVIDENCE_STALE", "原关联仍有无法定位的依据，保留旧稿等待资料更新",
+                                              422, details={"reason": "unresolved_baseline"})
+                        if [r["position"] for r in revision_context] != list(range(1, len(direct) + 1)):
+                            original_for_model = None
+                        elif original_for_model is None:
+                            equivalent_inputs = self._equivalent_inputs(
+                                s, actor, pid, form, artifact, inherited, selection, authorized,
+                            )
+                            if equivalent_inputs and not (inherited - authorized.keys() - equivalent_inputs.keys()):
+                                original_for_model = current
+                        if original_for_model is not None:
+                            original_for_model = {
+                                **current, "sections": [authorized[item["revision_id"]] for item in revision_context],
+                            }
+                if form.base_preview_id:
+                    stored_preview = self._read_reassociation_preview(s, actor, pid, form.base_preview_id)
+                    if set(stored_preview["generation"]["input_revision_ids"]) - {
+                        row["revision_id"] for row in chapters
+                    }:
+                        failure("VKS_VERSION_CONFLICT", "上一版预览的依据已不在当前资料中，请重新开始预览", 412)
+                    previous_preview = stored_preview["result"]
         fixed_sections = explaining and current and current["validity_status"] == "valid"
         recall_key = None
         reused = None
@@ -1696,62 +1757,7 @@ class InteractiveAssistant:
                 self.service, actor, pid, form.release_id, retrieval_form.context.section_title or form.target.label,
                 chapters, candidates,
             )
-        previous_preview = None
-        original_for_model = current
-        required_sections = set()
-        retained_formulas = None
-        recovered_details = []
-        current_sources = set()
-        revision_context = []
-        equivalent_inputs = {}
         if guided:
-            with self.links.reader.reading.db() as s:
-                if current:
-                    inherited = {row["revision_id"] for row in current["sections"]}
-                    point = (
-                        s.get(Revision, current.get("point_revision_id")) if current.get("point_revision_id") else None
-                    )
-                    artifact = s.get(Artifact, point.artifact_id) if point else None
-                    if artifact:
-                        inherited.update(
-                            artifact.metadata_json.get("interactive_generation", {}).get("input_revision_ids", [])
-                        )
-                    authorized = {row["revision_id"]: row for row in chapters}
-                    direct = point.metadata_json.get("citation_revision_ids", []) if point else []
-                    inherited.update(direct)
-                    if inherited - authorized.keys():
-                        if not preview:
-                            failure("VKS_FORBIDDEN", "当前模型可用的资料不包含原关联的完整依据。", 403)
-                        original_for_model = None
-                    if direct and not current["excluded"]:
-                        _, _, selection, _ = self.links.reader.scope(
-                            s, actor, pid, form.analysis_set_id, form.release_id,
-                        )
-                        revision_context = self._revision_context(s, actor, pid, direct, selection, authorized)
-                        current_sources = {item["revision_id"] for item in revision_context}
-                        if form._maintenance and current["validity_status"] == "stale" and (
-                            {r["position"] for r in revision_context} != set(range(1, len(direct) + 1))
-                        ):
-                            failure("VKS_EVIDENCE_STALE", "原关联仍有无法定位的依据，保留旧稿等待资料更新", 422)
-                        if [r["position"] for r in revision_context] != list(range(1, len(direct) + 1)):
-                            original_for_model = None
-                        elif original_for_model is None:
-                            equivalent_inputs = self._equivalent_inputs(
-                                s, actor, pid, form, artifact, inherited, selection, authorized,
-                            )
-                            if equivalent_inputs and not (inherited - authorized.keys() - equivalent_inputs.keys()):
-                                original_for_model = current
-                        if original_for_model is not None:
-                            original_for_model = {
-                                **current, "sections": [authorized[item["revision_id"]] for item in revision_context],
-                            }
-                if form.base_preview_id:
-                    stored_preview = self._read_reassociation_preview(s, actor, pid, form.base_preview_id)
-                    if set(stored_preview["generation"]["input_revision_ids"]) - {
-                        row["revision_id"] for row in chapters
-                    }:
-                        failure("VKS_VERSION_CONFLICT", "上一版预览的依据已不在当前资料中，请重新开始预览", 412)
-                    previous_preview = stored_preview["result"]
             recall = self.rag.store.settings(pid)
             index = self._index(corpus, chapters)
             formula_rows = []
@@ -1940,6 +1946,7 @@ class InteractiveAssistant:
                     ),
                 },
                 ensure_ascii=False,
+                separators=(",", ":") if form._maintenance_usage is not None else None,
             )
             schema = answer_schema(form, len(required_order))
             schema["properties"]["section_revision_ids"]["items"]["enum"] = [row["revision_id"] for row in rows]
@@ -2135,6 +2142,8 @@ class InteractiveAssistant:
             if type(it) is not int or type(ot) is not int or min(it, ot) < 0 or max(it, ot) > 1000000000:
                 failure("VKS_INVALID_INPUT", "模型未返回有效用量")
             input_tokens, output_tokens = it, ot
+            if form._maintenance_usage is not None:
+                form._maintenance_usage.append((it, ot))
 
             def validate_response():
                 nonlocal current, version

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from contextlib import nullcontext
 
 from sqlalchemy import select
@@ -82,6 +83,9 @@ class MaintenanceExecutor:
         self.job_id = job_id
         self.attempt = attempt
         self.last_claim = None
+        self.blocked_sources = set()
+        self.metrics = {}
+        self.local_steps = []
         self.review_budget_exhausted = False
 
     def _fence(self, s, *, lock=False):
@@ -117,6 +121,48 @@ class MaintenanceExecutor:
             result = fn(s, job, run, actor, config, checkpoint)
             run.checkpoint_json = checkpoint
             return result
+
+    def _graph_usage(self, tokens):
+        self.metrics["graph_tokens"] = self.metrics.get("graph_tokens", 0) + sum(tokens)
+
+    def _document_usage(self, tokens):
+        self.metrics["document_tokens"] = self.metrics.get("document_tokens", 0) + sum(tokens)
+
+    def _timed(self, name, fn, *args):
+        start = time.monotonic()
+        try:
+            return fn(*args)
+        finally:
+            self.metrics[name] = self.metrics.get(name, 0) + round((time.monotonic() - start) * 1000)
+            if name == "discovery_ms":
+                self.metrics[name] = max(0, self.metrics[name] - self.metrics.get("graph_ms", 0))
+
+    def _checkpoint_change(self, fn, *, sealing=False):
+        from .knowledge_autopilot import SNAPSHOT_INTERVAL
+        from .versioning.checkpoint import workspace_session
+
+        with self.reader.db() as s:
+            job, run, actor, _ = self._fence(s)
+            state = run.checkpoint_json
+            event = s.get(KnowledgeOriginEvent, run.event_id)
+            if event is None:
+                raise _missing()
+            inputs = event.inputs_json
+            calls = inputs.get("since_snapshot", inputs.get("window_calls", 0)) + state.get("model_calls", 0)
+            prepare = state.get("pending_snapshot") and (
+                sealing or calls >= SNAPSHOT_INTERVAL or state.get("retry_delay")
+            )
+            version = state.get("snapshot_version", job.input_json["expected_selection_version"])
+        if not prepare:
+            return self._change(fn)
+        payload = {"analysis_set_id": run.analysis_set_id, "expected_selection_version": version}
+        # Retain the job, lease, policy and version fences in the same transaction
+        # as the idempotent release and checkpoint. Concurrent commits discard preparation.
+        start = time.monotonic()
+        with workspace_session(self.service, actor, run.project_id, payload, "maintenance." + run.id) as writer:
+            if not sealing:
+                self.metrics["checkpoint_ms"] = round((time.monotonic() - start) * 1000)
+            return self._change(fn, writer)
 
     def _read_context(self):
         with self.reader.db() as s:
@@ -160,21 +206,13 @@ class MaintenanceExecutor:
             self.refresh_sources = auto and (
                 event.kind in {"source_imported", "documents_changed"} or event.inputs_json.get("refresh_sources", False)
             )
+            scan = auto and size and not graph_release and not gap_key and "reevaluate" in config.actions and "collect_evidence" in config.actions
+            # GapReview bounds a source-only read to 120 identities. The
+            # model budget is independent and remains unchanged.
+            limit = 120 if scan else size
             offset = window(s, run) if auto and not gap_key else 0
             if event.kind in {"source_imported", "documents_changed", "watch_catchup"}:
                 offset = 0
-            issues = list_issues(
-                self.service,
-                s,
-                actor,
-                pid,
-                None if graph_release else aid,
-                release_id=graph_release,
-                graph_key=graph_key,
-                gap_key=gap_key,
-                offset=offset,
-                limit=size + 1 if auto else max(1, size + config.limits.max_documents),
-            )
             if (
                 auto
                 and event.kind == "ai_continue"
@@ -182,13 +220,44 @@ class MaintenanceExecutor:
                      and not event.inputs_json.get("prototype_first")))
             ):
                 issues = []
+            else:
+                issues = list_issues(
+                    self.service,
+                    s,
+                    actor,
+                    pid,
+                    None if graph_release else aid,
+                    release_id=graph_release,
+                    graph_key=graph_key,
+                    gap_key=gap_key,
+                    offset=offset,
+                    limit=limit + 1 if auto else max(1, size + config.limits.max_documents),
+                )
             if auto and event.kind != "ai_continue" and offset and not issues:
-                issues = list_issues(self.service, s, actor, pid, aid, limit=size + 1)
+                issues = list_issues(self.service, s, actor, pid, aid, limit=limit + 1)
                 offset = 0
             self.batch_start = offset
-            next_offset = offset + size if auto and len(issues) > size else 0
+            take = size
+            if scan and issues:
+                self.blocked_sources = self._blocked_sources(s, actor, pid, aid, issues[:size])
+                if len(issues) > size and all((k, g.gap_id) in self.blocked_sources for _, k, g in issues[:size]):
+                    self.blocked_sources.update(self._blocked_sources(s, actor, pid, aid, issues[size:limit]))
+                # Extend only over a consecutive run of locally blocked gaps.
+                # An eligible question always retains its original model budget.
+                blocked = 0
+                for _, key, gap in issues[:limit]:
+                    if (key, gap.gap_id) not in self.blocked_sources:
+                        break
+                    blocked += 1
+                take = max(size, blocked)
+            next_offset = offset + take if auto and len(issues) > take else 0
             if auto:
-                issues = issues[:size]
+                issues = issues[:take]
+                if scan and len(issues) > size:
+                    self.local_steps = self._timed("graph_ms", self._local_review, s, actor, pid, aid, issues)
+                    if not self.local_steps:
+                        issues = issues[:size]
+                        next_offset = offset + size
             return (
                 pid,
                 aid,
@@ -203,6 +272,61 @@ class MaintenanceExecutor:
                 issues,
                 next_offset,
             )
+
+    def _local_review(self, s, actor, pid, aid, issues):
+        """Batch only negative decisions. Any usable receipt takes the normal path."""
+        from .assessment_inheritance import scoped_assessments
+        from .graph_review_dispatch import pending_for_graphs
+        from .graph_read_facts import read_facts
+
+        with read_facts(s, pid, actor=actor, aid=aid):
+            try:
+                subjects = [self._current_subject(s, actor, pid, aid, issue) for issue in issues]
+                prior = scoped_assessments(self.service, s, actor, pid, subjects, aid=aid)
+            except DomainError as error:
+                if error.code in WAIT_CODES:
+                    return []
+                raise
+            if any(row["origin"] == "external_agent" for row in prior.values()):
+                return []
+            pending = pending_for_graphs(s, pid, {key for _, key, _ in issues})
+            if None in pending:
+                return []
+            steps = []
+            for _, key, gap in issues:
+                held = any(sha(canonical([key, item])) in pending for item in (gap.gap_id, gap.key) if item)
+                steps.append(_step("reevaluate", "waiting_input",
+                                   code="REVIEW_DELIVERY_PENDING" if held else "GRAPH_SOURCE_PENDING"))
+            return steps
+
+    def _blocked_sources(self, s, actor, pid, aid, issues):
+        from .business_graphs import BusinessGraphService
+        from .graph_gap_review import GapReview, source_blockers
+
+        graphs = BusinessGraphService(self.service)
+        if not graphs._selected_graphs(s, actor, pid, None, aid):
+            return set()
+        try:
+            settings = gap_model_config(self.service, actor, pid, session=s, background=True)
+        except DomainError as error:
+            if error.code == "VKS_MODEL_NOT_CONFIGURED":
+                return set()
+            raise
+        groups = {}
+        for _, key, gap in issues:
+            if gap.gap_id:
+                groups.setdefault(key, []).append(gap.gap_id)
+        blocked = set()
+        for key, ids in groups.items():
+            form = GapReview(analysis_set_id=aid, graph_key=key, gap_ids=ids)
+            try:
+                blocked.update((key, gid) for gid in source_blockers(graphs, s, actor, pid, form, settings))
+            except DomainError as error:
+                # A gap may only exist in the selected historical release.
+                # In that case the normal per-question path is authoritative.
+                if error.code not in {"VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND"}:
+                    raise
+        return blocked
 
     def _targets(self, s, actor, pid, analysis, scope, selected, explicit, filtered, config):
         wants_refs = (
@@ -393,6 +517,9 @@ class MaintenanceExecutor:
             if any(sha(canonical([graph_key, key])) in pending for key in (gap.gap_id, gap.key) if key):
                 self._record_step(_step("reevaluate", "waiting_input", code="REVIEW_DELIVERY_PENDING"))
                 return None
+        if autonomous and (graph_key, gap.gap_id) in self.blocked_sources:
+            self._record_step(_step("reevaluate", "waiting_input", code="GRAPH_SOURCE_PENDING"))
+            return None
         prompt = f"{gap.question} {gap.missing_evidence}" if autonomous else gap.question
         request = EvidenceCollect(
             analysis_set_id=aid,
@@ -431,7 +558,15 @@ class MaintenanceExecutor:
                 return pack, checked, supporting, built
 
             with self.reader.db() as s:
-                pack, checked_gap, supporting, built = inputs(s, actor)
+                try:
+                    pack, checked_gap, supporting, built = inputs(s, actor)
+                except DomainError as error:
+                    if not autonomous or error.code != "VKS_EVIDENCE_STALE" or error.details.get("source_issue") not in (
+                        "outdated_reference", "unresolved_association", "note_only", "context_only",
+                    ):
+                        raise
+                    self._record_step(_step("reevaluate", "waiting_input", code="GRAPH_SOURCE_PENDING"))
+                    return None
                 from .graph_review_dispatch import billing_cursors
 
                 identity_key = checked_gap.gap_id or gap.key
@@ -536,6 +671,7 @@ class MaintenanceExecutor:
 
             decision = evaluate_gap_materials(
                 self.service, actor, pid, [material],
+                on_usage=self._graph_usage,
                 preflight=preflight,
                 on_dispatch=dispatches.append,
                 on_reserved=reserve,
@@ -755,10 +891,29 @@ class MaintenanceExecutor:
             origin=origin,
         )
 
-    def _documents_pending(self):
+    def _seal_prototypes(self, s, job, run, actor, config, checkpoint):
+        """Freeze completed work before unrelated graph/document failures can interrupt it."""
+        from .knowledge_prototype_review import save_prototypes
+
+        checkpoint["prototype_checked_version"] = job.input_json["expected_selection_version"]
+        if not checkpoint.get("pending_snapshot"):
+            return
+        analysis = s.get(Analysis, run.analysis_set_id, with_for_update=True)
+        expected = checkpoint.get("snapshot_version", job.input_json["expected_selection_version"])
+        self.service._version(analysis.selection_version, expected)
+        if analysis.state == "frozen" or not _event_access(
+            self.service, s, actor, run.project_id, s.get(KnowledgeOriginEvent, run.event_id)
+        ):
+            raise _missing()
+        save_prototypes(self.service, s, actor, run, checkpoint, expected, _step)
+        checkpoint["prototype_release_id"] = checkpoint["release_id"]
+
+    def _needs_prototype_pass(self, version):
         with self.reader.db() as s:
             _, run, _, _ = self._fence(s)
-            return "after_document" in run.checkpoint_json
+            state = run.checkpoint_json
+            return ("after_document" not in state and not state.get("prototype_first")
+                    and state.get("prototype_checked_version") != version)
 
     def _complete(self, *, state, code=None):
         def finish(s, job, run, actor, config, checkpoint, state=state):
@@ -793,12 +948,16 @@ class MaintenanceExecutor:
                                  and not checkpoint.get("snapshot_due"))
                         and state in ("completed", "waiting_input")):
                     from .knowledge_prototype_review import save_prototypes
-                    save_prototypes(self.service, s, actor, run, checkpoint,
-                                    checkpoint["covered_version"], _step)
+                    self._timed("checkpoint_ms", save_prototypes, self.service, s, actor, run, checkpoint,
+                                checkpoint["covered_version"], _step)
                 if checkpoint.get("release_id") and not checkpoint.get("prototype_first"):
                     checkpoint["pending_snapshot"] = False
                 totals = dict(checkpoint.get("totals", {}))
+                for name, value in self.metrics.items():
+                    totals[name] = totals.get(name, 0) + value
                 for step in checkpoint.get("steps", []):
+                    if step.get("code") == "GRAPH_SOURCE_PENDING":
+                        totals["pending_graph_sources"] = totals.get("pending_graph_sources", 0) + 1
                     if step["state"] == "completed":
                         action = step["action"]
                         totals[action] = totals.get(action, 0) + 1
@@ -819,12 +978,14 @@ class MaintenanceExecutor:
                 checkpoint["totals"] = totals
             return self._completion_result(run, checkpoint)
 
-        return self._change(finish)
+        return self._checkpoint_change(finish)
 
     @staticmethod
     def _completion_result(run, checkpoint):
         issues = []
-        if checkpoint["state"] in {"conflict", "waiting_input", "failed"}:
+        if checkpoint["state"] in {"conflict", "waiting_input", "failed"} or (
+            checkpoint.get("attention") and not checkpoint.get("continuation") and checkpoint["state"] == "completed"
+        ):
             steps = checkpoint.get("steps", [])
             code = steps[-1].get("code") if steps and steps[-1]["action"] == "maintenance" else None
             issues.append({"code": code or "VKS_MAINTENANCE_INCOMPLETE"})
@@ -870,6 +1031,12 @@ class MaintenanceExecutor:
         def record(s, job, run, principal, policy, checkpoint):
             if "current_selection_version" in checkpoint:
                 return
+            # A graph scan can park this job before the final snapshot.
+            # Persist already incurred costs with the apply receipt exactly once.
+            totals = dict(checkpoint.get("totals", {}))
+            for name, value in self.metrics.items():
+                totals[name] = totals.get(name, 0) + value
+            checkpoint["totals"] = totals
             checkpoint["new_revision_ids"] = applied
             checkpoint["current_selection_version"] = result["current_selection_version"]
             checkpoint["steps"] = [*checkpoint.get("steps", []), _step("apply_changes")]
@@ -877,11 +1044,14 @@ class MaintenanceExecutor:
                 checkpoint["steps"].append(_step("acknowledge_handled_references"))
 
         self._change(record)
+        self.metrics.clear()
         if "save_snapshot" in config.actions and applied:
             from .materials import MaterialService, SaveMaterialVersion
 
             def snapshot(s, job, run, principal, policy, checkpoint):
-                if checkpoint.get("release_id") and checkpoint.get("release_id") != checkpoint.get("graph_release_id"):
+                if checkpoint.get("release_id") and checkpoint["release_id"] not in (
+                    checkpoint.get("graph_release_id"), checkpoint.get("prototype_release_id"),
+                ):
                     return
                 release = MaterialService(service).save_workspace_version(
                     principal,
@@ -893,13 +1063,23 @@ class MaintenanceExecutor:
                         name="自动维护 · " + config.name,
                         expected_selection_version=result["current_selection_version"],
                     ),
-                    "maintenance." + run.id,
+                    ("maintenance-doc." if checkpoint.get("prototype_release_id") else "maintenance.") + run.id,
                     session=s,
                 )
                 checkpoint["release_id"] = release["id"]
                 checkpoint["steps"] = [*checkpoint.get("steps", []), _step("save_snapshot")]
 
-            self._change(snapshot)
+            from .versioning.checkpoint import workspace_session
+
+            def save_document_version():
+                payload = {"analysis_set_id": aid, "expected_selection_version": result["current_selection_version"]}
+                with self.reader.db() as reader:
+                    _, current_run, principal, _ = self._fence(reader)
+                    prefix = "maintenance-doc." if current_run.checkpoint_json.get("prototype_release_id") else "maintenance."
+                with workspace_session(service, principal, pid, payload, prefix + current_run.id) as writer:
+                    self._change(snapshot, writer)
+
+            self._timed("checkpoint_ms", save_document_version)
         return self._complete(state="completed")
 
     def _repair_graphs(self, s, job, run, actor, config, checkpoint, *, semantic=None):
@@ -987,7 +1167,7 @@ class MaintenanceExecutor:
                     _job, _, _, _ = self._fence(s)
                     version = s.get(Analysis, aid).selection_version
                     self.service._version(version, _job.input_json["expected_selection_version"])
-                if maintain_prototype(self, actor, pid, aid, version, _step):
+                if self._timed("prototype_ms", maintain_prototype, self, actor, pid, aid, version, _step):
                     self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
                     return self._complete(state="completed")
                 with self.reader.db() as s:
@@ -996,6 +1176,7 @@ class MaintenanceExecutor:
                 if continuing:
                     self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
                     return self._complete(state="waiting_input")
+                self._timed("checkpoint_ms", lambda: self._checkpoint_change(self._seal_prototypes, sealing=True))
             if existing:
                 plan = ChangeSetService(self.service).read(actor, pid, existing)
                 return self._apply(
@@ -1009,7 +1190,7 @@ class MaintenanceExecutor:
                     view=checkpoint["view"],
                 )
             pid, aid, actor, config, scope, view, view_hash, origin, targets, changed, issues, offset = (
-                self._read_context()
+                self._timed("discovery_ms", self._read_context)
             )
             auto = origin["rule_id"] == identity(pid, aid, actor.id)
             if auto:
@@ -1023,9 +1204,14 @@ class MaintenanceExecutor:
                 return self._complete(state="waiting_input", code="NO_VISIBLE_GRAPH_ISSUE")
             decisions = []
             conflicting = False
-            for position, issue in enumerate(issues):
+            if self.local_steps:
+                def record_local(s, job, run, principal, policy, state):
+                    self.service._version(s.get(Analysis, aid).selection_version, scope["selection_version"])
+                    state["steps"] = [*state.get("steps", []), *self.local_steps]
+                self._change(record_local)
+            for position, issue in enumerate(() if self.local_steps else issues):
                 try:
-                    assessment = self._assessment(pid, aid, actor, config, scope, view, origin, issue)
+                    assessment = self._timed("graph_ms", self._assessment, pid, aid, actor, config, scope, view, origin, issue)
                 except ReplyRejected:
                     if not auto:
                         raise
@@ -1058,12 +1244,9 @@ class MaintenanceExecutor:
             if plan is None and auto and not offset and not self.review_budget_exhausted:
                 from .knowledge_document_review import document_plan
 
-                with self.reader.db() as s:
-                    _, row, _, _ = self._fence(s)
-                    followup = s.get(KnowledgeOriginEvent, row.event_id).inputs_json.get("prototype_tried")
-                if not followup:
-                    plan = document_plan(self, actor, pid, aid, scope, view, origin, _markdown_text, _step)
-                if not plan and not self._documents_pending() and not event.inputs_json.get("prototype_first"):
+                if not event.inputs_json.get("prototype_tried") or event.inputs_json.get("prototype_first"):
+                    plan = self._timed("document_ms", document_plan, self, actor, pid, aid, scope, view, origin, _markdown_text, _step)
+                if not plan and self._needs_prototype_pass(scope["selection_version"]):
                     from .knowledge_prototype_review import maintain_prototype
 
                     if maintain_prototype(self, actor, pid, aid, scope["selection_version"], _step):

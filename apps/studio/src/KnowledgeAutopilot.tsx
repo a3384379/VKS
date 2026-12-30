@@ -20,6 +20,7 @@ const labels: Record<string, string> = {
 };
 const causes: Record<string, string> = {
   ...reviewMessages,
+  GRAPH_SOURCE_PENDING: "当前原文不足以核实图谱依据，已保留原判断并继续检查其他问题",
   EXPLANATION_REUSED: "其他任务已保存当前关联的讲解，已直接沿用",
   MODEL_BACKOFF: "模型暂时繁忙，已安排延迟重试。",
   VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",
@@ -165,7 +166,8 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
       .catch(e => { if (!c.signal.aborted) fail(e.message); });
     return () => c.abort();
   }, [open, task?.id, endpoint, cursor, revision, tick]);
-  if (!task || task.count === 1 && !busy(run) && !task.totals.checked_bindings) return <Activity run={run} select={select}/>;
+  if (!task || task.count === 1 && !busy(run) && !task.totals.checked_bindings
+      && !task.totals.pending_graph_sources && !task.totals.pending_snapshot && !task.totals.prototype_checked) return <Activity run={run} select={select}/>;
   const warning = task.attention || attention(run);
   const counts = [["refresh_citation","更新引用"], ["refresh_pointer","更新章节指引"], ["inspect_prototype","核对界面"], ["supplement_binding","补充依据"],
     ["refresh_binding","修复关联"], ["save_explanation","生成讲解"], ["repair_graph_effect","修复图谱"], ["retire_binding","归档入口"],
@@ -177,9 +179,18 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
     remaining_citations && `章节依据 ${remaining_citations} 条`,
     remaining_lectures && `讲解 ${remaining_lectures} 条`,
   ].filter(Boolean).join("、");
+  const {pending_graph_sources, pending_snapshot, prototype_checked, binding_tokens = 0,
+    lecture_tokens = 0, unsaved_tokens = 0} = task.totals;
+  const phases = Object.entries({
+    prototype_ms: "原型", checkpoint_ms: "保存版本", discovery_ms: "查找问题", graph_ms: "图谱评估",
+    document_ms: "文档", dispatch_ms: "批间等待",
+  }).filter(([key]) => task.totals[key] > 0)
+    .map(([key, label]) => label + " " + (task.totals[key] / 1000).toFixed(1) + " 秒");
   const total = task.totals.lectures;
   const done = task.totals.save_explanation || 0;
-  const title = busy(run) ? "正在维护" : run.state === "completed" ? (warning ? "检查结束，有待关注项" : "维护完成")
+  const title = busy(run) ? (prototype_checked ? "正在核对图谱与文档" : "正在维护")
+    : pending_snapshot ? "维护未完成，草稿尚未保存为版本"
+    : run.state === "completed" ? (warning ? "检查结束，有待关注项" : "维护完成")
     : run.state === "waiting_input" && counts.length ? "部分完成，仍有待关注项" : labels[run.state];
   return <div className="watch-task">
     <button className="watch-row" aria-expanded={open} onClick={() => expand(!open)}>
@@ -187,8 +198,18 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
       <span><strong>{title}<em>{task.count} 条动态</em></strong>
         <p>{triggerName(task.trigger)} · {counts.join(" · ") || outcome(run)}</p>
         {!busy(run) && checked_bindings > 0 && <small>已复核 {checked_bindings} 条关联 · {pending ? "待处理 " + pending : "关联、章节依据和讲解均有效"}</small>}
+        {busy(run) && !!pending_snapshot && <small>已有草稿更新，待保存版本</small>}
+        {!!pending_graph_sources && <small>图谱有 {pending_graph_sources} 个问题待补依据，已保留原判断</small>}
+        {binding_tokens + lecture_tokens > 0 && <small title="仅统计本任务中模型已返回用量的关联与讲解请求，包含重试">
+          模型已报告用量 · 关联 {binding_tokens.toLocaleString()} · 讲解 {lecture_tokens.toLocaleString()} Token
+          {unsaved_tokens > 0 && <> · 其中未写入 {unsaved_tokens.toLocaleString()} Token</>}
+        </small>}
+        {!!(task.totals.graph_tokens || task.totals.document_tokens) && <small>
+          模型已报告用量 · 图谱 {(task.totals.graph_tokens || 0).toLocaleString()} · 文档 {(task.totals.document_tokens || 0).toLocaleString()} Token
+        </small>}
+        {!!phases.length && <small title="已记录的阶段累计耗时，包含各阶段内的模型等待">{phases.join(" · ")}</small>}
         {busy(run) && <MaintenancePace totals={task.totals}/>}
-        {busy(run) && total > 0 && <span className="watch-progress">
+        {busy(run) && !prototype_checked && total > 0 && <span className="watch-progress">
           <progress aria-label="讲解生成进度" value={done} max={total}/>讲解 {done} / {total}
         </span>}
       </span>

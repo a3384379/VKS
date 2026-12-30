@@ -274,7 +274,16 @@ def prepare(graphs, s, actor, pid, form, config, *, view=None):
         return _prepare(graphs, s, actor, pid, form, config, view=view)
 
 
-def _prepare(graphs, s, actor, pid, form, config, *, view=None):
+def source_blockers(graphs, s, actor, pid, form, config):
+    """Negative preflight only. No evidence or decision can be reused for a write."""
+    from .graph_read_facts import read_facts
+    from .reading import review_policy_scope
+
+    with review_policy_scope(s), read_facts(s, pid, actor=actor, aid=str(form.analysis_set_id)):
+        return _prepare(graphs, s, actor, pid, form, config, only_sources=True)
+
+
+def _prepare(graphs, s, actor, pid, form, config, *, view=None, only_sources=False):
     from .graph_review_binding import semantic_prior
     service = graphs.links.service
     service.require(s, actor, pid, "knowledge:edit")
@@ -474,6 +483,8 @@ def _prepare(graphs, s, actor, pid, form, config, *, view=None):
             continue
         citations[key] = index
         requests[key] = dict(key=key, **item)
+    if only_sources:
+        return {gap_id for gap_id in form.gap_ids if items[gap_id].key in blockers}
     if len(targets) == 1 and problems:
         key, message = next(iter(problems.items()))
         if key in stale:

@@ -640,7 +640,9 @@ def test_live_queue_estimate_and_wait_reason_fit_phone(materials, tmp_path, monk
     ):
         page = browser.new_page(viewport={"width": 390, "height": 844})
         totals = {"open_bindings": 5, "open_lectures": 2, "seconds_per_item": 12,
-                  "wait_seconds": 17, "waiting_foreground": 1}
+                  "wait_seconds": 17, "waiting_foreground": 1, "pending_snapshot": 1,
+                  "document_tokens": 75, "dispatch_ms": 1300, "document_ms": 2450,
+                  "pending_graph_sources": 2, "binding_tokens": 150, "lecture_tokens": 100, "unsaved_tokens": 50}
         row = {"run_id": "now", "event_kind": "ai_continue", "created_at": "2026-12-19T15:37:51Z",
                "state": "queued", "assessment_ids": [], "new_revision_ids": [], "steps": [],
                "task": {"id": "root", "started": "2026-12-19T15:35:51Z", "trigger": "manual",
@@ -653,4 +655,9 @@ def test_live_queue_estimate_and_wait_reason_fit_phone(materials, tmp_path, monk
         expect(task).to_contain_text("待修复关联 5 条 · 已关联待讲解 2 条")
         expect(task).to_contain_text("平均 12 秒/项 · 关联和讲解预计还需 3 分钟")
         expect(task).to_contain_text("等待前台处理，约 17 秒后重试")
+        expect(task).to_contain_text("已有草稿更新，待保存版本")
+        expect(task).to_contain_text("图谱有 2 个问题待补依据")
+        expect(task).to_contain_text("关联 150 · 讲解 100 Token · 其中未写入 50 Token")
+        expect(task).to_contain_text("文档 75 Token")
+        expect(task).to_contain_text("批间等待 1.3 秒")
         assert task.evaluate("el => el.scrollWidth <= el.clientWidth")

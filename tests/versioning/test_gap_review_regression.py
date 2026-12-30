@@ -212,6 +212,15 @@ def test_stale(x):
 
     assert first["status"] == "已核实"
     assert after.status_code == 412
+    from vks_api.business_graphs import BusinessGraphService
+    from vks_api.business_graph_gap_ai import gap_model_config
+    from vks_api.graph_gap_review import GapReview, source_blockers
+
+    gap_id = x.read()["gap_id"]
+    with x.s.db() as db:
+        settings = gap_model_config(x.s, x.o, x.pid, session=db, background=True)
+        form = GapReview(**x.scope, gap_ids=[gap_id])
+        assert source_blockers(BusinessGraphService(x.s), db, x.o, x.pid, form, settings) == {gap_id}
     hist = data(x.w.get(x.path + "overview", params={"release_id": saved}, headers=x.h))
     assert hist["gap_count"] == 0
     assert x.read()["status"] != "已核实", "原文失效，当前工作区仍关闭"

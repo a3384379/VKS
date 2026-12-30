@@ -456,12 +456,18 @@ def test_independent_statement_conflict_is_traced_without_editing(pilot, monkeyp
     k.dispatch_events(service)
     original = k.documents(ws)["退款指南"]["entity_revision_id"]
     assert not calls
+    def no_search(*args, **kwargs):
+        pytest.fail("fully pinned comparison performed a full-text search")
+
+    monkeypatch.setattr(service, "search", no_search)
     k.install(ws, {"next.md": "# 财务指南\n\n## 押金退款规则（新版）\n\n" + second})
     for _ in range(3):
         run_pending(service, run_pipeline=False)
     with service.db() as db:
         latest = db.scalar(select(KnowledgeMaintenanceRun).order_by(KnowledgeMaintenanceRun.created_at.desc()))
         assert len(calls) == 1, (latest.checkpoint_json, db.get(Job, latest.job_id).error_json)
+        assert latest.checkpoint_json["totals"]["document_tokens"] == 64
+        assert "document_ms" in latest.checkpoint_json["totals"]
         assert latest.checkpoint_json["state"] == "conflict", latest.checkpoint_json
         assert any(row["action"] == "review_statement" and row.get("pack_id") and row["state"] == "conflict"
                    for row in latest.checkpoint_json["steps"])
@@ -648,3 +654,129 @@ def test_pace_counts_dispatch_wait_and_reports_foreground(monkeypatch):
     assert "wait_seconds" not in cp["totals"]
     finished = auto.task_totals(cp, pending, live=False)
     assert "wait_seconds" not in finished and "seconds_per_item" not in finished
+
+
+def test_refill_is_bounded_and_yields_to_pressure():
+    from vks_api.knowledge_prototype_review import run_wave
+
+    released = threading.Event()
+    visited = []
+
+    def process(index):
+        visited.append(index)
+        if index == 0:
+            assert released.wait(5)
+        elif index == 2:
+            released.set()
+        return index == 1
+
+    assert run_wave(range(6), 2, process, lambda: True)
+    assert sorted(visited) == list(range(6))
+    visited.clear()
+    assert run_wave(range(6), 2, process, lambda: False)
+    assert sorted(visited) == [0, 1]
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_snapshot_before_graph_and_only_isolate_local_sources(pilot, monkeypatch, local):
+    from types import SimpleNamespace
+    from vks_api import knowledge_maintenance_run as maintenance
+
+    (service, _, _, _, _), jid, _ = setup(pilot, monkeypatch, "check")
+    with service.db() as db:
+        run = db.scalar(select(KnowledgeMaintenanceRun).where(KnowledgeMaintenanceRun.job_id == jid))
+        run.checkpoint_json = {"pending_snapshot": True, "graphs_checked": True}
+
+    batch = [
+        ("release", "graph", SimpleNamespace(gap_id=str(i), key=str(i), question="Q", missing_evidence="source"))
+        for i in range(9)
+    ]
+    monkeypatch.setattr(maintenance, "list_issues", lambda *a, **kw: batch)
+    monkeypatch.setattr(maintenance.MaintenanceExecutor, "_blocked_sources",
+                        lambda *args: {("graph", "0")} if local else set())
+    monkeypatch.setattr(maintenance.MaintenanceExecutor, "_current_subject",
+                        lambda *args: ("release", "graph", args[-1][2].key))
+    monkeypatch.setattr("vks_api.assessment_inheritance.scoped_assessments", lambda *args, **kw: {})
+    seen = []
+
+    def collect(*args, **kwargs):
+        with service.db() as db:
+            cp = db.get(KnowledgeMaintenanceRun, run.id).checkpoint_json
+            assert cp["release_id"] and not cp["pending_snapshot"]
+        seen.append(1)
+        raise DomainError("VKS_EVIDENCE_STALE", "scope changed", 412)
+
+    monkeypatch.setattr(maintenance, "collect_evidence", collect)
+    k.execute_job(service, jid)
+    with service.db() as db:
+        cp = db.get(KnowledgeMaintenanceRun, run.id).checkpoint_json
+        assert cp["state"] == "conflict" and not cp.get("continuation")
+        assert cp["totals"]["save_snapshot"] == 1 and len(seen) == 1
+        assert cp["totals"].get("pending_graph_sources", 0) == int(local)
+
+def test_refill_checks_remaining_capacity_before_scheduling():
+    from vks_api.knowledge_prototype_review import run_wave
+
+    processed = []
+    def available(pending, waiting):
+        assert len(pending) + len(waiting) <= 2
+        return int(waiting[0] == 2)
+
+    def process(item):
+        processed.append(item)
+        return True
+
+    assert run_wave(range(8), 2, process, lambda: True, admit=available)
+    assert sorted(processed) == [0, 1, 2]
+
+
+def test_bulk_negative_scan_keeps_held_and_eligible_distinct(pilot, monkeypatch):
+    from types import SimpleNamespace
+    from vks_api import knowledge_maintenance_run as maintenance
+
+    (service, _, _, _, _), jid, _ = setup(pilot, monkeypatch, "check")
+    issues = [("release", "graph", SimpleNamespace(gap_id=str(i), key=str(i))) for i in range(10)]
+    monkeypatch.setattr(maintenance, "list_issues", lambda *a, **kw: issues)
+    monkeypatch.setattr(maintenance.MaintenanceExecutor, "_blocked_sources",
+                        lambda *args: {("graph", str(i)) for i in range(9)})
+    monkeypatch.setattr(maintenance.MaintenanceExecutor, "_current_subject",
+                        lambda *args: ("release", "graph", args[-1][2].key))
+    monkeypatch.setattr("vks_api.assessment_inheritance.scoped_assessments", lambda *args, **kw: {})
+    held = maintenance.sha(maintenance.canonical(["graph", "5"]))
+    monkeypatch.setattr("vks_api.graph_review_dispatch.pending_for_graphs", lambda *args: {held})
+    monkeypatch.setattr(maintenance, "collect_evidence", lambda *a, **kw: pytest.fail("unexpected search"))
+    k.execute_job(service, jid)
+    with service.db() as db:
+        cp = db.scalar(select(KnowledgeMaintenanceRun).where(KnowledgeMaintenanceRun.job_id == jid)).checkpoint_json
+        assert cp["next_offset"] == 9 and cp["totals"]["pending_graph_sources"] == 8
+        assert sum(x.get("code") == "REVIEW_DELIVERY_PENDING" for x in cp["steps"]) == 1
+        assert not cp.get("model_calls")
+
+
+def test_external_question_keeps_verified_body_through_apply(pilot, monkeypatch):
+    monkeypatch.setattr("vks_api.documents.INLINE_LIMIT", 1)
+    monkeypatch.setattr(pilot["service"], "catalogue_writes", True)
+    ws, jid, _ = setup(pilot, monkeypatch, "check")
+    service = ws[0]
+    original = k.documents(ws)["Guide"]["entity_revision_id"]
+    with service.db() as s:
+        assert s.get(k.Revision, original).external_content_hash
+
+    def answer(config, body):
+        return k.response_for({"decisions": [{"key": "q1", "answerability": "answerable",
+                              "reason": "Exact answer", "quotes": [k.QUOTE]}]}, config["protocol"], (32, 32), ())
+
+    monkeypatch.setattr(k.ai_gateway, "request_model", answer)
+    k.execute_job(service, jid)
+    updated = k.documents(ws)["Guide"]["entity_revision_id"]
+    with service.db() as s:
+        hidden = s.scalar(select(Job.id).where(Job.project_id == ws[2], Job.kind == "graph_evolution_scan",
+                                               Job.created_by != ws[1].id))
+        assert hidden
+        assert updated != original and k.QUOTE in s.get(k.Revision, updated).content
+        cp = s.scalar(select(KnowledgeMaintenanceRun).where(KnowledgeMaintenanceRun.job_id == jid)).checkpoint_json
+        assert cp["totals"]["document_tokens"] == 64
+    assert hidden not in {job["id"] for job in service.workspace(ws[1], ws[2], ws[3])["jobs"]}
+    with pytest.raises(DomainError) as denied:
+        service.get_job(ws[1], hidden)
+    assert denied.value.code == "VKS_NOT_FOUND"

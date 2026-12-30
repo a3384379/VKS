@@ -182,7 +182,10 @@ def _automatic_snapshot(pilot, monkeypatch, catalogue, lose_worker_after_snapsho
             execute_job(service, scan)
         with service.db() as s:
             assert all(s.get(Job, scan).state == "succeeded" for scan in scans)
-            s.get(Job, jid).lease_until = expired
+            # The next dispatch may resume immediately once every writer has settled.
+            if not interruption:
+                from vks_api.service import now
+                assert s.get(Job, jid).lease_until > now()
         reconcile(service)
         if interruption:
             execute_job(service, jid)

@@ -1062,16 +1062,20 @@ class Service:
             ]
             names = {e["entity_revision_id"]: e["name"] for e in entities}
             rels = [dict(r, from_name=names[r["from_revision_id"]], to_name=names[r["to_revision_id"]]) for r in rels]
-            jobs = (
-                [
-                    reading.job_dto(s, actor, j)
-                    for j in s.scalars(
-                        select(Job).where(Job.project_id == pid).order_by(Job.created_at.desc()).limit(30)
-                    )
-                ]
-                if can_edit
-                else []
-            )
+            jobs = []
+            if can_edit:
+                private_graph_jobs = ("graph_generation_preview", "graph_evolution_scan")
+                recent = select(Job).where(
+                    Job.project_id == pid,
+                    Job.kind.not_in(private_graph_jobs) | (Job.created_by == actor.id),
+                ).order_by(Job.created_at.desc()).limit(30)
+                for job in s.scalars(recent):
+                    try:
+                        jobs.append(reading.job_dto(s, actor, job))
+                    except DomainError as error:
+                        # A graph author's scopes can also narrow after enqueue.
+                        if job.kind not in private_graph_jobs or error.code != "VKS_NOT_FOUND":
+                            raise
             audit = (
                 [
                     self.audit_dto(e)

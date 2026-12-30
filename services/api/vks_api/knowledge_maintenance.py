@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from itertools import islice
 from types import SimpleNamespace
 
@@ -340,9 +341,16 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
             "attention": previous.checkpoint_json.get("attention", False),
             "prototype_attention": previous.checkpoint_json.get("prototype_attention", False),
             "pending_snapshot": previous.checkpoint_json.get("pending_snapshot", False),
+            "prototype_checked_version": previous.checkpoint_json.get("prototype_checked_version"),
         } if previous else {},
     )
     if previous:
+        prior = s.get(Job, previous.job_id)
+        if prior and prior.updated_at:
+            interval = datetime.fromisoformat(now()) - datetime.fromisoformat(prior.updated_at)
+            totals = dict(run.checkpoint_json["totals"])
+            totals["dispatch_ms"] = totals.get("dispatch_ms", 0) + max(0, round(interval.total_seconds() * 1000))
+            run.checkpoint_json["totals"] = totals
         # Keep the task head directly addressable without scanning its activity history.
         head = s.get(KnowledgeMaintenanceRun, run.parent_run_id, with_for_update=True)
         head.checkpoint_json = {**head.checkpoint_json, "latest_batch": run.id}

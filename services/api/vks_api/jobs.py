@@ -157,7 +157,13 @@ def reconcile(service):
     with service.db() as s:
         for job in s.scalars(
             select(Job)
-            .where(Job.state.in_(["running", "cancelling", "retry_wait"]), Job.lease_until < now())
+            .where(
+                Job.state.in_(["running", "cancelling", "retry_wait"]),
+                (Job.lease_until < now()) | (
+                    (Job.kind == "knowledge_maintenance_run") & (Job.state == "retry_wait")
+                    & (Job.stage == "WAITING_FOR_GRAPH")
+                ),
+            )
             .with_for_update(skip_locked=True)
         ):
             if job.kind == "graph_evolution_scan" and job.input_json.get("_graph_window"):
@@ -181,7 +187,8 @@ def reconcile(service):
 
                 if pending_update(s, job.project_id, job.input_json["analysis_set_id"]):
                     # No worker, attempt or model budget is consumed while waiting.
-                    job.lease_until = future(10)
+                    if not job.lease_until or job.lease_until < now():
+                        job.lease_until = future(10)
                     continue
                 requeue(s, job)
             elif job.kind == "capture":
