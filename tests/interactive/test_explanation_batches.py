@@ -484,6 +484,7 @@ def test_one_shot_restarts_between_batches_and_saves_once(assistant, monkeypatch
     totals = task["task"]["totals"]
     assert totals["checked_bindings"] >= total
     assert totals["remaining_lectures"] == 0
+    assert totals["lecture_tokens"] == 150 * total and not totals.get("unsaved_tokens")
     assert totals["save_explanation"] == totals["lectures"] == total and totals["save_snapshot"] == 1
 
 
@@ -880,6 +881,7 @@ def test_maintenance_pipeline_confirms_and_saves_independent_lecture(assistant, 
     with service.db() as s:
         cp = s.get(KnowledgeMaintenanceRun, task["run_id"]).checkpoint_json
         assert cp["model_calls"] == 2 and len(calls) == 4, cp
+        assert cp["totals"]["binding_tokens"] == cp["totals"]["lecture_tokens"] == 150
         assert {row["action"] for row in cp["steps"]} == {"refresh_binding", "save_explanation"}, cp
         assert cp["totals"]["open_bindings"] == 0 and cp["totals"]["open_lectures"] == 1
         assert cp["continuation"] and not cp["prototype_tried"]

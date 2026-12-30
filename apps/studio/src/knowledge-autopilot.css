@@ -100,3 +100,4 @@
 .watch-restore button + button { margin-left: 8px; }
 
 .watch-pace { display: grid; gap: 4px; margin-top: 6px; color: var(--vks-muted); font-size: 12px; line-height: 1.5; }
+.watch-task .watch-row[aria-expanded] > span > small { display: block; white-space: normal; overflow-wrap: anywhere; margin-top: 4px; }

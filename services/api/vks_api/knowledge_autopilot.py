@@ -65,7 +65,11 @@ def task_totals(cp, pending, *, live=True):
     start = totals.pop("sample_from", None)
     baseline = totals.pop("sample_before", 0)
     done = totals.get("refresh_binding", 0) + totals.get("save_explanation", 0) - baseline
-    if not live:
+    if cp.get("pending_snapshot"):
+        totals["pending_snapshot"] = 1
+    if cp.get("prototype_checked_version") is not None and not cp.get("prototype_first"):
+        totals["prototype_checked"] = 1
+    if not live or totals.get("prototype_checked"):
         for key in ("open_bindings", "open_lectures", "lanes", "wait_seconds", "waiting_foreground"):
             totals.pop(key, None)
     elif start and done > 0:
@@ -239,7 +243,11 @@ def window(s, run):
     )
     if not previous:
         return 0
-    if previous.rule_version == run.rule_version and not previous.checkpoint_json.get("state"):
+    interrupted = previous.checkpoint_json.get("state") == "conflict" and any(
+        step.get("code") in {"VKS_EVIDENCE_STALE", "VKS_VERSION_CONFLICT", "VKS_CHANGESET_STALE"}
+        for step in previous.checkpoint_json.get("steps", [])
+    )
+    if previous.rule_version == run.rule_version and (interrupted or not previous.checkpoint_json.get("state")):
         # Failed jobs may have computed the next page before finishing this one.
         return previous.checkpoint_json.get("batch_start", max(0, previous.checkpoint_json.get("next_offset", 0) - 8))
     # Toggling the watch changes its version, even when the draft is unchanged.

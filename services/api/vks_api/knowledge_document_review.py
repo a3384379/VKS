@@ -66,14 +66,25 @@ def candidates(executor, actor, pid, aid):
         )
         seen = set()
         duplicate = False
-        rows = s.scalars(
+        from .read_projections import generation, owner
+
+        stamp = generation(s, pid, material=True) if owner(executor.service, actor) else None
+        cache_key = (pid, aid, actor.id, tuple(sorted(actor.scopes)), stamp)
+        cached = getattr(executor.service, "_maintenance_documents", None)
+        statement = (
             select(Revision)
             .join(Selection, Selection.entity_revision_id == Revision.id)
             .join(Entity, Entity.id == Revision.entity_id)
             .where(Selection.analysis_set_id == aid, Revision.project_id == pid, Entity.type == "document")
             .order_by(Entity.id)
         )
-        found, topics = [], {}
+        # Only reuse IDs. Rebuild groups, permissions and review history each time.
+        if stamp and cached and cached[0] == cache_key:
+            statement = statement.where(Revision.id.in_(cached[1]))
+            duplicate = cached[2]
+        rows = s.scalars(statement)
+        found, topics, scanned = [], {}, []
+
         for row in rows:
             if not executor.service._visible_revision(s, actor, pid, row):
                 continue
@@ -93,10 +104,12 @@ def candidates(executor, actor, pid, aid):
                 if not match:
                     topic = statement_topic(part)
                     if topic and row.content.count(part.content) == 1:
+                        scanned.append(row.id)
                         topics.setdefault(topic, []).append((row, part))
                     continue
                 if row.content.count(part.content) != 1:
                     continue
+                scanned.append(row.id)
                 key = sha(canonical([row.entity_id, match[2]]))
                 previous = filled.get(key)
                 if previous:
@@ -121,7 +134,21 @@ def candidates(executor, actor, pid, aid):
             row, part = group[0]
             key = sha(canonical(["statement", topic]))
             found.append((row, part, "", topic, key, set(), reviews.get(key), group))
+        if stamp and len(scanned) <= 800:
+            executor.service._maintenance_documents = (cache_key, tuple(set(scanned)), duplicate)
         return found, duplicate
+
+
+def _review_text(session, revision):
+    # A detached revision cannot resolve external payloads. Materialize only
+    # the selected batch while the instance's verified reader is available.
+    if revision.external_content_hash:
+        from types import SimpleNamespace
+
+        current = session.get(Revision, revision.id)
+        return SimpleNamespace(id=current.id, entity_id=current.entity_id, content=current.content,
+                               metadata_json=current.metadata_json, semantic_content_sha256=current.semantic_content_sha256)
+    return revision
 
 
 def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
@@ -153,6 +180,11 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
                 state.pop("after_document", None)
 
         executor._change(advance)
+        if row.external_content_hash or part.external_content_hash or any(section.external_content_hash for _, section in group):
+            with executor.reader.db() as s:
+                executor._fence(s)
+                row, part = _review_text(s, row), _review_text(s, part)
+                group = [(doc, _review_text(s, section)) for doc, section in group]
         settings = gap_model_config(service, actor, pid, background=True)
         request = EvidenceCollect(
             analysis_set_id=aid,
@@ -220,6 +252,9 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
                 outcome = {"body": sha(part.content.rstrip()), "evidence": evidence, "state": state, "code": code}
                 checkpoint["question_reviews"] = {**checkpoint.get("question_reviews", {}), target: outcome}
                 if linked:
+                    # A new compatible source can expand the binding without a
+                    # selection change. Reopen the prototype phase for it.
+                    checkpoint.pop("prototype_checked_version", None)
                     checkpoint["related_sections"] = [*checkpoint.get("related_sections", []), list(linked)]
                     if exhausted or event.inputs_json.get("prototype_first"):
                         checkpoint["prototype_first"] = True
@@ -256,6 +291,7 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
                     }
                 ],
                 preflight=preflight,
+                on_usage=executor._document_usage,
                 expected_config=settings,
                 dispatch_context=("document", [aid, part.id], fingerprint),
                 structured=True,

@@ -1,6 +1,6 @@
 """Refresh model-owned stale bindings and missing bound explanations."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 
 from .association_limits import active_request_slots, host_request_ceiling
@@ -87,7 +87,9 @@ def verify_prototypes(service, s, actor, run):
     from .reading import chunks
 
     pid, aid = run.project_id, run.analysis_set_id
-    rows = [b for b in InteractiveAssistant(service).links.bindings(actor, pid, aid, session=s) if not b["excluded"]]
+    rows = [b for b in InteractiveAssistant(service).links.bindings(
+        actor, pid, aid, session=s, metadata_only=True,
+    ) if not b["excluded"]]
     valid = [b for b in rows if b["validity_status"] == "valid" and b["sections"]]
     saved = saved_explanations(service, s, pid, [binding_reference(b) for b in valid],
                                readable_capabilities(service, s, actor, pid))
@@ -188,12 +190,13 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
     baseline = None
 
     def validate(s):
-        executor._fence(s)
+        _, current_run, _, _ = executor._fence(s)
         analysis = s.get(Analysis, aid)
         if analysis.selection_version != version and not independent_change(s, aid, baseline):
             service._version(analysis.selection_version, version)
         if pending_migration(s, pid, aid):
             raise DomainError("VKS_VERSION_CONFLICT", "资料正在迁移", 412)
+        return current_run
 
     with executor.reader.db() as s:
         _, run, _, config = executor._fence(s)
@@ -201,7 +204,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if pending_migration(s, pid, aid):
             return False
         validate(s)
-        rows = [b for b in engine.links.bindings(actor, pid, aid, session=s) if not b["excluded"]]
+        rows = [b for b in engine.links.bindings(
+            actor, pid, aid, session=s, metadata_only=True,
+        ) if not b["excluded"]]
     if refresh_citations(executor, pid, aid, version, rows, step):
         return True
     if not model_budget:
@@ -253,17 +258,25 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         remaining = config.limits.max_model_calls - run.checkpoint_json.get("model_calls", 0)
         # A renewal or a grounded control explanation may require one correction.
         # Don't fan out a transport retry or a recovered reservation.
-        width = min(event.inputs_json.get("lanes", 3), host_request_ceiling(), max(1, remaining // 2), max(1, 512 - len(tried)))
+        capacity = min(remaining, max(1, 512 - len(tried)))
+        width = min(event.inputs_json.get("lanes", 3), host_request_ceiling(), capacity)
+        if not deferred:
+            width = min(width, max(1, remaining // 2))
         if pressure:
             width = min(width, max(1, 3 - pressure))
-        if event.inputs_json.get("retry_attempt") or run.checkpoint_json.get("evaluation_calls") or deferred:
+        if event.inputs_json.get("retry_attempt") or run.checkpoint_json.get("evaluation_calls"):
             width = 1
         if available_items:
             def renewing(row):
                 return bool(additions.get(row["id"])) or row["validity_status"] == "stale"
 
-            group = wave(available_items, renewing, width)
-            proofs = available(service, s, actor, pid, aid, [b for b in group if eligible(s, b)])
+            # Keep the first sample small. On an uncontended continuation,
+            # replenish freed slots without reloading the whole workspace.
+            refill = width > 1 and not pressure and (deferred or "lanes" in event.inputs_json)
+            group = wave(available_items, renewing, capacity if refill else width)
+            proofs = verified if deferred else available(
+                service, s, actor, pid, aid, [b for b in group if eligible(s, b)]
+            )
             work = []
             for item in group:
                 ref = binding_reference(item)
@@ -274,6 +287,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 caption = direct.name.split(" · 原型核对")[0] if direct else ""
                 independent = business_proofs(s, aid, ref) if direct and not renewing(item) else frozenset()
                 work.append((item, ref, additions.get(item["id"], []), evidence_id, caption, independent))
+            group = [plan[0] for plan in work]
+            width = min(width, len(work))
             if any(renewing(b) for b in group):
                 baseline = draft_stamp(s, aid)
 
@@ -294,7 +309,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         totals["lectures"] = max(totals.get("lectures", 0), totals.get("save_explanation", 0) + missing_count)
         totals.setdefault("sample_from", int(datetime.fromisoformat(run.created_at).timestamp()))
         totals.setdefault("sample_before", totals.get("refresh_binding", 0) + totals.get("save_explanation", 0))
-        totals.update(open_bindings=open_bindings, open_lectures=missing_count, lanes=len(work))
+        totals.update(open_bindings=open_bindings, open_lectures=missing_count, lanes=width)
         if pressure:
             state["foreground"] = True
         state["totals"] = totals
@@ -324,6 +339,20 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if executor._claim_model("prototype." + key, key) is not True:
             return False
 
+        usage = []
+
+        def account(state, *, accepted=False):
+            # Only provider-reported tokens, including rejected replies. Local
+            # checks, cached results and uncertain reservations are not usage.
+            if usage:
+                totals = dict(state["totals"])
+                bucket = "binding_tokens" if reassociating else "lecture_tokens"
+                tokens = sum(i + o for i, o in usage)
+                totals[bucket] = totals.get(bucket, 0) + tokens
+                if not accepted:
+                    totals["unsaved_tokens"] = totals.get("unsaved_tokens", 0) + tokens
+                state["totals"] = totals
+
         def mark(s, j, r, a, c, state):
             previous = state.get("prototype_tried", tried)
             if len(previous) < 512:
@@ -337,8 +366,13 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 pending.remove(item["id"])
             state["prototype_tried"] = pending
 
-        def reject(code):
+        def reject(code, *, local=False):
             def remember(s, job, run, principal, policy, state):
+                account(state)
+                if reassociating and code == "VKS_EVIDENCE_STALE" and not usage and local:
+                    # Only a locally rejected baseline may release this claim.
+                    state["model_calls"] -= 1
+                    state["evaluation_calls"] = {**state["evaluation_calls"], "prototype." + key: "not_sent"}
                 state["prototype_failures"] = {
                     **state.get("prototype_failures", reasons), item["id"]: code,
                 }
@@ -368,6 +402,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                     point_revision_id=item["point_revision_id"],
                 )
                 form._maintenance = True
+                form._maintenance_usage = usage
                 # A stale source can only be rebuilt from current, authorized evidence.
                 # Use the same revision fences as interactive confirmation, including
                 # when there is no separate prototype supplement.
@@ -408,6 +443,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                                 else "核对引用顺序。首段只引原型记录 [1]，另起一段引用独立业务原文 [2]，说明条件、范围或操作步骤。静态文案不能证明执行结果。"
                             )
                     lecture = ExplanationInput(**options)
+                    lecture._maintenance_usage = usage
                     if evidence_id and target["selector"] != "body":
                         lecture._control_proof = evidence_id
                         lecture._business_proofs = independent - {evidence_id}
@@ -432,13 +468,14 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if (safe or transient) and retry < (3 if safe else 2):
                 delay = max(error.details.get("retry_after", 0), (30, 120, 600)[retry] if safe else 15 * (retry + 1))
                 def backoff(s, j, r, a, c, state):
+                    account(state)
                     unmark(state)
                     state.update(retry_attempt=retry + 1, retry_delay=max(delay, state.get("retry_delay", 0)))
 
                 executor._change(backoff)
                 executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
                 return False
-            return reject(error.code)
+            return reject(error.code, local=error.details.get("reason") == "unresolved_baseline")
         if not done:
             reason = "NO_DIRECT_ANSWER"
             if result.get("sections"):
@@ -453,6 +490,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             checkpoint.update(pending_snapshot=True, snapshot_version=max(expected, checkpoint.get("snapshot_version", 0)))
             # Successful items leave the missing set naturally. Only blocked items
             # consume the finite skip list. A refreshed link still needs a lecture.
+            account(checkpoint, accepted=True)
             unmark(checkpoint)
             totals = dict(checkpoint["totals"])
             if reassociating:
@@ -495,11 +533,58 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 return False
             return generate(*plan)
 
+    def admit(pending, waiting):
+        # The persisted claims include calls already started by other lanes.
+        # Reserve only their unsent calls; a finished lane needs no correction.
+        with executor.reader.db() as s:
+            state = validate(s).checkpoint_json
+        claimed = state.get("evaluation_calls", {})
+
+        def cost(plan):
+            item, ref, extra, direct, *_ = plan
+            key = sha(canonical([ref, extra] if extra else ref))
+            needed = int("prototype." + key not in claimed)
+            if not deferred and (renewing(item) or direct):
+                prefix = "prototype.citations." if renewing(item) else "prototype.focus."
+                needed += int(prefix + key not in claimed)
+            return needed
+
+        free = config.limits.max_model_calls - state.get("model_calls", 0) - sum(map(cost, pending))
+        for index, plan in enumerate(waiting):
+            free -= cost(plan)
+            if free < 0:
+                return index
+        return len(waiting)
+
+    def can_refill():
+        with executor.reader.db() as s:
+            live = validate(s)
+            if live.checkpoint_json.get("retry_delay") or active_request_slots(s) >= host_request_ceiling():
+                return False
+        return not prioritized(service, pid, aid)
+
+    return run_wave(work, width, process, can_refill, admit=admit)
+
+
+def run_wave(work, width, process, can_refill, *, admit=None):
+    """A slow lane must not block the next independent, budgeted target."""
     if len(work) == 1:
         return process(work[0])
-    with ThreadPoolExecutor(max_workers=len(work), thread_name_prefix="vks-maintain") as pool:
-        # Collect every outcome, including exceptions from later workers.
-        results = list(pool.map(process, work))
+    with ThreadPoolExecutor(max_workers=width, thread_name_prefix="vks-maintain") as pool:
+        pending = {pool.submit(process, plan): plan for plan in work[:width]}
+        offset = width
+        results = []
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                del pending[future]
+            results.extend(future.result() for future in done)
+            if offset < len(work) and can_refill():
+                end = min(len(work), offset + width - len(pending))
+                if admit:
+                    end = offset + admit(pending.values(), work[offset:end])
+                pending.update({pool.submit(process, plan): plan for plan in work[offset:end]})
+                offset = end
     return any(results)
 
 
@@ -514,6 +599,9 @@ def carry_explanations(service, s, actor, pid, aid, pairs):
     previous = {}
     versions = {}
     for before, after in pairs:
+        # Change-set projections can outlive the read session used for preparation.
+        if before.external_content_hash:
+            before = s.get(Revision, before.id)
         if before.entity_id != after.entity_id or may_have_embeds(before) or may_have_embeds(after):
             continue
         old = {r.entity_id: r for r in reader.revision_rows(s, before.metadata_json.get("section_revision_ids", []))}

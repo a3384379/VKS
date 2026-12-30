@@ -307,7 +307,7 @@ def _review_request(pid, transport, body, revalidate):
 
 def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False,
                            on_correction=None, retry_check=None, on_reserved=None, dispatch_context=None, on_dispatch=None,
-                           review_slot_id=None):
+                           review_slot_id=None, on_usage=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -394,6 +394,8 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 trace.note("provider_response_id", response.get("id"))
             try:
                 tokens = usage(response)
+                if on_usage is not None:
+                    on_usage(tokens)
                 if tokens[1] > config["max_output_tokens"]:
                     raise ReplyRejected("output_budget", "模型回复超出分析预算，请缩小分析范围", "VKS_LIMIT_EXCEEDED")
                 if trace:

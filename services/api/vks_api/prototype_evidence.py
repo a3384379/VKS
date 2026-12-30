@@ -423,11 +423,17 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
     with executor.reader.db() as s:
         if not service._can(s, actor, pid, "source:import"):
             return False
-        group = [x for x in candidates if eligible(s, x)]
+        group = []
+        for item in candidates:
+            if group and item["package_id"] != group[0]["package_id"]:
+                continue
+            if eligible(s, item):
+                group.append(item)
+                if len(group) == 16:
+                    break
         if not group:
             return False
         package_id = group[0]["package_id"]
-        group = [x for x in group if x["package_id"] == package_id][:16]
         existing = available(service, s, actor, pid, aid, group)
         reuse = marker(group[0]) in existing
         if reuse and group[0]["validity_status"] != "valid":
@@ -445,16 +451,18 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         def reconnect(s, job, run, principal, config, state):
             analysis = s.get(Analysis, aid)
             service._version(analysis.selection_version, version)
-            active = executor_links(service, s, principal, pid, aid)
-            if group[0] not in active or not eligible(s, group[0]):
-                return False
-            if not attach_supplements(service, s, principal, pid, analysis, group[:1]):
+            active = executor_links(service, s, principal, pid, aid, metadata_only=True)
+            # Revalidate each visible target and its existing proof in the
+            # write transaction, sharing one version change across the group.
+            ready = [x for x in group if marker(x) in existing and x in active and eligible(s, x)]
+            added = attach_supplements(service, s, principal, pid, analysis, ready)
+            if not added:
                 return False
             analysis.selection_version += 1
             service.audit(s, principal, pid, "prototype.supplement", run.id)
             s.flush()
             state.update(pending_snapshot=True, snapshot_version=analysis.selection_version)
-            state["steps"] = [*state.get("steps", []), step("supplement_binding")]
+            state["steps"] = [*state.get("steps", []), *[step("supplement_binding") for _ in range(added)]]
             return True
 
         return executor._change(reconnect)
@@ -468,7 +476,7 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         service._version(analysis.selection_version, version)
         if not safe_package(s, pid, s.get(Artifact, package_id)):
             return False
-        active = {x["id"]: x for x in executor_links(service, s, principal, pid, aid)}
+        active = {x["id"]: x for x in executor_links(service, s, principal, pid, aid, metadata_only=True)}
         if any(active.get(x["id"]) != x or not eligible(s, x) for x in group):
             return False
         service.require(s, principal, pid, "source:import")
@@ -524,10 +532,10 @@ def _store_proof(manager, s, analysis, package, item, facts):
     _select(s, analysis, proof)
 
 
-def executor_links(service, session, actor, pid, aid):
+def executor_links(service, session, actor, pid, aid, *, metadata_only=False):
     from .interactive_ai import InteractiveAssistant
 
-    return InteractiveAssistant(service).links.bindings(actor, pid, aid, session=session)
+    return InteractiveAssistant(service).links.bindings(actor, pid, aid, session=session, metadata_only=metadata_only)
 
 
 def supplement_point(s, analysis, item, section):
@@ -621,7 +629,9 @@ def refresh_citations(executor, pid, aid, version, rows, step):
         )))
         if not stale:
             return False
-        verified = verified_pointers(service, s, principal, pid, aid, rows, stale)
+        # Only a stale manual navigation pointer needs the full chapter text.
+        full = executor_links(service, s, principal, pid, aid)
+        verified = verified_pointers(service, s, principal, pid, aid, [x for x in full if not x["excluded"]], stale)
 
     def write(s, job, run, actor, config, state):
         analysis = s.get(Analysis, aid)

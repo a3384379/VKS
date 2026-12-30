@@ -431,6 +431,34 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
     return items, reasons, omitted_incoming
 
 
+def _pinned_pack(service, actor, pid, request, pins, control):
+    """A full, server-selected comparison needs no additional search hits."""
+    from .knowledge_search import _authorized_view
+
+    question = request["question"].strip()
+    with service.db() as s:
+        control.check()
+        _authorized_view(ReadingService(service), s, actor, pid, request)
+        _, _, scope = resolve_scope(service, s, actor, pid, request)
+        items, limits, omitted = _collect_items(
+            service, s, actor, pid, pins, scope, question, request["max_items"],
+            request["max_total_chars"], request["max_page_chars"], {},
+        )
+        if limits or omitted or len(items) != len(pins) or any(
+            item["source"].get("document_revision_id") != pin["document_revision_id"]
+            or item["source"].get("section_revision_id") != pin["entity"]["entity_revision_id"]
+            or item["quote"] != pin["excerpt"]
+            for item, pin in zip(items, pins, strict=True)
+        ):
+            return None
+        pack = dict(schema_version=EVIDENCE_VERSION, question=question, scope=scope, items=items,
+                    assessment=None, gaps=[], truncated=False, stop_reasons=[], scope_limited="current_access",
+                    page_size=request["page_size"], max_page_chars=request["max_page_chars"])
+        control.check()
+        persist_pack(service, s, actor, pid, pack)
+        return _page(service, pack)
+
+
 def collect_evidence(service, actor, pid, request, *, control=None, edit_hits=()):
     question = request["question"].strip()
     if not question:
@@ -457,6 +485,12 @@ def collect_evidence(service, actor, pid, request, *, control=None, edit_hits=()
     output.update(query=question, retrieval_mode="keyword", kinds=["section", "document"], limit=20)
     if request.get("reference_direction") in ("incoming", "both"):
         output["max_excerpt_chars"] = min(request["max_page_chars"], MAX_EXCERPT)
+    if (edit_hits and len(edit_hits) == request["max_items"] and request.get("analysis_set_id")
+            and not request.get("view_id") and not request.get("view_row_version")
+            and not request.get("release_id") and not control.reauthenticate):
+        direct = _pinned_pack(service, actor, pid, request, edit_hits, control)
+        if direct is not None:
+            return direct
     hits = service.search(actor, pid, output, metadata=meta, control=control)
     # Preserve the strongest direct matches while reserving up to a third
     # of a short pack for linked sources. Unused slots fall back to direct hits.
