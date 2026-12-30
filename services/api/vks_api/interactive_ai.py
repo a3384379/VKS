@@ -71,6 +71,7 @@ class PreparedInference:
     revision_context: list[dict] | None = None
     equivalent_inputs: dict[str, str] | None = None
     retained_formulas: dict | None = None
+    required_order: tuple[str, ...] = ()
 
 
 class ControlContext(Input):
@@ -235,7 +236,7 @@ def note_unmarked_sources(result):
             result["unknowns"] = [*result["unknowns"], note]
 
 
-def answer_schema(form):
+def answer_schema(form, source_count=0):
     schema = deepcopy(SCHEMA)
     if not isinstance(form, (InteractiveQuestionInput, ExplanationInput)):
         schema["properties"]["explanation"]["maxLength"] = ASSOCIATION_TEXT_LIMIT
@@ -244,7 +245,7 @@ def answer_schema(form):
         # citation index before writing prose that refers to its positions.
         props = schema["properties"]
         if isinstance(form, ReassociationInput):
-            props["section_revision_ids"]["maxItems"] = 12
+            props["section_revision_ids"]["maxItems"] = min(20, max(12, source_count))
         order = ["title", "section_revision_ids", "explanation", "confidence", "unknowns"]
         schema["properties"] = {key: props[key] for key in order}
         schema["required"] = order
@@ -333,6 +334,25 @@ def target_key(t):
 
 
 def chapter_siblings(index, chapter):
+    # Derive siblings from the ordered, authorized heading tree even when the
+    # importer has removed numbering. Never combine different parent sections.
+    level = re.match(r"^(#{1,6})[ \t]", chapter.get("content", ""))
+    if level:
+        depth = len(level[1])
+        peers = []
+        found = False
+        for row in index.rows:
+            if row["document_revision_id"] != chapter["document_revision_id"]:
+                continue
+            match = re.match(r"^(#{1,6})[ \t]", row.get("content", ""))
+            if not match or len(match[1]) < depth:
+                if found:
+                    return peers
+                peers = []
+            elif len(match[1]) == depth:
+                peers.append(row)
+                found |= row["revision_id"] == chapter["revision_id"]
+        return peers if found else []
     heading = re.match(r"^(\d+(?:\.\d+)*)(?:\D|$)", chapter["name"])
     if not heading:
         return []
@@ -376,12 +396,12 @@ def formula_evidence(index, anchors):
     return list(found.values())
 
 
-def preserved_sources(context, chapters):
+def preserved_sources(context, chapters, *, include_changed=False):
     """Require real content from unchanged, currently authorized citations; skip empty headings."""
     available = {row["revision_id"] for row in chapters if row["content"].strip()}
     return list(dict.fromkeys(
         item["revision_id"] for item in context
-        if not item["changed"] and item["revision_id"] in available
+        if (include_changed or not item["changed"]) and item["revision_id"] in available
     ))
 
 
@@ -1458,28 +1478,9 @@ class InteractiveAssistant:
         return replacements
 
     def _revision_context(self, s, actor, pid, direct, selection, authorized):
-        """Resolve original citation slots against the authorized current corpus only."""
-        context = []
-        for position, rid in enumerate(direct, 1):
-            prior = s.get(Revision, rid)
-            if not prior or prior.project_id != pid or not self.service._visible_revision(s, actor, pid, prior):
-                continue
-            selected = selection.get(prior.entity_id)
-            row = authorized.get(selected)
-            if not row:
-                continue
-            latest = s.get(Revision, selected)
-            if (not latest or latest.project_id != pid or latest.entity_id != prior.entity_id
-                    or not prior.metadata_json.get("document_key")
-                    or prior.metadata_json["document_key"] != latest.metadata_json.get("document_key")):
-                continue
-            if latest.name != prior.name:
-                continue
-            context.append({
-                "position": position, "revision_id": selected, "document_name": row["document_name"],
-                "name": row["name"], "changed": prior.content != latest.content,
-            })
-        return context
+        from .association_lineage import current_context
+
+        return current_context(self.service, s, actor, pid, direct, selection, authorized)
 
     def _prepare_inference(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, persist_bound=False):
         guided = isinstance(form, ReassociationInput)
@@ -1677,7 +1678,11 @@ class InteractiveAssistant:
                         )
                         revision_context = self._revision_context(s, actor, pid, direct, selection, authorized)
                         current_sources = {item["revision_id"] for item in revision_context}
-                        if len(revision_context) != len(direct):
+                        if form._maintenance and current["validity_status"] == "stale" and (
+                            {r["position"] for r in revision_context} != set(range(1, len(direct) + 1))
+                        ):
+                            failure("VKS_EVIDENCE_STALE", "原关联仍有无法定位的依据，保留旧稿等待资料更新", 422)
+                        if [r["position"] for r in revision_context] != list(range(1, len(direct) + 1)):
                             original_for_model = None
                         elif original_for_model is None:
                             equivalent_inputs = self._equivalent_inputs(
@@ -1718,7 +1723,7 @@ class InteractiveAssistant:
             )
             recovered_details = (
                 rebuilt_calculation_details(index, retrieval_form)
-                if current and original_for_model is None and not form.instruction.strip()
+                if current and original_for_model is None and (form._maintenance or not form.instruction.strip())
                 else []
             )
             if form._maintenance and additional_ids:
@@ -1788,13 +1793,16 @@ class InteractiveAssistant:
             )
         preserved = []
         required_order = []
-        if guided and form._maintenance:
-            preserved = preserved_sources(revision_context, chapters)
+        migrated = guided and current and current["validity_status"] == "stale" and revision_context
+        if guided and (form._maintenance or migrated):
+            preserved = preserved_sources(revision_context, chapters, include_changed=bool(migrated))
             required_order = list(dict.fromkeys([*form.additional_section_revision_ids, *preserved]))
-            if len(required_order) > 12:
+            if len(required_order) > 12 and migrated:
+                messages[0]["content"] = messages[0]["content"].replace("最多12个", f"最多{len(required_order)}个")
+            if len(required_order) > (20 if migrated else 12):
                 failure("VKS_LIMIT_EXCEEDED", "逐节核对所需引用超过单次关联上限，原关联未修改", 422)
             messages[0]["content"] += (
-                "\nmaintenance_sources 列出原关联中已逐一核对、正文未变的章节。"
+                "\nmaintenance_sources 列出原引用对应的当前候选，可能已拆分、合并或改写，须逐章核实。"
                 "逐一核对这些章节并在正文对应小节标注编号，不可仅在末尾列出。"
                 "它们构成原说明的业务参考部分，不要求这些例子在当前页面运行。"
                 "逐章交代有依据的具体条件、规则和例外，不要用独立预览页清单代替原业务示例。"
@@ -1802,6 +1810,16 @@ class InteractiveAssistant:
                 "\n按原说明逐节核查。将独立示例与入口机制分层说明，逐项标明章节引文。"
                 "有明确文档支持的跨页示例应作为独立参考小节保留，注明不是当前入口的办理步骤。"
                 "逐节解释核对对象、前提、依据和不能推断的结果，不能以概括替代具体示例。"
+            )
+        if migrated and required_order:
+            messages[0]["content"] += (
+                "\n当前资料经过重排，按 citation_plan 的顺序从 1 开始排列 section_revision_ids，"
+                "务必逐个引用。先核对每个编号有何依据，再按业务顺序撰写。"
+                "若章节仅有表头或引言，只把它作为下级章节的范围说明，与具体条目分别标注来源。"
+                "每一类规则都写出全部编码、计算表达式和条件，并在对应表格行或其引导段落标注来源。"
+                "每个编码独占一格，类别另列，表头用「编码 | 类别 | 适用条件 | 计算式 | 依据」。"
+                "无需附录、来源清单或参考文献。每条来源必须在业务正文中有具体内容并用 [序号] 单独标明。"
+                "提交前逐项核对每个编号都在对应段落出现，不可虚构依据或堆砌编号。"
             )
         if revision_context and not original_for_model and not previous_preview and focus_for(form)["level"] == "module":
             messages[0]["content"] += (
@@ -1872,7 +1890,7 @@ class InteractiveAssistant:
                 },
                 ensure_ascii=False,
             )
-            schema = answer_schema(form)
+            schema = answer_schema(form, len(required_order))
             schema["properties"]["section_revision_ids"]["items"]["enum"] = [row["revision_id"] for row in rows]
             if config["protocol"] == "responses":
                 return {
@@ -1948,7 +1966,8 @@ class InteractiveAssistant:
         return PreparedInference(
             config, chapters, key, version, editable, current, candidates, body, usage_id, reserve,
             rebuilt_from_current_sources=bool(guided and current and original_for_model is None),
-            retained_formulas=retained_formulas, revision_context=revision_context, equivalent_inputs=equivalent_inputs,
+            required_order=tuple(required_order), retained_formulas=retained_formulas,
+            revision_context=revision_context, equivalent_inputs=equivalent_inputs,
         )
 
     def _run(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, record_preview=None, persist_bound=False):
@@ -2084,7 +2103,7 @@ class InteractiveAssistant:
                 answer = json.loads(output)
                 if question:
                     answer.setdefault("suggested_questions", [])
-                ai_gateway.Draft202012Validator(answer_schema(form)).validate(answer)
+                ai_gateway.Draft202012Validator(answer_schema(form, len(prepared.required_order))).validate(answer)
                 if not question and not explaining:
                     answer["explanation"] = association_body_without_title(
                         answer["explanation"], answer["title"], form.target.label, current["title"] if current else ""
@@ -2109,11 +2128,17 @@ class InteractiveAssistant:
                 ):
                     raise DomainError("VKS_INVALID_EVIDENCE", "模型正文含有无对应原文的引用编号，请重新生成",
                                       details={"reason_code": "unmapped_citation"})
-                if guided and form._maintenance:
-                    required = set(preserved_sources(prepared.revision_context or [], chapters))
-                    required.update(form.additional_section_revision_ids)
-                    if required - cited_sources(answer["explanation"], chosen):
-                        failure("VKS_INVALID_EVIDENCE", "原章节或新增依据未逐项引用，已保留原关联")
+                if prepared.required_order:
+                    from .association_lineage import evidence_body, split_code_column
+
+                    answer["explanation"] = split_code_column(answer["explanation"])
+                    cited = cited_sources(evidence_body(answer["explanation"]), chosen)
+                    absent = [n for n, rid in enumerate(prepared.required_order, 1) if rid not in cited]
+                    if absent:
+                        raise DomainError(
+                            "VKS_INVALID_EVIDENCE", "原章节或新增依据未逐项引用，已保留原关联",
+                            details={"reason_code": "missing_citations", "positions": absent},
+                        )
                 if guided and set(form.additional_section_revision_ids) - set(chosen):
                     failure("VKS_INVALID_EVIDENCE", "生成结果遗漏了新增关联章节，原关联未修改，请重新生成预览")
                 if (
@@ -2149,6 +2174,11 @@ class InteractiveAssistant:
                     retention_warning = "当前模型资料无法完整核对旧稿公式，暂不能用本稿替换原关联。"
             if not retention_warning and guided and current:
                 retention_warning = reassociation_detail_loss(retention_baseline(form, current["summary"]), answer["explanation"], form.instruction)
+            if guided and current and current["validity_status"] == "stale" and not retention_warning:
+                from .association_lineage import retained_codes
+
+                if not retained_codes(current["summary"], answer["explanation"], prepared.required_order, chapters):
+                    retention_warning = "预览遗漏了原关联的关键细节。当前章节中仍有未保留的公式编码，请逐项核对。"
             if retention_warning:
                 answer["unknowns"] = [retention_warning, *answer["unknowns"]]
 
