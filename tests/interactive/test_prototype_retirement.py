@@ -445,7 +445,10 @@ def test_packed_control_retries_invalid_lecture_with_business_proof(materials, m
         }
 
     monkeypatch.setattr(ai_gateway, "request_model", respond)
+    before = manager.library(owner, pid, aid)["packages"]
     run = check(service, owner, pid, aid)
+    assert selected(service, owner, pid, aid)["documents"] == cat["documents"]
+    assert manager.library(owner, pid, aid)["packages"] == before
     assert any(step["action"] == "supplement_binding" for step in run["steps"])
     import time
 
@@ -462,3 +465,9 @@ def test_packed_control_retries_invalid_lecture_with_business_proof(materials, m
     assert saved and len(saved["sections"]) == 2 and "收件人" in saved["explanation"]
     assert saved["explanation"] == "页面显示发货按钮。[1]\n\n核对收件人后才能发货。[2]"
     assert saved["sections"][1]["revision_id"] == section["revision_id"]
+    proof = saved["sections"][0]
+    source = links.document(owner, pid, proof["document_revision_id"], aid)
+    assert source["row_version"] is None
+    assert source["sections"][0]["revision_id"] == proof["revision_id"]
+    assert selected(service, owner, pid, aid)["documents"] == cat["documents"]
+    assert manager.library(owner, pid, aid)["packages"] == before

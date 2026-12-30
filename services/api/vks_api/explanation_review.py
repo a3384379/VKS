@@ -5,8 +5,8 @@ from sqlalchemy import select
 from .business_graph_gap_ai import gap_model_config
 from .explanation_batches import binding_reference, readable_capabilities, saved_explanations
 from .knowledge_prototype_review import business_proofs
-from .materials import ROOT, ActivateMaterials, MaterialService, MaterialSource, StudioWorkspace
-from .models import Artifact, Entity, Relation, Revision
+from .materials import MaterialService, StudioWorkspace
+from .models import Artifact, Relation
 from .prototype_edit import version
 from .prototype_evidence import (
     attach_supplements,
@@ -15,8 +15,8 @@ from .prototype_evidence import (
     executor_links,
     inspect_targets,
     marker,
-    observation_document,
     safe_package,
+    store_proofs,
     supplement_point,
 )
 from .reassociation_batches import MIGRATION_BLOCKED, pending_migration
@@ -66,34 +66,15 @@ def review(service, s, actor, pid, analysis, ids, expected):
     routes = {marker(b): b for b in candidates if marker(b) not in existing}
     facts = inspect_targets(service.read_artifact(package, session=s), routes.values()) if routes else {}
     facts = {k: facts[k] for k in sorted(facts)[:16]}
-    documents = {}
-    if facts:
-        title, files, parsed = observation_document(routes, facts)
-        form = MaterialSource(analysis_set_id=aid, kind="documents", name=title)
-        manager._prepare_access(s, actor, pid, analysis, form)
-        staged = manager._prepare(s, actor, pid, analysis, form, parsed, files)
-        if staged.get("unchanged"):
-            conflict()
-        root = s.get(Revision, staged["revision_id"])
-        manager._activate(
-            s, actor, pid, analysis,
-            ActivateMaterials(analysis_set_id=aid, revision_ids=[root.id], prepared=True, auto_migrate=False),
-            expected, None,
-        )
-        for rid in root.metadata_json[ROOT]["members"]:
-            if s.get(Entity, s.get(Revision, rid).entity_id).type == "document":
-                documents[files[0][0]] = rid
-        if len(documents) != 1:
-            conflict()
+    store_proofs(manager, s, analysis, package, routes, facts)
     group = reuse + [routes[k] for k in facts]
     if group:
         if attach_supplements(service, s, actor, pid, analysis, group) != len(group):
             conflict()
-        if not facts:
-            analysis.selection_version += 1
+        analysis.selection_version += 1
         service.audit(s, actor, pid, "prototype.supplement", aid)
         s.flush()
-    return {"selection_version": analysis.selection_version, "documents": documents, "added": len(group)}
+    return {"selection_version": analysis.selection_version, "documents": {}, "added": len(group)}
 
 
 def prepare_proof(service, s, actor, pid, item, form):

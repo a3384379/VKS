@@ -662,3 +662,126 @@ def test_task_drawer_displays_exact_reference_receipt_and_old_history(materials,
         page.get_by_role("button", name="重新读取", exact=True).click()
         expect(detail).to_contain_text("此历史任务保留了索引状态")
         expect(detail.get_by_role("region", name="执行结果").get_by_role("definition")).to_have_count(0)
+
+
+def test_batch_ai_repairs_all_pages_without_confirmation(materials, tmp_path, monkeypatch):
+    import json
+
+    from vks_api import ai_gateway
+    from vks_api.association_inference import response_for
+
+    from tests.interactive.test_business_graph_gap_ai import configure
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    links = "\n\n".join(f"[收费规则 {i}](missing-{i}.md)" for i in range(103))
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        zip_docs([
+            ("source.md", "# 引用原文\n\n" + links),
+            ("other.md", "# 另一篇\n\n[收费规则 103](missing.md)"),
+            ("target.md", "# 收费规则\n\n收费标准。"),
+        ]),
+        filename="batch.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    configure(service, pid)
+    calls = []
+
+    def suggest(config, body):
+        data = json.loads(body["input"][1]["content"])
+        calls.append(data["link"])
+        match = next(c for c in data["candidates"] if c["document"] == "收费规则")
+        candidate = None if data["link"] == "收费规则 2" else match["id"]
+        if data["link"] == "收费规则 3" and calls.count(data["link"]) == 1:
+            candidate = 999
+        return response_for({"candidate": candidate, "reason": "核对标题。"}, "responses", (140, 25), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", suggest)
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=check")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        inspector = page.get_by_role("region", name="引用检查")
+        expect(inspector).to_contain_text("104 条引用")
+        inspector.get_by_role("button", name="AI 批量匹配").click()
+        result = inspector.get_by_role("complementary", name="AI 批量匹配结果")
+        expect(result).to_contain_text("AI 匹配完成", timeout=60000)
+        expect(result).to_contain_text("已保存 102 条 · 未匹配 1 条 · 失败 1 条")
+        expect(inspector).to_contain_text("2 条引用 · 当前")
+        assert len(calls) == len(set(calls)) == 104
+        result.get_by_role("button", name="仅重试失败项").click()
+        expect(result).to_contain_text("已保存 1 条 · 未匹配 0 条 · 失败 0 条")
+        expect(inspector).to_contain_text("1 条引用 · 当前")
+        assert len(calls) == 105 and calls[-1] == "收费规则 3"
+        check = DocumentReferenceService(service).check(owner, pid, {"analysis_set_id": aid})
+        assert check["summary"]["unresolved_reference_count"] == 1
+        assert check["items"][0]["link_text"] == "收费规则 2"
+
+
+def test_batch_ai_stops_after_current_section_and_respects_filters(materials, tmp_path, monkeypatch):
+    import json
+    from threading import Event
+
+    from vks_api import ai_gateway
+    from vks_api.association_inference import response_for
+
+    from tests.interactive.test_business_graph_gap_ai import configure
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        zip_docs([
+            ("source.md", ("# 规则索引\n\n[收费规则](#old)\n\n[收费规则二](#old2)\n\n"
+             "[文档](lost.md)\n\n## 收费规则\n\n规则内容")),
+            ("other.md", "# 另一篇\n\n[其他](#missing)"),
+        ]),
+        filename="sections.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    configure(service, pid)
+    calls = []
+    resume = Event()
+
+    def suggest(config, body):
+        data = json.loads(body["input"][1]["content"])
+        calls.append(data["link"])
+        match = next(c for c in data["candidates"] if c["heading"] == "收费规则")
+        assert resume.wait(15)
+        return response_for({"candidate": match["id"], "reason": "章节相符。"}, "responses", (140, 25), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", suggest)
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 840})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=check")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        inspector = page.get_by_role("region", name="引用检查")
+        inspector.get_by_label("文档", exact=True).select_option(label="规则索引")
+        inspector.get_by_label("问题类型").select_option("missing_section")
+        expect(inspector).to_contain_text("2 条引用 · 当前")
+        inspector.get_by_role("button", name="AI 批量匹配").click()
+        result = inspector.get_by_role("complementary", name="AI 批量匹配结果")
+        try:
+            expect(result).to_contain_text("AI 正在匹配")
+            expect(result).to_contain_text("已处理 0 / 2 条")
+            inspector.get_by_role("button", name="停止匹配").click()
+        finally:
+            resume.set()
+        expect(result).to_contain_text("已停止")
+        expect(result).to_contain_text("已保存 1 条")
+        expect(inspector).to_contain_text("1 条引用 · 当前")
+        assert len(calls) == 1 and calls[0].startswith("收费规则")
+        assert inspector.evaluate("node => node.getBoundingClientRect().right <= innerWidth")
+        check = DocumentReferenceService(service).check(owner, pid, {"analysis_set_id": aid})
+        assert check["summary"]["unresolved_reference_count"] == 3

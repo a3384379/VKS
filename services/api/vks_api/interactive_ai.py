@@ -706,8 +706,13 @@ class InteractiveAssistant:
             ):
                 failure("VKS_FORBIDDEN", "模型设置不允许使用此原型资料", 403)
             from .corpus_cache import corpus_rows
+            from .prototype_evidence import proof_key
 
-            rows = corpus_rows(self, s, actor, pid, choices, analysis_id=analysis.id if not release else None)
+            proof = None
+            if isinstance(form, (ExplanationInput, ReassociationInput)):
+                proof = proof_key({"package_id": form.package_id, "target": form.target.model_dump()})
+            rows = corpus_rows(self, s, actor, pid, choices, analysis_id=analysis.id if not release else None,
+                               proof_key=proof)
             from .corpus_cache import corpus_projection
 
             chapters, corpus = corpus_projection(

@@ -677,7 +677,8 @@ def test_review_missing_evidence_is_scoped_and_repeatable(assistant, monkeypatch
         assert review("limited", token=limited).status_code == 403
     assert review("stale", version - 1).status_code == 409
     assert saved_binding(web, pid, aid, grant) == binding
-    # A failed attachment must roll back material activation in the same transaction.
+    # A failed attachment must roll back internal evidence in the same transaction.
+    before = manager.library(owner, pid, aid)["packages"]
     with monkeypatch.context() as patch:
         patch.setattr("vks_api.explanation_review.attach_supplements", lambda *args: 0)
         assert review("interrupted").status_code == 412
@@ -686,7 +687,8 @@ def test_review_missing_evidence_is_scoped_and_repeatable(assistant, monkeypatch
     reply = review("renew")
     assert reply.status_code == 200, reply.text
     data = reply.json()["data"]
-    assert data["added"] == len(data["documents"]) == 1
+    assert data["added"] == 1 and not data["documents"]
+    assert manager.library(owner, pid, aid)["packages"] == before
     assert review("renew").json()["data"] == data
     assert review("again", data["selection_version"]).json()["data"]["added"] == 0
     renewed = saved_binding(web, pid, aid, grant)

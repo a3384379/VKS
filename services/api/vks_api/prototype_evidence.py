@@ -412,23 +412,10 @@ def safe_package(s, pid, package):
     )
 
 
-def observation_document(routes, evidence):
-    from .material_parser import parse
-
-    title = "原型界面核对记录"
-    chapters = [chapter(routes[k], *evidence[k]) for k in sorted(evidence)]
-    content = ("# " + title + "\n\n" + "\n\n".join(chapters) + "\n").encode()
-    files = [(f"{title}-{sha(content)[:16]}.md", content)]
-    parsed = parse("documents", files)
-
-    return title, files, parsed
-
-
 def investigate(executor, actor, pid, aid, version, candidates, step):
     """Record a bounded group once, then use the normal reassociation and lecture validators."""
     from .business_graph_gap_ai import gap_model_config
-    from .knowledge_maintenance import run_origin
-    from .materials import ActivateMaterials, MaterialService, MaterialSource
+    from .materials import MaterialService
     from .models import Analysis, Artifact
     from .service import DomainError
 
@@ -474,7 +461,6 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
     evidence = inspect_targets(raw, routes.values())
     if not evidence:
         return False
-    title, files, parsed = observation_document(routes, evidence)
 
     def write(s, job, run, principal, config, state):
         manager = MaterialService(service)
@@ -485,28 +471,14 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         active = {x["id"]: x for x in executor_links(service, s, principal, pid, aid)}
         if any(active.get(x["id"]) != x or not eligible(s, x) for x in group):
             return False
-        form = MaterialSource(analysis_set_id=aid, kind="documents", name=title)
-        manager._prepare_access(s, principal, pid, analysis, form)
-        staged = manager._prepare(s, principal, pid, analysis, form, parsed, files)
-        if staged.get("unchanged"):
-            return False
-        manager._activate(
-            s,
-            principal,
-            pid,
-            analysis,
-            ActivateMaterials(
-                analysis_set_id=aid,
-                revision_ids=[staged["revision_id"]],
-                prepared=True,
-                auto_migrate=False,
-            ),
-            version,
-            None,
-            maintenance_origin=run_origin(run),
-        )
-        s.flush()
+        service.require(s, principal, pid, "source:import")
+        manager._complete_access(s, principal, pid, analysis)
+        package = s.get(Artifact, package_id)
+        store_proofs(manager, s, analysis, package, routes, evidence)
         added = attach_supplements(service, s, principal, pid, analysis, group)
+        analysis.selection_version += 1
+        service.audit(s, principal, pid, "prototype.supplement", run.id)
+        s.flush()
         state.update(pending_snapshot=True, snapshot_version=analysis.selection_version)
         state["steps"] = [
             *state.get("steps", []),
@@ -515,15 +487,41 @@ def investigate(executor, actor, pid, aid, version, candidates, step):
         ]
         return True
 
-    try:
-        return executor._change(write)
-    except DomainError as error:
-        if error.code != "VKS_DUPLICATE_MATERIAL":
-            raise
-        # A restored draft may intentionally omit a package from a later snapshot.
-        # Never reactivate that package or bypass the user's exclusion.
-        executor._record_step(step("inspect_prototype", "skipped", code=error.code))
-        return False
+    return executor._change(write)
+
+
+def proof_key(item):
+    return "prototype.inspection." + marker(item)
+
+
+def store_proofs(manager, s, analysis, package, routes, evidence):
+    from .document_references import refresh_index
+
+    for key, facts in evidence.items():
+        _store_proof(manager, s, analysis, package, routes[key], facts)
+    if evidence:
+        # Section selections participate in the reference generation fingerprint.
+        refresh_index(manager.service, s, analysis)
+
+
+def _store_proof(manager, s, analysis, package, item, facts):
+    """Keep a citation source tied to the original prototype, outside document materials."""
+    from .prototype_edit import _select
+
+    body = chapter(item, *facts)
+    title = body.splitlines()[0].removeprefix("## ")
+    key = proof_key(item)
+    locator = {"kind": "prototype", "relative_path": package.relative_path, "route": item["target"]["route"]}
+    part = manager._revision(
+        s, analysis.project_id, "section", key + ".section", package, title, body,
+        {"document_key": key, "heading_path": [title], "origin": "prototype_inspection"}, locator,
+    )
+    proof = manager._revision(
+        s, analysis.project_id, "prototype_proof", key, package, title, body,
+        {"section_revision_ids": [part.id], "section_count": 1}, locator,
+    )
+    _select(s, analysis, part)
+    _select(s, analysis, proof)
 
 
 def executor_links(service, session, actor, pid, aid):
