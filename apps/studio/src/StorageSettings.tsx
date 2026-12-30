@@ -1,3 +1,4 @@
+import { VersionTabs } from "./VersionTabs";
 import { useEffect, useState } from "react";
 import { api, bytes, date, mutation } from "../../web/src/api";
 import "./versionCenter.css";
@@ -74,7 +75,29 @@ const labels: Record<string, string> = {
   unclassified: "其他文件",
 };
 
-export default function StorageSettings({ project }: { project: string }) {
+export default function StorageSettings({ project, onTab, onReturnOrigin }: {
+  project: string;
+  onTab: (value: string) => void;
+  onReturnOrigin?: () => void;
+}) {
+  return (
+    <section className="version-center" aria-label="版本管理">
+      <header className="version-heading version-page-heading">
+        <div>
+          <h1>版本管理</h1>
+          <p className="version-page-context">当前项目用量与本机实例备份</p>
+        </div>
+        {onReturnOrigin && <button type="button" onClick={onReturnOrigin}>返回原页面</button>}
+      </header>
+      <VersionTabs tab="storage" chooseTab={value => { if (value !== "storage") onTab(value); }} />
+      <div id="version-panel" role="tabpanel" aria-labelledby="version-tab-storage">
+        <StoragePanel project={project} />
+      </div>
+    </section>
+  );
+}
+
+function StoragePanel({ project }: { project: string }) {
   const [summary, setSummary] = useState<Summary>();
   const [backups, setBackups] = useState<Backup[]>([]);
   const [plan, setPlan] = useState<GCPlan>();
@@ -165,10 +188,9 @@ export default function StorageSettings({ project }: { project: string }) {
   const planPath = "/api/v5/storage/gc-plans";
 
   return (
-    <section className="version-center version-storage storage-settings" aria-labelledby="storage-settings-title">
-      <header className="version-heading">
-        <h1 id="storage-settings-title">存储与备份</h1>
-      </header>
+    <section className="version-storage storage-settings" aria-labelledby="storage-settings-title">
+      <h2 id="storage-settings-title">存储与备份</h2>
+      <p>恢复单个项目请到「历史版本」。这里的备份包含整个实例，恢复时写入新目录。</p>
       <div className="version-actions">
         <button
           type="button"

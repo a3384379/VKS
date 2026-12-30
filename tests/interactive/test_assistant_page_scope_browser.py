@@ -51,9 +51,11 @@ def test_management_pages_hide_assistants_and_preserve_document_and_prototype_dr
 
         def management_pages_have_no_assistant_or_empty_dock():
             for button, heading in (
-                ("资料管理", "原型与文档"), ("知识管理", "知识管理"), ("AI 设置", "AI 设置"), ("存储与备份", "存储与备份"),
+                ("资料管理", "原型与文档"), ("知识管理", "知识管理"), ("AI 设置", "AI 设置"), ("版本管理", "存储与备份"),
             ):
                 studio_menu_action(page, button).click()
+                if button == "版本管理":
+                    page.get_by_role("tab", name="存储与备份").click()
                 expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
                 expect(page.locator(".knowledge-window:visible,.document-ai-window:visible")).to_have_count(0)
                 expect(page.locator(".assistant-launcher:visible")).to_have_count(0)

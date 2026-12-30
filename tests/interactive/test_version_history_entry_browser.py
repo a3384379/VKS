@@ -102,12 +102,12 @@ def test_project_and_object_history_return_to_the_original_studio_view(pilot, tm
         page.goto(route(url, analysis=aid, view="materials"))
         page.get_by_role("button", name="查看项目版本", exact=True).click()
         expect(page.get_by_role("heading", name="版本管理", exact=True)).to_be_visible()
-        studio_menu_action(page, "存储与备份").click()
-        assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "analysis": [aid], "view": ["storage"]}
+        page.get_by_role("tab", name="存储与备份").click()
+        assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "analysis": [aid], "view": ["versions"], "version_tab": ["storage"]}
         expect(page.get_by_role("heading", name="存储与备份", exact=True)).to_be_visible()
 
 
-def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tmp_path, monkeypatch):
+def test_storage_tab_keeps_old_links_and_controls_at_all_widths(materials, tmp_path, monkeypatch):
     web, service, owner, _, projects = materials
     pid, aid = projects[0]
     other, _ = projects[1]
@@ -141,7 +141,7 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         page.route("**" + restore_path, lambda request: request.fulfill(json={"data": {
             "snapshot_id": "test-snapshot", "manifest_sha256": "a" * 64, "minimum_logical_bytes": 1024,
         }}))
-        page.goto(url + f"/#project={pid}&view=versions&version_tab=storage")
+        page.goto(url + f"/#project={pid}&view=storage")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
 
@@ -156,8 +156,10 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         assert collected.value.ok and collected.value.json()["data"]["objects"] == 1
         assert not leftover.exists()
         expect(sweep).to_be_disabled()
-        expect(page.get_by_role("tablist", name="版本管理分类")).to_have_count(0)
-        assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "view": ["storage"]}
+        tabs = page.get_by_role("tablist", name="版本管理分类")
+        expect(tabs.get_by_role("tab")).to_have_text(["历史版本", "最近变更", "版本对比", "存储与备份"])
+        expect(tabs.get_by_role("tab", name="存储与备份")).to_have_attribute("aria-selected", "true")
+        assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "view": ["versions"], "version_tab": ["storage"]}
 
         navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
         direct_names = ["交互原型", "知识文档", "业务图谱", "工作台"]
@@ -177,7 +179,9 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
             expect(navigation.get_by_role("button", name="知识管理", exact=True)).to_be_visible()
             expect(navigation.get_by_role("button", name="图谱管理", exact=True)).to_have_count(0)
             expect(navigation.get_by_role("button", name="AI 设置", exact=True)).to_be_visible()
-            expect(navigation.get_by_role("button", name="存储与备份", exact=True)).to_have_attribute("aria-current", "page")
+            expect(navigation.get_by_role("button", name="存储与备份", exact=True)).to_have_count(0)
+            expect(navigation.get_by_role("button", name="版本管理", exact=True)).to_have_attribute("aria-current", "page")
+            assert tabs.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
             management.press("Escape")
             expect(management).to_be_focused()
             expect(navigation.get_by_role("button", name="存储与备份", exact=True)).to_have_count(0)
@@ -191,14 +195,15 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
 
         with page.expect_response(lambda response: urlsplit(response.url).path == f"/api/v5/projects/{other}/storage/summary"):
             page.get_by_label("当前项目", exact=True).select_option(other)
-        assert parse_qs(urlsplit(page.url).fragment) == {"project": [other], "view": ["storage"]}
+        assert parse_qs(urlsplit(page.url).fragment) == {"project": [other], "view": ["versions"], "version_tab": ["storage"]}
         page.reload()
         expect(storage.get_by_role("heading", name="本地空间", exact=True)).to_be_visible()
         assert not workspace_opens
 
         page.unroute("**/materials/open", read_only_workspace)
-        studio_menu_action(page, "版本管理").click()
-        expect(page.get_by_role("heading", name="版本管理", exact=True)).to_be_visible()
+        tabs.get_by_role("tab", name="存储与备份").press("Home")
+        expect(tabs.get_by_role("tab", name="历史版本")).to_be_focused()
+        expect(storage).to_have_count(0)
         page.go_back()
         expect(storage.get_by_role("heading", name="存储与备份", exact=True)).to_be_visible()
 

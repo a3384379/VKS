@@ -640,8 +640,10 @@
     min-height: 44px;
     font-size: 16px;
   }
-  .version-main-tabs {
-    gap: 5px 12px;
+  .version-tabs.version-main-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
   }
   .version-more summary { min-height: 44px; }
   .version-center .version-dialog {
@@ -690,9 +692,6 @@
   }
 }
 
-.storage-settings > .version-heading {
-  padding-top: 20px;
-}
 .storage-settings > :not(header) {
   max-width: 920px;
 }
