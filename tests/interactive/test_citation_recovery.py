@@ -181,8 +181,8 @@ def witness(monkeypatch):
     authorized = [{"revision_id": r.id, "name": r.name, "content": r.content,
                    "document_revision_id": document.id} for r in rows]
 
-    def verify():
-        return _witness(session, "p", original, authorized, selected, {})
+    def verify(**kwargs):
+        return _witness(session, "p", original, authorized, selected, {}, **kwargs)
 
     return SimpleNamespace(verify=verify, rows=rows, roots=roots, historical=historical,
                            authorized=authorized, selected=selected,
@@ -309,3 +309,22 @@ def test_numeric_links_reference_sections_and_math_cannot_supply_body_citations(
 ])
 def test_real_prose_citations_remain_valid_beside_formulas_and_links(text):
     assert _complete(text, 2)
+
+
+def test_verbatim_scope_checks_parent_and_descendant_identity(witness):
+    from copy import deepcopy
+
+    w = witness
+    w.authorized[:] = w.authorized[:1]
+    w.historical[0] = deepcopy(w.roots[0])
+    w.original.__dict__.update(deepcopy(vars(w.rows[0])))
+    w.historical.extend(deepcopy(w.rows[1:]))
+    assert w.verify(attest_identity=True)["verbatim"]
+    assert "verbatim" not in w.verify()
+    for row in w.historical:
+        saved = row.entity_id
+        row.entity_id += "-different"
+        assert "verbatim" not in w.verify(attest_identity=True)
+        row.entity_id = saved
+    w.historical[-1].content += "\n"
+    assert "verbatim" not in w.verify(attest_identity=True)

@@ -65,7 +65,7 @@ def migrate(materials, monkeypatch):
         policy = PolicyInput(enabled=True, allow_external=True, model_id="synthetic", endpoint="https://api.openai.com/v1")
         s.add(ModelPolicy(id=uid(), project_id=pid, settings=policy.model_dump()))
 
-    def move(old=_OLD_CHAPTER, new=_NEW_CHAPTER, *, name="1. 借书", second=False, changed_target=False):
+    def move(old=_OLD_CHAPTER, new=_NEW_CHAPTER, *, name="1. 借书", second=False, changed_target=False, companion=None):
         proto = stage(*project, "prototype", '<title>借阅</title><button id="go">借阅</button>')
         doc = stage(*project, "documents", old)
         extra = [stage(*project, "documents", "# 限额\n\n限借 6 本。", name="other", filename="other.md")] if second else []
@@ -74,8 +74,10 @@ def migrate(materials, monkeypatch):
                                    target={"route": "/", "frame_path": [], "selector": "#go", "label": "借阅"})
         _, rows, _, key, version, _ = engine.prepare(actor, pid, ordinary)
         names = [name, "限额"] if second else [name]
+        if companion:
+            names.append(companion)
         ids = [next(r["revision_id"] for r in rows if r["name"] == n) for n in names]
-        summary = _DRAFT + (" 限借 6 本。[2]" if second else "")
+        summary = _DRAFT + (" 限借 6 本。[2]" if second else "") + (" 查看流转。[2]" if companion else "")
         binding = InteractiveBinding(analysis_set_id=aid, package_id=proto["artifact_id"], target=ordinary.target,
                                      section_revision_ids=ids, point={"title": "借阅", "summary": summary})
         generation = {"origin": "model", "model_id": "synthetic", "confidence": .95,
@@ -361,3 +363,155 @@ def test_revoked_evidence_cannot_be_quoted_from_a_negative_review(migrate, monke
     assert "rule_gap" not in error.value.details
     assert "按证登记" not in str(error.value.details)
     assert _usage(case) == [("succeeded", 113, 21)]
+
+
+_SEQUENCE = """## 借阅流转
+
+```mermaid
+sequenceDiagram
+    participant A as 读者
+    participant B as 图书馆
+    A->>B: 出示借书证
+    alt 有库存
+        B->>A: 登记借阅
+    else 无库存
+        B->>A: 排队
+    end
+```
+
+<a id="next"></a>"""
+
+
+def test_unchanged_sequence_is_copy_only_not_citable_prose(migrate):
+    from vks_api.association_grounding import SourceSlot
+
+    case = migrate(_OLD_CHAPTER + "\n\n" + _SEQUENCE, _NEW_CHAPTER + "\n\n" + _SEQUENCE, companion="借阅流转")
+    assert case.read()["validity_status"] == "stale"
+    assert not SourceSlot.read({"revision_id": "id", "name": "借阅流转", "content": _SEQUENCE}).blocks
+    with pytest.raises(DomainError, match="原关联") as error:
+        _preview(case, case.request().model_copy(update={"instruction": "改写"}))
+    assert error.value.details["reason_code"] == "source_invalid" and not case.calls
+    preview = _preview(case)
+    assert preview["recovery"] and preview["explanation"] == case.summary
+    assert "A->>B: 出示借书证" in str(case.calls)
+    case.engine.confirm_reassociations(case.actor, case.pid, [preview["preview_id"]])
+    saved = case.read()
+    assert saved["validity_status"] == "valid" and saved["summary"] == case.summary
+    assert saved["citation_groups"] == [[r["revision_id"]] for r in saved["sections"]]
+    assert saved["sections"][1]["name"] == "借阅流转"
+
+
+def test_edited_sequence_cannot_be_recovered_as_a_copy(migrate):
+    old = "# 手册\n\n" + _SEQUENCE
+    case = migrate(old, old.replace("有库存", "无库存"), name="借阅流转")
+    with pytest.raises(DomainError):
+        _preview(case)
+    assert case.read()["validity_status"] == "stale" and not case.calls
+
+
+_RULE = "按原申请绑定的用户办理"
+_CONDITION = "用户编号为空时"
+_FAILURE = "候选为空会导致办理失败，请核对申请"
+_TEXT = f"# 手册\n\n## 借书\n\n{_RULE}。{_CONDITION}，按项目查找候选人。{_FAILURE}。"
+_NOTE = "**找不到用户时**，如果原申请的用户编号为空，查找后仍无人可用，系统会返回错误。核对原申请。不能用其他用户代替。"
+
+
+@pytest.mark.parametrize("change", ["", "wrong_rule", "missing", "conflict", "wrong_condition", "wrong_failure"])
+def test_failure_diagnostic_requires_independent_same_scope_quotes(migrate, monkeypatch, change):
+    case = migrate(_TEXT, _TEXT + "\n\n" + _NOTE, name="借书")
+
+    def respond(config, body):
+        wire = json.loads(body.get("messages", body.get("input"))[1]["content"])
+        assert _NOTE in str(wire) and "旧稿专属标记" not in str(wire)
+        check = {"position": 1, "condition": _CONDITION, "rule": _RULE, "failure": _FAILURE, "impact": "existing_failure"}
+        if change.startswith("wrong_"):
+            check[change.removeprefix("wrong_")] = _NOTE
+        if change == "conflict":
+            check["impact"] = "changed"
+        answer = {"results": [{"position": 1, "scope": "preserved", "quote": ""}],
+                  "failure_checks": [] if change == "missing" else [check]}
+        return response_for(answer, config["protocol"], (113, 21), [])
+
+    monkeypatch.setattr(ai_gateway, "request_model", respond)
+    if change:
+        with pytest.raises(DomainError) as error:
+            _preview(case)
+        assert error.value.details["reason_code"] == "SCOPE_MISMATCH"
+        assert case.read()["validity_status"] == "stale"
+    else:
+        preview = _preview(case)
+        assert preview["recovery"]
+        case.engine.confirm_reassociations(case.actor, case.pid, [preview["preview_id"]])
+        assert case.read()["validity_status"] == "valid"
+    assert case.read()["summary"] == case.summary
+
+
+@pytest.mark.parametrize("change", [
+    "different-user", "new-threshold", "new-instruction", "different-condition", "change-of-rule", "hidden",
+    "prefix", "duplicate", "no-failure", "no-condition", "missing-rule", "new-authorization", "changed-body",
+    "negated-outcome", "positive-lookup", "new-obligation",
+])
+def test_diagnostic_is_never_a_license_to_replace_a_rule(change):
+    from vks_api.association_recovery import _failure_note
+
+    text = _TEXT
+    note = _NOTE
+    if change == "different-user":
+        note = note.replace("原申请", "原订单")
+    elif change == "new-threshold":
+        note += "核对至少 6 项。"
+    elif change == "new-instruction":
+        note += "重新办理。"
+    elif change == "different-condition":
+        note = note.replace("编号为空", "编号不为空")
+    elif change == "change-of-rule":
+        note += "检查后改用默认用户。"
+    elif change == "hidden":
+        note += "检查账号&#x3002;"
+    elif change == "duplicate":
+        text += "\n\n" + _FAILURE + "。"
+    elif change == "no-failure":
+        text = text.replace(_FAILURE, "执行后结束")
+    elif change == "no-condition":
+        text = text.replace(_CONDITION, "未查询到数据时")
+    elif change == "missing-rule":
+        text = text.replace(_RULE, "如有问题请核实")
+    elif change == "negated-outcome":
+        note = note.replace("系统会", "系统不会")
+    elif change == "positive-lookup":
+        note = note.replace("仍无人可用", "已有人可用")
+    elif change == "new-obligation":
+        note += "核对后须撤销原申请。"
+    elif change == "new-authorization":
+        note += "检查后允许替换。"
+    current = text + "\n\n" + note
+    if change == "prefix":
+        current = note + "\n\n" + text
+    if change == "changed-body":
+        current = current.replace(_RULE, "不" + _RULE)
+    assert not _failure_note({"name": "借书", "content": text}, {"name": "借书", "content": current}, note)
+
+
+@pytest.mark.parametrize("change", [
+    "ordinary_code", "unknown", "missing_end", "directive", "dangling", "moved", "html", "empty", "other",
+])
+def test_diagram_recovery_rejects_non_sequences_and_different_owners(change):
+    from vks_api.association_navigation import unchanged_sequence
+
+    text = {
+        "ordinary_code": _SEQUENCE.replace("mermaid", "python"),
+        "unknown": _SEQUENCE.replace("sequenceDiagram", "graph LR"),
+        "missing_end": _SEQUENCE.replace("    end", ""),
+        "directive": _SEQUENCE.replace("    end", "    %%{init: {}}%%\n    end"),
+        "dangling": _SEQUENCE.replace("A->>B", "A->>C"),
+        "html": _SEQUENCE.replace("排队", "<a>排队</a>"),
+        "empty": "## 借阅流转\n\n```mermaid\nsequenceDiagram\n```",
+    }.get(change, _SEQUENCE)
+    item = {"content": text, "name": "借阅流转"}
+    prior = SimpleNamespace(**item, entity_id="a", metadata_json={"heading_path": ["手册", "借阅流转"]})
+    current = SimpleNamespace(**vars(prior))
+    if change == "moved":
+        current.metadata_json = {"heading_path": ["禁用", "借阅流转"]}
+    elif change == "other":
+        current.entity_id = "b"
+    assert not unchanged_sequence(prior, current, item)
