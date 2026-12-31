@@ -25,6 +25,17 @@ def table_parts(block):
     return None
 
 
+def _scope_length(intro):
+    """Count explicitly scoped siblings, keeping open-ended scopes to a block boundary."""
+    counted = re.search(r"(?<![第0-9一二两三四五六七八九十百])([0-9]{1,4}|[一二两三四五六七八九十])\s*(?:项|条|段|种|个|点|类|步)", intro)
+    if counted:
+        value = counted[1].replace("两", "二")
+        return max(1, int(value)) if value.isdecimal() else "〇一二三四五六七八九十".index(value)
+    if re.search(r"以下|下列|如下|下面|后续|接下来|均为|均属|全部|\b(?:following|below)\b", intro, re.IGNORECASE):
+        return None
+    return 1
+
+
 @dataclass(frozen=True)
 class SourceSlot:
     revision_id: str
@@ -42,7 +53,8 @@ class SourceSlot:
         lines = text.splitlines()
         original_lines = original.splitlines()
         blocks, parents = [], []
-        prefix = previous_end = 0
+        scopes = []
+        previous_end = 0
         for token in MarkdownIt("commonmark").parse(text):
             if token.level or not token.map or token.type not in {
                 "paragraph_open", "bullet_list_open", "ordered_list_open", "blockquote_open",
@@ -58,7 +70,13 @@ class SourceSlot:
             # Keep passage numbering stable. A colon introducing a following
             # list/paragraph applies to that whole block, including every row
             # of a split table. Do not jump over headings or code fences.
-            parent = prefix if prefix and not any(line.strip() for line in original_lines[previous_end:start]) else 0
+            if any(line.strip() for line in original_lines[previous_end:start]):
+                scopes.clear()
+            parent = 0
+            if scopes:
+                parent, left = scopes.pop()
+                if left is None or left > 1:
+                    scopes.append((parent, None if left is None else left - 1))
             table = table_parts(block)
             if table and not any(re.search(r"\|\s*`?\d{5,8}`?\s*\|", line) for line in table[1]):
                 header, rows = table
@@ -67,7 +85,8 @@ class SourceSlot:
                 blocks.append(block)
             parents.extend([parent] * (len(blocks) - len(parents)))
             introduces = token.type == "paragraph_open" and block.rstrip("*_ \t").endswith(("：", ":"))
-            prefix = len(blocks) if introduces else 0
+            if introduces:
+                scopes.append((len(blocks), _scope_length(block)))
             previous_end = end
         return cls(row["revision_id"], row["name"], tuple(blocks), tuple(parents))
 
@@ -286,8 +305,11 @@ def verify_article(text, ordered, index):
                 following.add((n, pos))
             else:
                 following.add(None)
-                if parent and table_parts(body):
-                    following.add((n, parent))  # subsequent rows share the qualifier
+                # A sibling paragraph or table row may share the same
+                # introduction. Nested scopes can return to outer siblings.
+                while parent:
+                    following.add((n, parent))
+                    parent = index[ordered[n - 1]].parents[parent - 1]
         if not following:
             conflict()
         contexts = following

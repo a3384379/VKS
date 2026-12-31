@@ -75,3 +75,15 @@ def test_business_operators_do_not_collapse_in_retrieval(original, novel):
         chapter("退款审批" + novel, "new"),
     ]
     assert expansion(rows, [sha("r")], {"r"}, "退款审批", [], authorized=rows) == [rows[0], rows[2]]
+
+
+@pytest.mark.parametrize("intro", ["以下两项均为禁止操作：", "**下列 2 项禁止：**", "以下操作均不允许："])
+def test_multi_paragraph_scope_survives_selection_and_confirmation(intro):
+    slots = source_index([chapter(f"{intro}\n\n直接扣款。\n\n跳过复核。\n\n正常查询。")])
+    for selection in ("@3 [1]", "@2,3 [1]", "跳过复核。 [1]"):
+        text = render_article({"s1": selection}, ["r"], slots)
+        assert intro in text
+        with pytest.raises(DomainError):
+            verify_article(text.replace(intro + " [1]\n\n", ""), ["r"], slots)
+    if "两" in intro or "2" in intro:
+        assert intro not in render_article({"s1": "@4 [1]"}, ["r"], slots)
