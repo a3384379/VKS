@@ -3,9 +3,9 @@
 import re
 from dataclasses import dataclass
 
-from markdown_it import MarkdownIt
-
-from .association_lineage import evidence_body, passage
+from .association_lineage import evidence_body
+from .association_protection import match_rules
+from .association_scope import source_blocks, table_parts
 from .association_text import prose_numbers, visible_evidence
 from .service import DomainError
 
@@ -17,25 +17,6 @@ def conflict():
     )
 
 
-def table_parts(block):
-    lines = block.splitlines()
-    if (len(lines) >= 3 and lines[0].startswith("|") and re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+", lines[1])
-            and all(line.startswith("|") and line.endswith("|") for line in lines)):
-        return "\n".join(lines[:2]), lines[2:]
-    return None
-
-
-def _scope_length(intro):
-    """Count explicitly scoped siblings, keeping open-ended scopes to a block boundary."""
-    counted = re.search(r"(?<![第0-9一二两三四五六七八九十百])([0-9]{1,4}|[一二两三四五六七八九十])\s*(?:项|条|段|种|个|点|类|步)", intro)
-    if counted:
-        value = counted[1].replace("两", "二")
-        return max(1, int(value)) if value.isdecimal() else "〇一二三四五六七八九十".index(value)
-    if re.search(r"以下|下列|如下|下面|后续|接下来|均为|均属|全部|\b(?:following|below)\b", intro, re.IGNORECASE):
-        return None
-    return 1
-
-
 @dataclass(frozen=True)
 class SourceSlot:
     revision_id: str
@@ -44,54 +25,19 @@ class SourceSlot:
     # One-based source positions. 0 means a standalone Markdown block.
     parents: tuple[int, ...]
 
+    groups: tuple[tuple[int, int], ...] = ()
+    stable: bool = False
+    terms: tuple[tuple[str, str], ...] = ()
+
     @classmethod
-    def read(cls, row):
-        # Parse the whole chapter first. Splitting on blank lines inside a
-        # fence/list/table could turn an example or exception into a rule.
-        original = passage(row["name"], row["content"])
-        text = evidence_body(original)
-        lines = text.splitlines()
-        original_lines = original.splitlines()
-        blocks, parents = [], []
-        scopes = []
-        previous_end = 0
-        for token in MarkdownIt("commonmark").parse(text):
-            if token.level or not token.map or token.type not in {
-                "paragraph_open", "bullet_list_open", "ordered_list_open", "blockquote_open",
-            }:
-                continue
-            start, end = token.map
-            block = "\n".join(lines[start:end]).strip()
-            block = re.sub(r'<a\s+id="[^"]*"></a>', '', block).strip()
-            # Link-only indexes can locate evidence but cannot substantiate claims.
-            plain = re.sub(r"!?\[[^\]\n]*\]\([^()\n]*\)", "", block)
-            if not re.search(r"\w", plain) or block == row["name"]:
-                continue
-            # Keep passage numbering stable. A colon introducing a following
-            # list/paragraph applies to that whole block, including every row
-            # of a split table. Do not jump over headings or code fences.
-            if any(line.strip() for line in original_lines[previous_end:start]):
-                scopes.clear()
-            parent = 0
-            if scopes:
-                parent, left = scopes.pop()
-                if left is None or left > 1:
-                    scopes.append((parent, None if left is None else left - 1))
-            table = table_parts(block)
-            if table and not any(re.search(r"\|\s*`?\d{5,8}`?\s*\|", line) for line in table[1]):
-                header, rows = table
-                blocks.extend(header + "\n" + line for line in rows)
-            else:
-                blocks.append(block)
-            parents.extend([parent] * (len(blocks) - len(parents)))
-            introduces = token.type == "paragraph_open" and block.rstrip("*_ \t").endswith(("：", ":"))
-            if introduces:
-                scopes.append((len(blocks), _scope_length(block)))
-            previous_end = end
-        return cls(row["revision_id"], row["name"], tuple(blocks), tuple(parents))
+    def read(cls, row, *, stable=False, terms=()):
+        return cls(row["revision_id"], row["name"], *source_blocks(row), stable=stable, terms=terms)
 
     def with_context(self, ids):
         chosen = set(ids)
+        for start, end in self.groups:
+            if any(i in chosen for i in range(start, end + 1)):
+                chosen.update(range(start, end + 1))
         # Resolve nested conditions from the inside out. When only the
         # introduction was requested, do not present it as a standalone rule.
         for i in range(len(self.parents), 0, -1):
@@ -118,52 +64,24 @@ class SourceSlot:
         return hits
 
 
-# A quantity by itself (or an index in a reference list) is not an anchor.
-# Preserve the *statement* or table row that assigns it its meaning.
-_FACT = re.compile(
-    r"必须|需要|应当|不得|允许|禁止|仅限|不能|无需|除非|否则|只有|如果|超过|不足|上限|下限|"
-    r"条件|例外|前提|前需|后才|公式|计算式|[0-9]+(?:\.\d+)?(?:[a-zA-Z%\u4e00-\u9fff])|"
-    r"[\w)][×÷*=+<>≤≥≠/][\w(]"
-)
-
-
-def _facts(text):
-    # Strip only Markdown container markers before whitespace removal.
-    # "-500" is a signed quantity and "1.5" is not a list item.
-    lines = [re.sub(r"^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))+", "", line)
-             for line in visible_evidence(text).splitlines()]
-    for i, line in enumerate(lines):
-        if line.startswith("|") and i + 1 < len(lines) and re.fullmatch(r"[|: \t-]+", lines[i + 1]):
-            continue
-        line = re.sub(r"\[\d+\]|[\s`$]|\*\*", "", line)
-        # Compare whole rows, not individual cells from unrelated actions.
-        if line.startswith("|"):
-            if _FACT.search(line):
-                yield line
-            continue
-        for clause in re.split(r"[。！？；;]", line):
-            if len(clause) >= 3 and _FACT.search(clause):
-                yield clause
-
-
-def protected_passages(baseline, required, index):
-    """Recover only old facts still in authorized, required sources, locally."""
+def protected_passages(baseline, required, index, *, revision_context=None):
+    """Fail closed when an old normative statement cannot be independently proved."""
     if not baseline or not required:
         return {}
-    old = set(_facts(evidence_body(baseline)))
-    protected = {}
-    if old:
-        for rid in required:
-            if rid not in index:
-                continue
-            for pos, block in enumerate(index[rid].blocks, 1):
-                if not old.isdisjoint(_facts(block)):
-                    protected.setdefault(rid, set()).add(pos)
+    prior = SourceSlot.read({"revision_id": "", "name": "", "content": baseline})
+    protected = match_rules(prior, required, index, revision_context)
+    if protected is None:
+        raise DomainError(
+            "VKS_EVIDENCE_STALE", "原稿中的条件、例外或计算规则尚未逐项核实，已保留原稿", 422,
+            details={"reason": "unverified_rule", "reason_code": "unverified_rule"},
+        )
     return protected
 
 
-def source_index(rows):
-    return {r["revision_id"]: SourceSlot.read(r) for r in rows}
+def source_index(rows, *, stable_source=None, terms=()):
+    return {r["revision_id"]: SourceSlot.read(r, stable=r["revision_id"] == stable_source,
+                                              terms=terms if r["revision_id"] == stable_source else ())
+            for r in rows}
 
 
 def indexed_chapter(row, index):
@@ -252,9 +170,14 @@ def attach(block, number):
     return block + f" [{number}]"
 
 
-def verify_article(text, ordered, index):
+def verify_article(text, ordered, index, *, retained=None):
     """Used for both rendered output and edits, never relying on the preview flag."""
     seen = set()
+    # A matching row or suffix elsewhere in the article is not proof.
+    # Consume only whole blocks reached via the actual parent transitions.
+    pending = {(n, pos) for n, rid in enumerate(ordered, 1) if retained and rid in retained
+               for pos in index[rid].with_context(retained[rid])}
+    last_position = {}
     # Longest whole-block match first, including multi-paragraph lists.
     allowed = {}
     for i, rid in enumerate(ordered, 1):
@@ -265,9 +188,12 @@ def verify_article(text, ordered, index):
     # Check selected rows with the exact header. Joining several rows from
     # one section must not allow inserting arbitrary data between them.
     expanded = []
-    for piece in text.strip().split("\n\n"):
+    # Leading indentation is meaningful: a second, indented citation may
+    # be code even if another paragraph cites the same source in prose.
+    for piece in text.rstrip().lstrip("\n").split("\n\n"):
         table = table_parts(piece)
-        if table and not any(piece == body for body, _, _ in allowed.get(piece.partition("\n")[0], ())):
+        if table and not any(body == piece or body.startswith(piece + "\n\n")
+                             for body, _, _ in allowed.get(piece.partition("\n")[0], ())):
             expanded.extend(table[0] + "\n" + row for row in table[1])
         else:
             expanded.append(piece)
@@ -279,6 +205,8 @@ def verify_article(text, ordered, index):
     # twice under different conditions. Each introduction must be followed
     # immediately by its own dependent block within the very same source.
     prefixes = {(n, parent) for n, rid in enumerate(ordered, 1) for parent in index[rid].parents if parent}
+    linked = {(n, pos) for n, rid in enumerate(ordered, 1)
+              for start, end in index[rid].groups for pos in range(start, end)}
     contexts = {None}
     while remaining:
         if remaining.startswith("## "):
@@ -295,13 +223,21 @@ def verify_article(text, ordered, index):
             conflict()
         body, n, _ = max(exact, key=lambda p: len(p[0]))
         following = set()
+        matched = set()
         for candidate, number, pos in exact:
             if (candidate, number) != (body, n):
                 continue
             parent = index[ordered[n - 1]].parents[pos - 1]
-            if ((n, parent) if parent else None) not in contexts:
+            expected = (n, parent) if parent else None
+            if (n, pos - 1) in linked:
+                expected = ("next", n, pos)
+            if expected not in contexts:
                 continue
-            if (n, pos) in prefixes:
+            if pending:
+                matched.add(pos)
+            if (n, pos) in linked:
+                following.add(("next", n, pos + 1))
+            elif (n, pos) in prefixes:
                 following.add((n, pos))
             else:
                 following.add(None)
@@ -312,6 +248,18 @@ def verify_article(text, ordered, index):
                     parent = index[ordered[n - 1]].parents[parent - 1]
         if not following:
             conflict()
+        if matched:
+            # An ambiguous sibling cannot jump back to a standalone rule
+            # before the active qualifier, even if the editor repeats it.
+            # Uniquely attributable passages can still be rearranged.
+            previous = last_position.get(n, 0)
+            if len(matched) > 1:
+                matched = {pos for pos in matched if pos > previous}
+                if not matched:
+                    conflict()
+            position = min(matched)
+            last_position[n] = max(previous, position)
+            pending.discard((n, position))
         contexts = following
         if section != section_heading(index[ordered[n - 1]]):
             conflict()
@@ -323,9 +271,9 @@ def verify_article(text, ordered, index):
                 if polarities.setdefault(key, negative) != negative:
                     conflict()
         seen.add(str(n))
-        remaining = remaining[len(body):].lstrip()
+        remaining = remaining[len(body):].lstrip("\n")
     expected = {str(i) for i in range(1, len(ordered) + 1)}
-    if None not in contexts or seen != expected or set(prose_numbers(evidence_body(text))) != expected:
+    if pending or None not in contexts or seen != expected or set(prose_numbers(evidence_body(text))) != expected:
         conflict()
 
 
@@ -335,12 +283,12 @@ def section_heading(slot):
     return f"## {name}\n\n"
 
 
-def render_article(parts, ordered, index, *, baseline="", required=()):
+def render_article(parts, ordered, index, *, baseline="", required=(), revision_context=None):
     if not ordered or len(ordered) != len(set(ordered)):
         conflict()
     if set(ordered) - index.keys():
         conflict()
-    retained = protected_passages(baseline, required, index)
+    retained = protected_passages(baseline, required, index, revision_context=revision_context)
     rendered = []
     selections = [parts[f"s{n}"].strip() for n in range(1, len(parts) + 1)]
     if len(ordered) > len(parts):
@@ -358,3 +306,23 @@ def render_article(parts, ordered, index, *, baseline="", required=()):
     article = "\n\n".join(rendered)
     verify_article(article, ordered, index)
     return article
+
+
+def bound_passage(row, summary):
+    """Find a unique standalone bound passage in an authorized chapter.
+
+    Never derive the hint from a draft title, lexical overlap or a
+    partial text match. The model only receives the current source.
+    """
+    slot = SourceSlot.read(row)
+    if len(slot.blocks) < 2:
+        return None
+    matches = []
+    for i, block in enumerate(slot.blocks, 1):
+        if (slot.with_context([i]) != [i] or i in slot.parents or list(prose_numbers(block))):
+            continue
+        if section_heading(slot) + attach(block, 1) == summary:
+            matches.append(i)
+    if len(matches) != 1:
+        return None
+    return {**indexed_chapter(row, {slot.revision_id: slot}), "bound_passage": matches[0]}

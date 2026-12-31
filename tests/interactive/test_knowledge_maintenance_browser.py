@@ -1,5 +1,6 @@
 """Studio rule configuration and execution on an isolated live API."""
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
 from vks_api.jobs import execute_job
@@ -590,7 +591,12 @@ def test_maintenance_separates_citations_supplements_and_saved_lectures(material
         assert rows.evaluate_all("items => items.every(el => el.scrollWidth <= el.clientWidth)")
 
 
-def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("lectures", "summary"), [
+    ({"remaining_lectures": 1}, "讲解 1 条"),
+    ({"remaining_lectures": 13, "missing_lectures": 2, "pending_lectures": 8, "evidence_gap_lectures": 3},
+     "讲解缺失 2 条、讲解待校验 8 条、讲解缺证 3 条"),
+])
+def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatch, lectures, summary):
     web, _, _, _, [(pid, aid), _] = materials
     with (
         native_studio(web.app, tmp_path, monkeypatch) as url,
@@ -611,7 +617,7 @@ def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatc
             else:
                 assert "grouped=true" in route.request.url
                 row["task"] = {"id": "first", "started": row["created_at"], "trigger": "manual",
-                               "count": 37, "totals": {"refresh_citation": 17, "save_explanation": 33, "checked_bindings": 61, "remaining_lectures": 1}}
+                               "count": 37, "totals": {"refresh_citation": 17, "save_explanation": 33, "checked_bindings": 61, **lectures}}
                 route.fulfill(json={"recent": [row]})
 
         page.route("**/autopilot?*", history)
@@ -620,7 +626,7 @@ def test_grouped_tasks_load_activities_on_demand(materials, tmp_path, monkeypatc
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         task = page.locator(".watch-task > button")
         expect(task).to_contain_text("37 条动态")
-        expect(task).to_contain_text("已复核 61 条关联 · 待处理 讲解 1 条")
+        expect(task).to_contain_text("已复核 61 条关联 · 待处理 " + summary)
         expect(task).to_contain_text("更新引用 17 · 生成讲解 33")
         assert not requests and task.evaluate("el => el.scrollWidth <= el.clientWidth")
         task.click()

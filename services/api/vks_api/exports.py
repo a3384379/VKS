@@ -43,7 +43,8 @@ def allow_artifact(art, capabilities, session=None):
     meta = artifact_policy(session, art) if session is not None else art.metadata_json or {}
     return (
         ((art.kind != "source" and not meta.get("requires_source_read")) or capabilities.get("allowed_source"))
-        and (art.sensitivity != "confidential" or capabilities.get("allowed_confidential"))
+        and ((art.sensitivity != "confidential" and not meta.get("requires_confidential_read"))
+             or capabilities.get("allowed_confidential"))
         and (
             (art.kind not in ("trace", "capture") and not meta.get("requires_trace_read"))
             or capabilities.get("allowed_trace")

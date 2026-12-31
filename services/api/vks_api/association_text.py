@@ -5,10 +5,6 @@ import unicodedata
 
 from markdown_it import MarkdownIt
 
-# The parking formula catalog names this rule “月固定数×月数”. The
-# monthly-card billing rules express the same calculation as fixed price
-# multiplied by renewal months. Match the complete expressions only.
-_PARKING_MONTHLY_FIXED = ("月固定金额×月数", "月固定数×月数")
 DETAIL_LOSS_PREFIX = "预览遗漏了原关联的关键细节"
 
 
@@ -16,10 +12,23 @@ def preserve_formulas(instruction: str) -> bool:
     return bool(re.search(r"(?:保留|沿用|不要删(?:除)?|别删)[^，。；,;\n]{0,24}(?:公式|计算式)", instruction))
 
 
+# Do not case-fold variables or use compatibility normalization: N and n,
+# x² and x2, and expressions with different array indices can be distinct.
+_TYPOGRAPHY = str.maketrans("＊−＋＝（）％，：；", "*-+=()%,:;")
+_CALCULATION = re.compile(r"[\w)\]](?:[×÷=+*/^]|-(?=[A-Za-z]+\())[-+\w(]")
+
+
 def formula_key(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).casefold()
-    text = re.sub(r"\[\d+\]|\*{2,}|[`$\s]", "", text)
-    return text.replace(r"\times", "×").replace(r"\div", "÷").translate(str.maketrans("*−", "×-"))
+    text = unicodedata.normalize("NFC", text).translate(_TYPOGRAPHY)
+    text = re.sub(r"(?<![\w*])\*\*([^*\n]+)\*\*(?![\w*])", r"\1", text)
+    text = re.sub(r"(?<![\w$])[$]([^$\n]+)[$](?![\w$])", r"\1", text)
+    text = re.sub(r"(?<=\s)\[\d+\](?=\s*(?:\||$|[。；;]))", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\\times(?![a-zA-Z])", "×", text)
+    text = re.sub(r"\\div(?![a-zA-Z])", "÷", text)
+    text = re.sub(r"(?<!\*)\*(?!\*)", "×", text)
+    # Preserve line boundaries and separate numeric tokens (1 2 is not 12).
+    text = re.sub(r"[^\S\n]+", " ", text)
+    return re.sub(r"`|(?<![A-Za-z0-9])[^\S\n]+|[^\S\n]+(?![A-Za-z0-9])", "", text)
 
 
 def _row_codes(line: str):
@@ -33,7 +42,7 @@ def _row_codes(line: str):
 
 
 def formula_anchors(body: str) -> dict[str, str]:
-    """Extract identifiable formula codes and symbolic expressions from a working draft."""
+    """Keep expressions intact, including function parameters and precision."""
     anchors = {}
     formula_level = None
     for line in body.splitlines():
@@ -47,34 +56,27 @@ def formula_anchors(body: str) -> dict[str, str]:
         if formula_level is not None or re.search(r"公式|计算式|[×÷]", line):
             for code in sorted(_row_codes(line)):
                 anchors[code] = code
-        # Keep calculation cells and explicitly delimited inline expressions;
-        # prose surrounding them is free to change during revision.
-        segments = line.split("|") if line.lstrip().startswith("|") else re.findall(r"\*\*([^*]+)\*\*|`([^`]+)`|\$([^$]+)\$", line)
-        for segment in segments:
-            text = segment if isinstance(segment, str) else next(part for part in segment if part)
-            for part in re.split(r"[，。；：,;:]", text):
-                part = part.strip()
-                key = formula_key(part).rstrip(".")
-                if len(key) <= 120 and re.search(r"[\w)]+(?:[×÷=]|(?<=\))-(?=[a-z]+\())[\w(]+", key):
-                    anchors[key] = part
+        for segment in re.split(r"[|。；;\n]", line):
+            part = segment.strip()
+            key = formula_key(part)
+            if not _CALCULATION.search(key):
+                continue
+            # Strip a label, never a coefficient or an adjacent calculation.
+            label = re.match(r"^(?:公式|计算式)(?:为|:)", key)
+            if label:
+                key = key[label.end():]
+            anchors[key] = part
     return anchors
 
 
 def contains_formula(text: str, key: str) -> bool:
     if key.isascii() and key.isdigit():
         return bool(re.search(rf"(?<![0-9]){key}(?![0-9])", text))
-    if key in _PARKING_MONTHLY_FIXED:
-        return any(
-            (match.start() == 0 or text[match.start() - 1] not in "×÷+-/")
-            and (match.end() == len(text) or text[match.end()] not in "×÷=+-/")
-            for expression in _PARKING_MONTHLY_FIXED
-            for match in re.finditer(r"[([{]*" + re.escape(expression) + r"[)\]}]*", text)
-        )
-    if not key.endswith((")", "]")):
-        # Do not count a shorter expression if it is followed by an operator,
-        # since that would accept an added multiplier or another operand.
-        return bool(re.search(re.escape(key) + r"(?![×÷=])", text))
-    return key in text
+    # Match a complete statement or table cell. A comma can also separate
+    # function arguments or introduce a rounding or unit qualifier. Only
+    # accept it before the expression, never as proof of the end.
+    return bool(re.search(r"(?:^|[|。;；\n、,:：]|(?:公式|计算式)为)" + re.escape(key)
+                          + r"(?=$|[|。;；\n])", text))
 
 
 def reassociation_detail_loss(baseline: str, candidate: str, instruction: str) -> str | None:

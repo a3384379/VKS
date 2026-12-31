@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from .business_graph_gap_ai import gap_model_config
-from .explanation_batches import binding_reference, readable_capabilities, saved_explanations
+from .explanation_batches import assess_explanations, binding_reference, readable_capabilities
 from .knowledge_prototype_review import business_proofs
 from .materials import MaterialService, StudioWorkspace
 from .models import Artifact, Relation
@@ -46,14 +46,16 @@ def review(service, s, actor, pid, analysis, ids, expected):
     if len(packages) != 1:
         conflict()
     package = s.get(Artifact, packages.pop())
-    saved = saved_explanations(
+    # Supplementing the source set must not bypass a repair or a denied read.
+    reserved = set()
+    assess_explanations(
         service, s, pid, [binding_reference(b) for b in selected], readable_capabilities(service, s, actor, pid),
-        unordered=True,
+        unordered=True, reserved=reserved,
     )
     candidates = []
     if safe_package(s, pid, package):
         for item in selected:
-            if item["id"] in saved or not eligible(s, item):
+            if item["id"] in reserved or not eligible(s, item):
                 continue
             ref = binding_reference(item)
             if business_proofs(s, aid, ref) != set(ref["section_ids"]):

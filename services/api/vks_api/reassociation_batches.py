@@ -14,6 +14,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.pool import QueuePool
 
 from .ai_gateway import ModelPolicy, ModelUsage
+from .association_expansion import REFUSALS
 from .association_limits import host_request_ceiling, request_concurrency
 from .bulk_association import BulkAssociationService, target_id
 from .chatgpt_plan import require_api_key_batch
@@ -33,12 +34,28 @@ TERMINAL = {"succeeded", "failed", "cancelled"}
 MIGRATION_BLOCKED = "当前草稿正在迁移资料引用。可在资料管理查看进度或停止迁移。"
 
 
-def preview_outcome(answer):
+BLOCKED = {
+    "unverified_rule": "原稿中的条件、例外或计算规则尚未逐项核实，已保留原稿。",
+    "citation_mismatch": "原引用顺序或数量不一致，已保留原关联。",
+    "supplement_invalid": "附加的原型证据无法核实，已保留原关联。",
+    "source_unselected": "当前选择缺少原依据，已保留原关联。",
+    "source_unavailable": "当前可用资料无法覆盖全部原引用，已保留原关联。",
+    "source_changed": "原依据已变化，已保留原关联。",
+    "source_removed": "原依据已移除，已保留原关联。",
+    "source_invalid": "原依据缺少可核验的正文，已保留原关联。",
+    "navigation_unresolved": "索引没有指向唯一且可核实的正文，已保留原关联。",
+    "binding_locked": "当前关联已锁定，保留原稿。",
+}
+
+
+def preview_outcome(answer, refusal=None):
     if answer.get("can_confirm") and answer.get("preview_id"):
         return {"status": "generated", "preview_id": answer["preview_id"]}
     outcome = {"status": "insufficient", "preview_id": None}
     if warning := answer.get("_retention_warning"):
         outcome["detail_loss"] = warning
+    elif refusal in REFUSALS:
+        outcome["reason_code"] = refusal
     elif not answer.get("sections"):
         outcome["reason_code"] = "no_citations"
     elif answer.get("confidence", 0) < 0.7:
@@ -95,10 +112,19 @@ class BatchResultQuery(Input):
     )
 
 
+def _preview_engine(service):
+    # Share the bounded preparation cache with confirmation. _unchanged
+    # still checks the actor, exact form, policy and sources in the writer.
+    engine = getattr(service, "_reassociation_engine", None)
+    if engine is None:
+        engine = vars(service).setdefault("_reassociation_engine", InteractiveAssistant(service))
+    return engine
+
+
 class ReassociationBatchService:
     def __init__(self, service):
         self.service = service
-        self.engine = InteractiveAssistant(service)
+        self.engine = _preview_engine(service)
         self.inventory = BulkAssociationService(service)
 
     def _job(self, s, actor, pid, jid):
@@ -624,6 +650,7 @@ class ReassociationBatchService:
                     "message": "当前模型可用的资料不包含本项原关联的完整依据。可核对依据后重试，或从本次移除。"
                     if restricted
                     else {
+                        **BLOCKED,
                         "unresolved_baseline": "原引用未能完整定位，已保留原关联。资料更新后可重新核对。",
                         "missing_citations": "正文引用未通过逐项核对，已保留原关联。",
                         "source_conflict": "正文与所引原文不一致，已保留原关联。",
@@ -639,6 +666,7 @@ class ReassociationBatchService:
                     row["error"]["message"] = "此项依据或关联已更改，已保留其他结果。请使用最新内容重新生成此项。"
             elif status == "insufficient" and item["item_id"] not in insufficient:
                 message = outcome.get("detail_loss") or {
+                    **REFUSALS,
                     "no_citations": "模型未返回可核对的章节引用，请补充直接说明本项的资料或明确关联方向。",
                     "low_confidence": "模型返回了引用，但关联置信度不足。请核对入口和适用范围后重试。",
                 }.get(outcome.get("reason_code"))
@@ -674,7 +702,7 @@ class ReassociationBatchService:
 
 def run_reassociation_batch(service, jid):
     """Fence every admission/commit; persist only opaque preview references."""
-    engine = InteractiveAssistant(service)
+    engine = _preview_engine(service)
     with ReadingService(service).db() as s:
         job = s.get(Job, jid)
         if not job or job.kind != KIND or job.state != "running":
@@ -726,7 +754,7 @@ def run_reassociation_batch(service, jid):
             answer = engine.reassociate(
                 actor, pid, form, preview=True, validate_scope=fence, record_preview=record_preview,
             )
-            return preview_outcome(answer)
+            return preview_outcome(answer, form._refusal)
         except DomainError as error:
             if error.code == "VKS_VERSION_CONFLICT":
                 # Abort the job on draft-wide invalidation. A target-only conflict
@@ -738,7 +766,7 @@ def run_reassociation_batch(service, jid):
                 raise
             reason = error.details.get("reason_code")
             outcome = {"status": "failed", "error_code": error.code}
-            if reason in ("outside_candidates", "unmapped_citation", "missing_citations", "unresolved_baseline", "source_order", "source_conflict"):
+            if reason in BLOCKED or reason in ("outside_candidates", "unmapped_citation", "missing_citations", "unresolved_baseline", "source_order", "source_conflict"):
                 outcome["reason_code"] = reason
             if reason == "missing_citations":
                 outcome["positions"] = [i for i in error.details.get("positions", []) if type(i) is int and 1 <= i <= 20]
