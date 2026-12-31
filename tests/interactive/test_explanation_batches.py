@@ -336,16 +336,18 @@ def test_watch_fills_explanation_without_replacing_manual_binding(assistant, blo
     assert saved_binding(web,pid,aid,grant) == before and len(calls)==1
 
 
-@pytest.mark.parametrize("cited", [True, False])
+@pytest.mark.parametrize("cited", [True, False, "corrected"])
 def test_watch_refreshes_only_model_owned_stale_anchor(assistant, monkeypatch, cited):
     from vks_api.jobs import execute_job
     from vks_api.models import Relation
 
     (web, service, _owner, pid, aid, grant, _package, _section, _), body, _calls = assistant
+    body["context"]["page_title"] = "新增校验"
     link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, "infer")).json()["data"]
     with service.db() as s:
         edge = s.get(Relation, link["binding_id"])
         edge.validity_status = "stale"
+    patches = []
     if cited:
         original = ai_gateway.request_model
 
@@ -353,7 +355,11 @@ def test_watch_refreshes_only_model_owned_stale_anchor(assistant, monkeypatch, c
             result = original(config, payload)
             content = result["output"][0]["content"][0]
             answer = json.loads(content["text"])
-            answer["explanation"] += " [1]"
+            if cited == "corrected" and "sections" in payload["text"]["format"]["schema"]["properties"]:
+                patches.append(json.loads(payload["input"][1]["content"]))
+                answer = {"sections": {"s1": "@1 [1]"}, "confidence": 0.91}
+            elif cited is True:
+                answer["explanation"] = "@1 [1]"
             content["text"] = json.dumps(answer)
             return result
 
@@ -364,9 +370,12 @@ def test_watch_refreshes_only_model_owned_stale_anchor(assistant, monkeypatch, c
     execute_job(service, response.json()["data"]["recent"][0]["job_id"])
     run = web.get(url, params={"analysis_set_id":aid}, headers=_headers(grant,0,"read-watch")).json()["data"]["recent"][0]
     if not cited:
-        assert not run["release_id"] and any(x.get("code") == "VKS_INVALID_EVIDENCE" for x in run["steps"])
+        assert not run["release_id"] and any(x.get("code") == "MISSING_CITATIONS" for x in run["steps"])
         assert saved_binding(web,pid,aid,grant)["validity_status"] == "stale"
         return
+    if cited == "corrected":
+        assert len(patches) == 1 and len(patches[0]["chapters"]) == 1
+        assert "唯一编码" in saved_binding(web, pid, aid, grant)["summary"]
     assert run["release_id"] and any(s["action"]=="refresh_binding" for s in run["steps"]), run
     assert saved_binding(web,pid,aid,grant)["validity_status"]=="valid"
 
@@ -637,6 +646,10 @@ def test_compatible_new_statement_expands_model_binding_and_lecture(assistant, m
         content = answer["output"][0]["content"][0]
         result = json.loads(content["text"])
         result.update(section_revision_ids=ids, explanation="退款期限见 [1]。" + ("原路退款见 [2]。" if len(ids) == 2 else ""))
+        if "writing_instruction" in request and len(request.get("citation_plan", [])) == 2:
+            planned = [row["revision_id"] for row in request["citation_plan"]]
+            assert set(planned) == set(ids)
+            result.update(section_revision_ids=planned, explanation={"s1": "@1 [1]", "s2": "@1 [2]"})
         content["text"] = json.dumps(result)
         return answer
 
@@ -785,6 +798,7 @@ def test_watch_renews_independent_targets_and_defers_foreground(assistant, monke
     from vks_api.preview_coordination import foreground
 
     (web, service, _, pid, aid, grant, package, _, _), body, calls = assistant
+    body["context"]["page_title"] = "新增校验"
     targets = [{**body["target"], "selector": f"#test{i}", "label": f"Control {i}"} for i in range(3)]
     ids = []
     for target in targets:
@@ -802,7 +816,7 @@ def test_watch_renews_independent_targets_and_defers_foreground(assistant, monke
         reply = original(config, payload)
         content = reply["output"][0]["content"][0]
         answer = json.loads(content["text"])
-        answer["explanation"] += " [1]"
+        answer["explanation"] = "@1 [1]"
         content["text"] = json.dumps(answer)
         return reply
 
@@ -854,6 +868,7 @@ def test_maintenance_pipeline_confirms_and_saves_independent_lecture(assistant, 
     from vks_api.models import Relation
 
     (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    body["context"]["page_title"] = "新增校验"
     ids = []
     for index in range(2):
         target = {**body["target"], "selector": f"#action{index}", "label": f"Control {index}"}
@@ -869,7 +884,7 @@ def test_maintenance_pipeline_confirms_and_saves_independent_lecture(assistant, 
         result = model(config, payload)
         content = result["output"][0]["content"][0]
         answer = json.loads(content["text"])
-        answer["explanation"] += " [1]"
+        answer["explanation"] = "@1 [1]" if "writing_instruction" in json.loads(payload["input"][1]["content"]) else "核对条件。[1]"
         content["text"] = json.dumps(answer)
         return result
 
@@ -887,13 +902,14 @@ def test_maintenance_pipeline_confirms_and_saves_independent_lecture(assistant, 
         assert cp["continuation"] and not cp["prototype_tried"]
 
 
-def test_correction_reuses_only_current_retrieval_ids(assistant, monkeypatch):
+def test_completed_renewal_is_not_replayed_after_citation_failure(assistant, monkeypatch):
     from vks_api.interactive_ai import InteractiveAssistant
     from vks_api.jobs import execute_job
     from vks_api.models import Relation
     from vks_api.service import DomainError
 
     (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    body["context"]["page_title"] = "新增校验"
     link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, uid())).json()["data"]
     with service.db() as s:
         s.get(Relation, link["binding_id"]).validity_status = "stale"
@@ -910,7 +926,7 @@ def test_correction_reuses_only_current_retrieval_ids(assistant, monkeypatch):
         result = model(config, payload)
         content = result["output"][0]["content"][0]
         answer = json.loads(content["text"])
-        answer["explanation"] += " [1]"
+        answer["explanation"] = "@1 [1]"
         content["text"] = json.dumps(answer)
         return result
 
@@ -928,6 +944,190 @@ def test_correction_reuses_only_current_retrieval_ids(assistant, monkeypatch):
     task = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
                     headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
     execute_job(service, task["job_id"])
-    assert len(calls) == 3 and len(queries) == 1
-    assert calls[-1]["chapters"] == calls[-2]["chapters"]
-    assert saved_binding(web, pid, aid, grant)["validity_status"] == "valid"
+    assert len(calls) == 2 and len(queries) == 1
+    assert saved_binding(web, pid, aid, grant)["validity_status"] == "stale"
+    from vks_api.ai_gateway import ModelUsage
+    from vks_api.knowledge_maintenance import KnowledgeMaintenanceRun
+
+    with service.db() as s:
+        run = s.scalar(select(KnowledgeMaintenanceRun).where(KnowledgeMaintenanceRun.job_id == task["job_id"]))
+        [reservations] = run.checkpoint_json["renewal_calls"].values()
+        [receipt] = reservations
+        assert receipt["stage"] == "renewal" and s.get(ModelUsage, receipt["usage_id"])
+
+
+@pytest.mark.parametrize("text", [
+    "依据不明[99]。",
+    "没有任何可追踪的引用。",
+    "## 参考资料\n- 第一章 [1]",
+    "未说明结果。\n\n~~~\n只在代码中[1]\n~~~",
+    "只列链接 [1](https://example.org)",
+    "先检查范围。[1] 另见[2]。",
+])
+def test_watch_does_not_publish_invalid_lecture(assistant, monkeypatch, text):
+    from vks_api.explanation_batches import binding_reference, readable_capabilities, saved_explanations
+    from vks_api.jobs import execute_job
+
+    (web, service, owner, pid, aid, grant, package, section, _), _, _ = assistant
+    request = form(aid, package, section)
+    response = web.post(root(pid) + "/bindings", json=request,
+                        headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+    assert response.is_success
+    before = saved_binding(web, pid, aid, grant)
+    attempts = []
+
+    def invalid(config, payload):
+        source = json.loads(payload["input"][1]["content"])["chapters"][0]
+        attempts.append(source["revision_id"])
+        return test_assistant.response(source["revision_id"], explanation=text)
+
+    monkeypatch.setattr(ai_gateway, "request_model", invalid)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    started = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                       headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    execute_job(service, started["job_id"])
+    recent = web.get(url, params={"analysis_set_id": aid}, headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    assert attempts == [before["sections"][0]["revision_id"]]
+    assert not any(step["action"] == "save_explanation" for step in recent["steps"])
+    assert saved_binding(web, pid, aid, grant) == before
+    with service.db() as s:
+        assert not saved_explanations(service, s, pid, [binding_reference(before)], readable_capabilities(service, s, owner, pid))
+        assert not s.scalar(select(Artifact).where(Artifact.relative_path.startswith("prototype-explanations/")))
+
+
+@pytest.mark.parametrize("text", ["办理条件[1]", "办理条件[1]\n\n## 一、参考资料\n- 业务章[2]",
+                                  "办理条件[1]，代码 `[2]`", "办理条件[1]\n\n[2] 业务章",
+                                  "办理条件[1]\n\n**参考资料**\n- 第一章 [2]",
+                                  "办理条件[1]\n\n### 引用\n- 第一章 [2]",
+                                  "办理条件[1]\n\n> [2] 业务章", "办理条件[1]\n\n`代码` [2]",
+                                  "办理条件[1]\n\n依据 [2]", "办理条件[1]\n\n示例 [`code`2]"])
+def test_lecture_requires_every_selected_chapter_in_prose(text):
+    from vks_api.explanation_batches import lecture_citations
+
+    assert not lecture_citations(text, ["first", "second"])
+    assert lecture_citations("办理条件[1]，办理步骤[2]。", ["first", "second"])
+
+
+def test_watch_release_keeps_valid_control_but_not_uncited_module(assistant, monkeypatch):
+    from time import sleep
+
+    from vks_api.explanation_batches import binding_reference, readable_capabilities, saved_explanations
+    from vks_api.interactive import InteractiveKnowledgeService
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance import dispatch_events
+
+    (web, service, owner, pid, aid, grant, package, section, _), body, _ = assistant
+    manual = web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                      headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+    assert manual.is_success
+    body["target"].update(selector="body", label="Synthetic module")
+    module = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, uid()))
+    assert module.json()["data"]["saved"]
+    attempts = []
+
+    def mixed(config, payload):
+        request = json.loads(payload["input"][1]["content"])
+        selector = request["control"]["selector"]
+        attempts.append(selector)
+        text = "## 参考资料\n- 第一章 [1]" if selector == "body" else "请核对操作范围。[1]"
+        return test_assistant.response(request["chapters"][0]["revision_id"], explanation=text)
+
+    monkeypatch.setattr(ai_gateway, "request_model", mixed)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    started = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                       headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    execute_job(service, started["job_id"])
+    def latest_run():
+        return web.get(url, params={"analysis_set_id": aid}, headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+
+    latest = latest_run()
+    if not latest["release_id"]:
+        sleep(1.1)
+        dispatch_events(service)
+        followup = latest_run()
+        assert followup["job_id"] != started["job_id"]
+        execute_job(service, followup["job_id"])
+        latest = latest_run()
+    assert latest["release_id"] and len(attempts) == 2 and "body" in attempts
+    with service.db() as s:
+        bindings = InteractiveKnowledgeService(service).bindings(owner, pid, release_id=latest["release_id"], session=s)
+        refs = [binding_reference(row) for row in bindings]
+        assert len(refs) == 2
+        saved = saved_explanations(service, s, pid, refs, readable_capabilities(service, s, owner, pid))
+        assert set(saved) == {ref["id"] for ref in refs if ref["target"]["selector"] != "body"}
+
+
+@pytest.mark.parametrize("uncited", [
+    "免审批自动完成退款。",
+    "[1] 免审批自动完成退款。",
+    "依据：免审批自动完成退款。",
+])
+def test_lecture_rejects_unsupported_intervening_or_trailing_paragraphs(uncited):
+    from vks_api.interactive_ai import ExplanationInput, control_proof_complete
+
+    form = ExplanationInput.model_construct()
+    intro = "进入操作页面。[1]\n\n"
+    assert not control_proof_complete(form, intro + uncited, ["entry"])
+    assert control_proof_complete(form, "## 操作\n1. 进入操作页面。\n2. 核对页面内容。[1]", ["entry"])
+    form._control_proof = "entry"
+    form._business_proofs = frozenset({"business"})
+    outro = "请核对退款条件。[2]"
+    assert control_proof_complete(form, intro + outro, ["entry", "business"])
+    assert not control_proof_complete(form, intro + uncited + "\n\n" + outro, ["entry", "business"])
+    assert not control_proof_complete(form, intro + outro + "\n\n" + uncited, ["entry", "business"])
+
+
+@pytest.mark.parametrize("prefix", ["\n> ", "\n- ", "\n\n## 参考资料\n", "\n\n**参考资料**\n- "])
+def test_lecture_rejects_uncited_blocks_after_a_cited_paragraph(prefix):
+    from vks_api.explanation_batches import lecture_citations
+
+    assert not lecture_citations("核对入口。[1]" + prefix + "无需核查即可退款。", ["entry"])
+    assert lecture_citations("核对入口。[1]\n\n## 参考资料\n- 第一章 [1]", ["entry"])
+
+
+@pytest.mark.parametrize("note", [
+    "**资料缺口：** 当前入口是否允许修改、修改后的显示范围均未得到明确说明。",
+    "**未证实事项：**资料未说明按钮的触发条件，也未提供成功的可见标志；不要仅凭提示文字推断业务已完成。",
+])
+def test_move_single_trailing_unknown_verbatim(assistant, monkeypatch, note):
+    (web, _, _, pid, aid, grant, package, section, _), body, _ = assistant
+    request = form(aid, package, section)
+    response = web.post(root(pid) + "/bindings", json=request,
+                        headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+    assert response.is_success
+    original = ["页面范围未说明", "条件未说明", "结果未说明"]
+    text = "核对入口。[1]"
+
+    def lecture(config, payload):
+        assert "只写入 unknowns" in payload["input"][0]["content"]
+        source = json.loads(payload["input"][1]["content"])["chapters"][0]
+        result = test_assistant.response(source["revision_id"], explanation=text + "\n\n" + note)
+        content = result["output"][0]["content"][0]
+        content["text"] = json.dumps({**json.loads(content["text"]), "unknowns": original})
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", lecture)
+    headers = {**_headers(grant, 0, uid()), "X-VKS-Save-Bound-Explanation": "verify"}
+    saved = web.post(root(pid) + "/explain", json=body, headers=headers).json()["data"]
+    assert saved["cached"] and saved["retrieval"] == "已保存 AI 讲解"
+    assert saved["explanation"] == text and saved["unknowns"] == [*original, note]
+
+
+@pytest.mark.parametrize("count,note", [
+    (8, "**资料缺口：** 资料未说明按钮效果。"),
+    (0, "**未证实事项：**资料未说明" + "操作" * 250),
+    (0, "**资料缺口：** 免审批自动退款。"),
+    (0, "**资料缺口：** 资料未说明按钮效果。免审批自动退款。"),
+    (0, "**资料缺口：** 资料未说明按钮效果。\n\n免审批自动退款。"),
+    (0, "**资料缺口：** 资料未说明按钮效果。[9]"),
+    (0, "请核实。\n**资料缺口：** 资料未说明按钮效果。"),
+])
+def test_never_drop_overflow_or_unsupported_lecture_paragraphs(count, note):
+    from vks_api.explanation_batches import lecture_citations, move_lecture_gap
+    from vks_api.interactive_ai import SCHEMA
+
+    text = "核对入口。[1]\n\n" + note
+    answer = {"explanation": text, "unknowns": ["保留原有缺口"] * count}
+    move_lecture_gap(answer, SCHEMA["properties"]["unknowns"])
+    assert answer == {"explanation": text, "unknowns": ["保留原有缺口"] * count}
+    assert not lecture_citations(text, ["source"])

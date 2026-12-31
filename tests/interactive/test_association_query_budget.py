@@ -56,6 +56,8 @@ def test_256_target_personal_task_has_under_1000_queries(materials, monkeypatch,
 
         def model(config, payload):
             data = json.loads(payload["input"][1]["content"])
+            if "citation_plan" in data:
+                return test_bulk_association.synthetic_response(payload, calls)
             calls.append(data)
             number = re.search(r"\d+", data["control"]["selector"])
             offset = int(number.group()) if number else 0
@@ -98,7 +100,7 @@ def test_256_target_personal_task_has_under_1000_queries(materials, monkeypatch,
                     while frame and "/vks_api/" not in frame.f_code.co_filename:
                         frame = frame.f_back
                     caller = frame.f_code.co_name if frame else "unknown"
-                    table = re.search(r"\bFROM\s+([a-z_]+)", sql, re.I)
+                    table = re.search(r"\bFROM\s+([a-z_]+)", sql, re.IGNORECASE)
                     owners[(current_thread().name, caller, table.group(1) if table else "unknown")] += 1
 
     event.listen(

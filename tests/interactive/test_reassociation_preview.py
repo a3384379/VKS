@@ -344,3 +344,55 @@ def test_preview_upstream_failure_preserves_association_without_resubmission(ass
     response = web.post(root(pid) + "/reassociate", json=body, headers=_headers(grant, 0, "preview"))
     assert response.status_code == 503 and f"HTTP {status}" in response.text and "17 秒" in response.text
     assert len(attempts) == 1 and points(service) == before
+
+
+@pytest.mark.parametrize("case", ["ok", "unverified", "wrong", "timeout"])
+def test_stale_preview_supplements_only_verified_missing_sources(assistant, monkeypatch, case):
+    import json
+
+    from vks_api import ai_gateway
+    from vks_api.models import Relation
+
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    body["context"]["page_title"] = "新增校验"
+    linked = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, "seed")).json()["data"]
+    with service.db() as s:
+        s.get(Relation, linked["binding_id"]).validity_status = "stale"
+    [old] = bindings(web, pid, aid, grant)
+    body = {**body, "binding_id": old["id"], "point_revision_id": old["point_revision_id"],
+            "binding_version": old["binding_version"]}
+    model = ai_gateway.request_model
+    repairs = []
+
+    def generate(config, payload):
+        prompt = json.loads(payload["input"][1]["content"])
+        if "citation_plan" in prompt:
+            plan = prompt["citation_plan"]
+            assert [r["revision_id"] for r in prompt["chapters"][:len(plan)]] == [r["revision_id"] for r in plan]
+            return model(config, payload)
+        repairs.append(prompt)
+        if case == "timeout":
+            raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "timeout", 503)
+        result = test_assistant.response("a")
+        result["output"][0]["content"][0]["text"] = json.dumps({
+            "sections": {"s1": "@1 [2]" if case == "wrong" else "@1 [1]"},
+            "confidence": 0.69 if case == "unverified" else 0.9,
+        })
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", generate)
+    response = web.post(root(pid) + "/reassociate", json=body, headers=_headers(grant, 0, "repair"))
+    assert len(repairs) == 1 and len(calls) == 2
+    assert len(repairs[0]["chapters"]) == 1 and "existing_binding" not in repairs[0]
+    assert repairs[0]["chapters"][0]["revision_id"] == calls[-1]["citation_plan"][0]["revision_id"]
+    if case == "ok":
+        value = response.json()["data"]
+        assert value["can_confirm"] and "唯一编码。 [1]" in value["explanation"]
+        invalid = web.post(root(pid) + "/reassociate/confirm", json={
+            "preview_id": value["preview_id"],
+            "edit": {"title": value["title"], "summary": value["explanation"].replace("[1]", "")},
+        }, headers=_headers(grant, 0, "lost-citation"))
+        assert invalid.status_code == 422 and "正文缺少必须保留的引用" in invalid.text
+    else:
+        assert response.status_code == (503 if case == "timeout" else 422)
+    assert bindings(web, pid, aid, grant) == [old]

@@ -259,7 +259,8 @@ def test_control_lecture_needs_business_and_inspection_citations_in_prose():
 
     form = ExplanationInput.model_construct()
     default_system = generation_system(form)
-    assert control_proof_complete(form, "常规讲解", [])
+    assert not control_proof_complete(form, "常规讲解", [])
+    assert control_proof_complete(form, "常规讲解 [1]", ["business"])
     form._control_proof = "observed"
     form._business_proofs = frozenset({"business", "other"})
     assert generation_system(form) != default_system
@@ -303,7 +304,10 @@ def test_unchanged_section_replaces_only_original_proof(monkeypatch):
 
     from vks_api import navigation_repair as repair
 
-    base = dict(project_id="p", entity_id="e", artifact_id="file", name="标题", content="正文", semantic_content_sha256="same")
+    base = {
+        "project_id": "p", "entity_id": "e", "artifact_id": "file",
+        "name": "标题", "content": "正文", "semantic_content_sha256": "same",
+    }
     rows = {"old": SimpleNamespace(id="old", **base), "new": SimpleNamespace(id="new", **base),
             "proof": SimpleNamespace(id="proof", stable_key="prototype.old", project_id="p", artifact_id="file")}
     session = SimpleNamespace(get=lambda model, key: rows.get(key))

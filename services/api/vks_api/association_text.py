@@ -265,3 +265,9 @@ def association_body_without_title(body: str, title: str, *aliases: str) -> str:
             index += 1
         end = index
     return "".join(lines[end:]) if end else body
+
+
+def visible_evidence(text):
+    # Imported relative destinations resolve against another document.
+    # Preserve their labels and let the Studio citation open the original.
+    return re.sub(r"(?<!!)\[([^\]\n]+)\]\((?!https?://|mailto:)[^()\n]*\)", r"\1", text)

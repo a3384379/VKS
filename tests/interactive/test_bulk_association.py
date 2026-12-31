@@ -26,11 +26,20 @@ SOURCE = """<title>收费项</title><button id="add">新增收费项</button>
 
 def synthetic_response(body, calls=None, *, confidence=0.95):
     """Protocol-aware provider; calls records logical target inferences."""
+    def one(data):
+        if not data.get("citation_plan"):
+            return response(data["chapters"][0]["revision_id"], confidence=confidence)
+        [required] = data["citation_plan"]
+        result = response(required["revision_id"], confidence=confidence)
+        content = result["output"][0]["content"][0]
+        content["text"] = json.dumps({**json.loads(content["text"]), "explanation": "@1 [1]"})
+        return result
+
     data = json.loads(body["input"][1]["content"])
     if "targets" not in data:
         if calls is not None:
             calls.append(data)
-        return response(data["chapters"][0]["revision_id"], confidence=confidence)
+        return one(data)
     answers = {}
     for target in data["targets"]:
         single = {
@@ -39,7 +48,7 @@ def synthetic_response(body, calls=None, *, confidence=0.95):
         }
         if calls is not None:
             calls.append(single)
-        result = response(single["chapters"][0]["revision_id"], confidence=confidence)
+        result = one(single)
         answers[target["task_id"]] = json.loads(result["output"][0]["content"][0]["text"])
     result["output"][0]["content"][0]["text"] = json.dumps({"answers": answers})
     return result
@@ -205,6 +214,15 @@ def test_manual_and_excluded_targets_are_preserved_even_in_all_mode(materials, m
     )
     assert binding["summary"] == "必须保留的人工说明"
     with service.db() as s:
+        s.get(Relation, saved["binding_id"]).validity_status = "stale"
+    changed = enqueue(manager, owner, pid, aid, mode="changed")
+    service.process_job(changed["id"])
+    assert service.get_job(owner, changed["id"])["result"]["saved"] == 0
+    after = next(
+        b for b in InteractiveKnowledgeService(service).bindings(owner, pid, aid) if b["id"] == saved["binding_id"]
+    )
+    assert after["point_revision_id"] == binding["point_revision_id"] and after["sections"] == binding["sections"]
+    with service.db() as s:
         s.get(Relation, saved["binding_id"]).excluded = True
     second = enqueue(manager, owner, pid, aid, mode="all")
     service.process_job(second["id"])
@@ -324,6 +342,7 @@ def test_scan_reports_dynamic_unknown_and_truncated_unlabeled_controls():
 
 def test_bounded_parallel_generation_commits_distinct_targets(materials, monkeypatch):
     from threading import Barrier, Lock
+
     from vks_api.association_limits import GLOBAL_REQUEST_LIMIT
     from vks_api.interactive_ai import SYSTEM
 
@@ -456,3 +475,118 @@ def test_large_batch_checkpoints_bound_job_json_and_keep_earlier_failures_partia
     last = manager.details(owner, pid, job["id"], q="操作209", status="skipped", limit=10)
     assert last["total"] == 1 and last["items"][0]["label"] == "收费项操作209"
     assert manager.details(owner, pid, job["id"], q="%_")["total"] == 0
+
+
+@pytest.mark.parametrize("mode", ["changed", "all"])
+def test_refresh_requires_independent_grounding_for_existing_rows(materials, monkeypatch, mode):
+    service, owner, _, pid, aid, _, _, calls, model = setup(materials, monkeypatch)
+    manager = BulkAssociationService(service)
+    links = InteractiveKnowledgeService(service)
+    initial = enqueue(manager, owner, pid, aid)
+    service.process_job(initial["id"])
+    assert len(calls) == 6
+    before = {b["id"]: b for b in links.bindings(owner, pid, aid)}
+    assert len(before) == 7
+    if mode == "changed":
+        with service.db() as s:
+            for rid in before:
+                s.get(Relation, rid).validity_status = "stale"
+    calls.clear()
+
+    def ungrounded(config, payload):
+        value = model(config, payload)
+        content = value["output"][0]["content"][0]
+        answer = json.loads(content["text"])
+        answer["explanation"] = "无需填写任何内容。[1]"
+        content["text"] = json.dumps(answer)
+        return value
+
+    monkeypatch.setattr(ai_gateway, "request_model", ungrounded)
+    job = enqueue(manager, owner, pid, aid, mode=mode)
+    service.process_job(job["id"])
+    result = service.get_job(owner, job["id"])
+    assert result["state"] == "succeeded" and result["result"]["saved"] == 0, result
+    assert len(calls) == 7 and all(r["citation_plan"] for r in calls)
+    for row in links.bindings(owner, pid, aid):
+        assert row["point_revision_id"] == before[row["id"]]["point_revision_id"]
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    job = enqueue(manager, owner, pid, aid, mode=mode, concurrency=3)
+    service.process_job(job["id"])
+    result = service.get_job(owner, job["id"])
+    assert result["state"] == "succeeded" and result["result"]["saved"] == 7, result
+    for row in links.bindings(owner, pid, aid):
+        assert row["validity_status"] == "valid" and "检查原值。 [1]" in row["summary"]
+
+
+@pytest.mark.parametrize("when", ["after_generation", "before_alias_write"])
+def test_alias_reuse_pins_the_same_revision_as_the_canonical_body(materials, monkeypatch, when):
+    from vks_api.interactive_ai import InteractiveAssistant
+
+    service, owner, _, pid, aid, _, _, _, _ = setup(materials, monkeypatch)
+    manager = BulkAssociationService(service)
+    run, save = InteractiveAssistant.run, InteractiveKnowledgeService.save
+    canonical = None
+
+    def refresh():
+        renewed = run(InteractiveAssistant(service), owner, pid, canonical)
+        assert renewed["saved"] and "检查原值。 [1]" in renewed["explanation"]
+
+    def generate(self, actor, project, form, **kwargs):
+        nonlocal canonical
+        answer = run(self, actor, project, form, **kwargs)
+        if form.target.selector == "#edit1":
+            canonical = form.model_copy(update={"refresh": True})
+            if when == "after_generation":
+                refresh()
+        return answer
+
+    def write(self, actor, project, form, *args, **kwargs):
+        if form.target.selector == "#edit2" and when == "before_alias_write":
+            refresh()
+        return save(self, actor, project, form, *args, **kwargs)
+
+    monkeypatch.setattr(InteractiveAssistant, "run", generate)
+    monkeypatch.setattr(InteractiveKnowledgeService, "save", write)
+    job = enqueue(manager, owner, pid, aid)
+    service.process_job(job["id"])
+    done = service.get_job(owner, job["id"])
+    assert done["state"] == "succeeded" and done["result"]["processed"] == 7, done
+    rows = {r["target"]["selector"]: r for r in InteractiveKnowledgeService(service).bindings(owner, pid, aid)}
+    assert "检查原值。 [1]" in rows["#edit1"]["summary"]
+    if when == "after_generation":
+        assert rows["#edit2"]["summary"] == rows["#edit1"]["summary"]
+    else:
+        assert done["result"]["skipped"] == 1 and "#edit2" not in rows
+
+
+def test_local_refresh_conflict_does_not_stop_other_targets(materials, monkeypatch):
+    from vks_api.interactive_ai import InteractiveAssistant
+
+    service, owner, _, pid, aid, _, _, _, _ = setup(materials, monkeypatch)
+    manager = BulkAssociationService(service)
+    first = enqueue(manager, owner, pid, aid)
+    service.process_job(first["id"])
+    original = InteractiveAssistant.run
+    changed = False
+
+    def race(self, actor, project, form, **kwargs):
+        nonlocal changed
+        if not changed:
+            changed = True
+            before = ai_gateway.request_model
+
+            def concurrent(cfg, request):
+                monkeypatch.setattr(ai_gateway, "request_model", before)
+                assert original(InteractiveAssistant(service), owner, pid, form)["saved"]
+                return before(cfg, request)
+
+            monkeypatch.setattr(ai_gateway, "request_model", concurrent)
+        return original(self, actor, project, form, **kwargs)
+
+    monkeypatch.setattr(InteractiveAssistant, "run", race)
+    job = enqueue(manager, owner, pid, aid, mode="all")
+    service.process_job(job["id"])
+    done = service.get_job(owner, job["id"])
+    assert done["state"] == "succeeded" and done["result"]["processed"] == 7, done
+    assert done["result"]["saved"] == 6 and done["result"]["skipped"] == 1

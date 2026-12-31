@@ -26,12 +26,18 @@ const causes: Record<string, string> = {
   VKS_TARGET_UNAVAILABLE: "当前版本无法核对部分图谱问题或依据，已跳过这些目标",
   VKS_FORBIDDEN: "当前权限或模型设置不允许处理该项，已保留原关联",
   NO_DOCUMENT_EVIDENCE: "空白章节暂未找到可用于补写的其他文档",
+  SCOPE_MISMATCH: "必需来源不适用于当前入口，已保留原关联，资料更新后自动复查",
+  MISSING_EVIDENCE: "当前业务依据不足，已保留原关联",
+  SOURCE_CONFLICT: "正文与所引原文不一致或来源相互冲突，已保留原关联，资料更新后自动复查",
+  SOURCE_ORDER: "正文编号和来源顺序不一致，已保留原关联",
+  MISSING_CITATIONS: "未能补齐必要引用，已保留原关联",
   LOW_CONFIDENCE: "已找到相关章节，但模型置信度不足，未保存",
   BINDING_NOT_CONFIRMED: "候选依据未通过关联校验，已保留原关联",
   EXPLANATION_NOT_SAVED: "讲解未通过保存条件，已保留原内容",
   VKS_DUPLICATE_MATERIAL: "已有相同核对资料，未重复导入或重新启用",
   NO_DIRECT_ANSWER: "未找到可直接采用的答案，已保留原内容",
   IDENTICAL_DOCUMENTS: "发现正文完全相同的文档，已保留各自的引用与版本",
+  VKS_EVIDENCE_STALE: "当前资料无法完整核对原引用，已保留旧稿。开启自动维护后，资料更新时会重新检查。",
   VKS_INVALID_EVIDENCE: "引文无法与当前资料逐字对应，已保留原文",
   MODEL_CALL_LIMIT_OR_INTERRUPTED: "本轮已达调用上限或上一次请求被中断",
   MODEL_REPLY_INVALID: "部分模型回复未通过核验，相关内容保持原样",
@@ -97,7 +103,7 @@ function summary(run: Run) {
   return parts.length ? " · " + parts.join(" · ") : "";
 }
 const busy = (run: Run) => ["queued", "running"].includes(run.state);
-const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VKS_INVALID_EVIDENCE"].includes(s.code ?? "")).length;
+const rejected = (run: Run) => run.steps.filter(s => ["MODEL_REPLY_INVALID", "VKS_INVALID_EVIDENCE", "SOURCE_CONFLICT", "SOURCE_ORDER", "MISSING_CITATIONS"].includes(s.code ?? "")).length;
 const attention = (run: Run) => run.steps.some(s => s.code === "IDENTICAL_DOCUMENTS" || s.state === "conflict" || s.state === "waiting_input") || ["conflict", "failed", "waiting_input"].includes(run.state);
 
 const triggerName = (kind: string) => kind === "manual" ? "主动检查" : kind === "ai_continue" ? "继续检查" : "资料变化";
