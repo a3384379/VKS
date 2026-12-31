@@ -18,6 +18,7 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import load_only
 
+from .association_recovery import public_mapping
 from .diagram_statistics import document_diagram_total, remember_document_counts
 from .document_presentation import PresentationSettings, presentation_for_analysis, presentation_for_release
 from .documents import DocumentService
@@ -219,6 +220,8 @@ class InteractiveCitation(Input):
 
 
 class InteractiveBindingOutput(Input):
+    citation_groups: list[list[str]] | None = Field(default=None, exclude_if=lambda v: v is None)
+    recovery: bool = Field(default=False, exclude_if=lambda v: not v)
     id: str
     binding_version: int
     excluded: bool
@@ -1121,6 +1124,11 @@ class InteractiveKnowledgeService:
                     )
                 else:
                     missing_citation = True
+            mapping = public_mapping(point, citations)
+            if "citation_groups" in point.metadata_json and not mapping:
+                # Keep active edges for repair. Never compact a partial group into different numbers.
+                mapping = {"citation_groups": []}
+                missing_citation = True
             out.append(
                 {
                     "id": edge["id"],
@@ -1135,6 +1143,7 @@ class InteractiveKnowledgeService:
                     "package_id": meta["package_id"],
                     "target": meta["target"],
                     "sections": citations,
+                    **mapping,
                     "scope": "module" if meta["target"].get("selector") == "body" else "control",
                     "origin": point.metadata_json.get("origin", "manual"),
                     "model_id": point.metadata_json.get("model_id", ""),

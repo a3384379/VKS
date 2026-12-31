@@ -64,16 +64,20 @@ class SourceSlot:
         return hits
 
 
-def protected_passages(baseline, required, index, *, revision_context=None):
+def protected_passages(baseline, required, index, *, revision_context=None, diagnostic=False):
     """Fail closed when an old normative statement cannot be independently proved."""
     if not baseline or not required:
         return {}
     prior = SourceSlot.read({"revision_id": "", "name": "", "content": baseline})
-    protected = match_rules(prior, required, index, revision_context)
+    gap = {} if diagnostic else None
+    protected = match_rules(prior, required, index, revision_context, diagnostic=gap)
     if protected is None:
+        details = {"reason": "unverified_rule", "reason_code": "unverified_rule"}
+        if gap:
+            details["rule_gap"] = gap
         raise DomainError(
             "VKS_EVIDENCE_STALE", "原稿中的条件、例外或计算规则尚未逐项核实，已保留原稿", 422,
-            details={"reason": "unverified_rule", "reason_code": "unverified_rule"},
+            details=details,
         )
     return protected
 

@@ -2118,6 +2118,44 @@
   font-size: 12px;
   white-space: nowrap;
 }
+.association-citation-dialog {
+  width: min(480px, 88vw);
+  max-height: 72dvh;
+  border: 1px solid var(--vks-line);
+  border-radius: 12px;
+  color: var(--vks-ink);
+}
+.association-citation-dialog::backdrop {
+  background: #2432637a;
+}
+.association-citation-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.association-citation-dialog > button {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.association-rule-gap {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.association-rule-gap p,
+.association-rule-gap blockquote {
+  margin: 4px 0 12px;
+  white-space: pre-wrap;
+}
+.association-rule-gap blockquote {
+  padding-left: 10px;
+  border-left: 3px solid currentColor;
+  color: var(--vks-ink);
+}
 .assistant-error {
   border: 1px solid #ecd4ba;
   background: #fff9f0;

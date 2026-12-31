@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { RichMarkdown, type MarkdownReference } from "./RichMarkdown";
+import type { MarkdownReference } from "./RichMarkdown";
+import { AssociationMarkdown } from "./AssociationMarkdown";
 import { associationDiff, comparisonGroups } from "./associationDiff";
 
 export type AssociationBaseline = {
@@ -14,12 +15,14 @@ export function AssociationComparison({
   title,
   explanation,
   sections,
+  citationGroups,
   baseline,
   onReference,
 }: {
   title: string;
   explanation: string;
   sections: MarkdownReference[];
+  citationGroups?: string[][];
   baseline?: AssociationBaseline | null;
   onReference: (reference: MarkdownReference) => void;
 }) {
@@ -85,7 +88,7 @@ export function AssociationComparison({
             <strong>
               已保存版本{baseline ? ` · v${baseline.binding_version}` : ""}
             </strong>
-            <strong>本次生成 · 尚未保存</strong>
+            <strong>{citationGroups ? "本次恢复" : "本次生成"} · 尚未保存</strong>
           </div>
           {baseline !== undefined && !result.added && !result.removed && (
             <p>正文与已保存版本一致。</p>
@@ -172,13 +175,9 @@ export function AssociationComparison({
         </div>
       ) : (
         <div role="tabpanel" aria-label="Markdown 预览">
-          <RichMarkdown
-            references={sections}
-            onReference={onReference}
-            associationDocument
-          >
+          <AssociationMarkdown sections={sections} groups={citationGroups} onReference={onReference}>
             {explanation}
-          </RichMarkdown>
+          </AssociationMarkdown>
         </div>
       )}
       {!!baseline?.sections?.length && (

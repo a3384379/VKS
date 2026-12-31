@@ -45,6 +45,8 @@ def exact_renewal(engine, s, actor, pid, form, current, plan, selection, authori
     point = s.get(Revision, current["point_revision_id"])
     artifact = s.get(Artifact, point.artifact_id)
     old = artifact.metadata_json.get("interactive_generation", {})
+    if old.get("citation_recovery"):
+        return None
     inputs = old.get("input_revision_ids")
     if (not inputs or old.get("origin") != "model" or old.get("confidence", 0) < .7
             or artifact.metadata_json.get("original_artifact_id") != form.package_id
@@ -188,7 +190,22 @@ def recheck(engine, s, actor, pid, form, current, state, generation):
     plan, selection, authorized = current_plan(engine, s, actor, pid, form, current, state)
     if generation.get("lineage_digest") != plan_digest(plan):
         blocked("citation_mismatch")
-    if generation.get("local_rebind"):
+    if generation.get("citation_recovery"):
+        from .association_recovery import recover
+        from .association_recovery_review import verify_review
+
+        if generation.get("verified_entry"):
+            form = form.model_copy()
+            form._maintenance = True
+            form._verified_entry = generation["verified_entry"]
+        recovered = recover(engine, s, actor, pid, form, current, plan, selection, authorized, state[3], state[4], None)
+        if not recovered:
+            blocked("source_changed")
+        candidate, witnesses = recovered
+        if (any(generation.get(k) != v for k, v in candidate.generation.items())
+                or not verify_review(generation, len(witnesses))):
+            blocked("citation_mismatch")
+    elif generation.get("local_rebind"):
         # Private maintenance flags are not in the serialized public form.
         # Only the service's immutable preview can supply this provenance.
         if generation.get("local_maintenance"):
@@ -200,14 +217,15 @@ def recheck(engine, s, actor, pid, form, current, state, generation):
             blocked("source_changed")
 
 
-def complete_local(engine, actor, pid, form, candidate, validate_scope, record_preview, preview):
+def complete_local(engine, actor, pid, form, candidate, validate_scope, record_preview, preview, *, usage_id=None):
     result = candidate.result
     if result["saved"]:
         return result
     if preview:
         preview_id = engine._save_reassociation_preview(
             actor, pid, form, result, candidate.key, candidate.generation, validate_scope,
-            usage_id=None, record_preview=record_preview, required_sources=candidate.required,
+            usage_id=usage_id, record_preview=record_preview, required_sources=candidate.required,
+            rebuilt_from_current_sources=bool(candidate.generation.get("citation_recovery")),
             equivalent_inputs=candidate.equivalent, initial_version=result["selection_version"],
             initial_stamp=candidate.stamp,
         )

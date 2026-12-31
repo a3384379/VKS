@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, mutation } from "../../web/src/api";
 import { RichMarkdown, type MarkdownReference } from "./RichMarkdown";
+import { assistantProblem, type AssistantProblem } from "./AssistantFailure";
+import { RuleGapDetails } from "./RuleGap";
+import { citationLabel } from "./associationCitations";
 import { TaskTiming, type Timing } from "./TaskTiming";
 import {
   AssociationComparison,
@@ -40,6 +43,8 @@ export type AssociationPreview = {
   title: string;
   explanation: string;
   sections: MarkdownReference[];
+  citation_groups?: string[][];
+  recovery?: boolean;
   unknowns: string[];
   confidence: number;
   preview_id?: string | null;
@@ -148,6 +153,11 @@ const statusText = (row: ReviewRow) => {
   if (detail?.includes("引用编号") || (row.status === "failed" && detail?.includes("引用"))) return "引用校验失败";
   return reviewFilters[row.status];
 };
+function ReviewError({ error }: { error: string | AssistantProblem }) {
+  if (typeof error === "string") return <>{error}</>;
+  return <>{error.message}<RuleGapDetails gap={error.ruleGap} /></>;
+}
+
 const pageSize = 25;
 
 export function AssociationReview({
@@ -248,7 +258,7 @@ export function AssociationReview({
   const [generationStarted, setGenerationStarted] = useState("");
   const retrying = useRef(new Map<string, string>());
   const [regenerating, setRegenerating] = useState(new Set<string>());
-  const [retryErrors, setRetryErrors] = useState<Record<string, string>>({});
+  const [retryErrors, setRetryErrors] = useState<Record<string, AssistantProblem | undefined>>({});
   const [retryNotes, setRetryNotes] = useState<Record<string, string>>({});
   const [batchDirection, setBatchDirection] = useState("");
   const [batchRetry, setBatchRetry] = useState<{
@@ -258,7 +268,7 @@ export function AssociationReview({
   const [editing, setEditing] = useState<{ id: string; point: PreviewEdit } | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | AssistantProblem>("");
   const [reading, setReading] = useState(false);
   const visible = rows
     .map((row) => overrides[row.item_id] || row)
@@ -290,6 +300,7 @@ export function AssociationReview({
     }),
     [excluded, overrides],
   );
+  const retryError = current && retryErrors[current.item_id];
   const currentRetrying = !!current && regenerating.has(current.item_id);
   const currentRetryStarted = current ? retrying.current.get(current.item_id) : null;
   const showUnresolved = !!job && settled(job.state) && unresolved > 0;
@@ -390,7 +401,7 @@ export function AssociationReview({
         if (!settled(result.state)) timer = setTimeout(poll, 1000);
       } catch (cause) {
         if (!controller.signal.aborted && active.current) {
-          setError((cause as Error).message);
+          setError(assistantProblem(cause));
           setListLoading(false);
         }
       }
@@ -435,7 +446,7 @@ export function AssociationReview({
         }
       })
       .catch((cause) => {
-        if (!cancelled && active.current) setError(cause.message);
+        if (!cancelled && active.current) setError(assistantProblem(cause));
       })
       .finally(() => {
         if (!cancelled && active.current) setReading(false);
@@ -505,7 +516,7 @@ export function AssociationReview({
       }
       setStarted(true);
     } catch (cause) {
-      if (active.current) setError((cause as Error).message);
+      if (active.current) setError(assistantProblem(cause));
     } finally {
       if (active.current) setGenerating(false);
     }
@@ -521,7 +532,7 @@ export function AssociationReview({
       return;
     retrying.current.set(row.item_id, new Date().toISOString());
     setRegenerating(new Set(retrying.current.keys()));
-    setRetryErrors((previous) => ({ ...previous, [row.item_id]: "" }));
+    setRetryErrors((previous) => ({ ...previous, [row.item_id]: undefined }));
     setRetryNotes((previous) => ({ ...previous, [row.item_id]: "" }));
     try {
       const original =
@@ -570,7 +581,7 @@ export function AssociationReview({
       if (active.current)
         setRetryErrors((previous) => ({
           ...previous,
-          [row.item_id]: (cause as Error).message,
+          [row.item_id]: assistantProblem(cause),
         }));
     } finally {
       retrying.current.delete(row.item_id);
@@ -607,7 +618,7 @@ export function AssociationReview({
       setKeyword("");
       filterByStatus("all");
     } catch (cause) {
-      if (active.current) setError((cause as Error).message);
+      if (active.current) setError(assistantProblem(cause));
     } finally {
       if (active.current) setCollecting(false);
     }
@@ -634,7 +645,7 @@ export function AssociationReview({
       if (active.current) setBatchRetry({ done, total: targets.length, ready, running: false, startedAt });
     } catch (cause) {
       if (active.current) {
-        setError((cause as Error).message);
+        setError(assistantProblem(cause));
         setBatchRetry(undefined);
       }
     }
@@ -728,7 +739,7 @@ export function AssociationReview({
           setError("关联已保存，列表刷新失败，可关闭后刷新页面查看。");
       }
     } catch (cause) {
-      if (active.current) setError((cause as Error).message);
+      if (active.current) setError(assistantProblem(cause));
     } finally {
       if (active.current) setSaving(false);
     }
@@ -762,9 +773,9 @@ export function AssociationReview({
         </button>
       </header>
       {error && (
-        <p className="association-review-error" role="alert">
-          {error}
-        </p>
+        <div className="association-review-error" role="alert">
+          <ReviewError error={error} />
+        </div>
       )}
       {!started ? (
         <form
@@ -1058,11 +1069,11 @@ export function AssociationReview({
                       estimateSeconds={singleEstimate}
                     />
                   )}
-                  {retryErrors[current.item_id] && (
-                    <p role="alert">最近一次重试失败。{retryErrors[current.item_id]}</p>
+                  {retryError && (
+                    <div role="alert">最近一次重试失败。<ReviewError error={retryError} /></div>
                   )}
                   {rowError(current) && (
-                    <p role="status">{retryErrors[current.item_id] && "上次结果 · "}{rowError(current)}</p>
+                    <p role="status">{retryError && "上次结果 · "}{rowError(current)}</p>
                   )}
                   {retryNotes[current.item_id] && <p role="status">{retryNotes[current.item_id]}</p>}
                   {reading && !value && <p role="status">正在读取完整预览…</p>}
@@ -1071,6 +1082,7 @@ export function AssociationReview({
                       {(currentEdit?.title ?? value.title) !== current.label && (
                         <h3>{currentEdit?.title ?? value.title}</h3>
                       )}
+                      {value.recovery && <p role="status">本次仅恢复原文引用，保留原稿，未重新生成或核实原稿结论。可在 Markdown 预览中点击编号查看当前章节。</p>}
                       {sources.length > 0 && (
                         <details className="association-review-coverage">
                           <summary>原引用核对 · 已对齐 {originalPositions} 章{originalPositions !== sources.length && `（拆分后共 ${sources.length} 项）`} · 正文变化 {changedSources} 章 · 新稿未引用 {unusedSources} 章
@@ -1085,7 +1097,7 @@ export function AssociationReview({
                                 <span>{source.changed ? "正文有变" : "正文相同"}</span>
                                 {source.citation && value.sections[source.citation - 1]?.revision_id === source.revision_id
                                   ? <button type="button" onClick={() => setSource(value.sections[source.citation! - 1])}>
-                                      新 [{source.citation}]
+                                      {value.citation_groups ? "查看当前章节" : `新 [${source.citation}]`}
                                     </button>
                                   : <strong>未引用</strong>}
                               </li>
@@ -1093,7 +1105,7 @@ export function AssociationReview({
                           </ol>
                         </details>
                       )}
-                      {value.can_confirm && current.preview_id && !saved && (
+                      {value.can_confirm && !value.recovery && current.preview_id && !saved && (
                         <div className="association-review-item-actions">
                           <button
                             type="button"
@@ -1142,6 +1154,7 @@ export function AssociationReview({
                           title={currentEdit?.title ?? value.title}
                           explanation={currentEdit?.summary ?? value.explanation}
                           sections={value.sections}
+                          citationGroups={value.citation_groups}
                           baseline={value.baseline}
                           onReference={setSource}
                         />
@@ -1156,10 +1169,12 @@ export function AssociationReview({
                             <button
                               key={reference.revision_id}
                               type="button"
-                              aria-label={`查看预览引用原文 ${index + 1}`}
+                              aria-label={value.citation_groups
+                                ? `查看预览引用原文 ${citationLabel(value.citation_groups, reference.revision_id)}${reference.document_name} · ${reference.name}`
+                                : `查看预览引用原文 ${index + 1}`}
                               onClick={() => setSource(reference)}
                             >
-                              <strong>{reference.document_name}</strong>
+                              <strong>{citationLabel(value.citation_groups, reference.revision_id)}{reference.document_name}</strong>
                               <span>{reference.name}</span>
                             </button>
                           ))}

@@ -829,7 +829,7 @@
   flex: 1;
 }
 .association-review-error {
-  max-height: 85px;
+  max-height: 38dvh;
   overflow: auto;
   overflow-wrap: anywhere;
 }

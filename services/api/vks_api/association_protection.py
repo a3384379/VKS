@@ -7,7 +7,7 @@ from itertools import pairwise
 
 from .association_equivalence import equivalence_key
 from .association_lineage import split_code_column
-from .association_scope import _BACK_REFERENCE
+from .association_scope import _BACK_REFERENCE, table_parts
 from .association_text import formula_key, prose_numbers, visible_evidence
 
 # Rounding, units and precision sometimes follow the calculation as a
@@ -198,7 +198,7 @@ def _title(slot):
     return f"**{section_heading(slot)[3:].strip()}**"
 
 
-def _rendered_scopes(baseline, required, index, mapped):
+def _rendered_scopes(baseline, required, index, mapped, reject):
     """Recover the attributed bold subheadings emitted by render_article.
 
     A bold paragraph is not sufficient. Require an exact generated title
@@ -236,7 +236,7 @@ def _rendered_scopes(baseline, required, index, mapped):
                 # Losing a rendered heading can silently turn a scoped rule
                 # into an unconditional one. A deleted or ambiguous label
                 # has no parent chain we can certify for the following body.
-                return None
+                return reject(pos, {number})
             if len(matches) == 1:
                 parent, i = matches[0]
                 active = {k: v for k, v in active.items() if v <= active[parent]}
@@ -289,7 +289,64 @@ def _same_frame(frame, slot, pos, numbers):
     return old_body == body and (old_labels == labels or old_labels == [*labels, _title(slot)])
 
 
-def match_rules(baseline, required, index, revision_context):
+def _statements(block):
+    if table := table_parts(block):
+        header, rows = table
+        for row in rows:
+            yield header + "\n" + row
+        return
+    start = 0
+    for match in _BOUNDARY.finditer(block):
+        yield block[start:match.end()].strip()
+        start = match.end()
+    if start < len(block):
+        yield block[start:].strip()
+
+
+def _failed_statement(slot, pos, fact, numbers):
+    """Display the original clause, never the normalized comparison key."""
+    block = slot.blocks[pos - 1]
+    if fact and "\n" not in fact[1][1]:
+        # A paragraph may contain both verified and unverified statements.
+        # Retain grouped exceptions and the column labels for a failed row.
+        for part in _statements(block):
+            if part and any(key == fact[1] and refs <= numbers for key, refs in _facts(part, True, baseline=True)):
+                block = part
+                break
+    parents = reversed(_labels(slot, pos, baseline=False))
+    return "\n".join([*parents, block])
+
+
+def _excerpts(slot):
+    for pos, block in enumerate(slot.blocks, 1):
+        parents = reversed(_labels(slot, pos, baseline=False))
+        scope = "".join(text + "\n" for text in parents)[:120]
+        width = 320 - len(scope)
+        for i in range(0, len(block), width - 80):
+            yield scope + block[i:i + width]
+
+
+def _rule_gap(baseline, pos, fact, numbers, mapped, required, index):
+    """Excerpt only authorized mandatory revisions mapped to the failed citation."""
+    rule = _failed_statement(baseline, pos, fact, numbers)
+    positions = numbers or (mapped.keys() if len(mapped) == 1 else ())
+    # Overlap ranks display snippets only, after the proof has failed.
+    pairs = set(pairwise(rule[:800]))
+    candidates = []
+    for n in sorted((p for p in positions if re.fullmatch(r"[1-9][0-9]{0,4}", p)), key=int):
+        for rid in required:
+            if rid not in mapped.get(n, ()) or rid not in index:
+                continue
+            slot = index[rid]
+            score, excerpt = max(((len(pairs.intersection(pairwise(s))), s) for s in _excerpts(slot)),
+                                 default=(0, ""), key=lambda item: item[0])
+            if excerpt:
+                candidates.append((score, {"position": int(n), "name": slot.name[:160], "excerpt": excerpt}))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return {"rule": rule[:800], "sources": [source for _, source in candidates[:4]]}
+
+
+def match_rules(baseline, required, index, revision_context, *, diagnostic=None):
     """Only an equivalent whole rule in the same authorized lineage may be restored."""
     mapped = defaultdict(set)
     if revision_context:
@@ -298,9 +355,15 @@ def match_rules(baseline, required, index, revision_context):
     else:
         for i, rid in enumerate(required, 1):
             mapped[str(i)].add(rid)
-    baseline = _rendered_scopes(baseline, required, index, mapped)
-    if baseline is None:
+
+    def reject(pos, numbers, fact=None) -> None:
+        if diagnostic is not None:
+            diagnostic.update(_rule_gap(baseline, pos, fact, numbers, mapped, required, index))
+
+    scoped = _rendered_scopes(baseline, required, index, mapped, reject)
+    if scoped is None:
         return None
+    baseline = scoped
     origin = set().union(*mapped.values())
     available = defaultdict(list)
     for rid in required:
@@ -316,7 +379,7 @@ def match_rules(baseline, required, index, revision_context):
     contract = None
     for fact, numbers, pos in _rules(baseline, baseline=True):
         if numbers and not numbers <= mapped.keys():
-            return None
+            return reject(pos, numbers, fact)
         allowed = set().union(*(mapped[n] for n in numbers)) if numbers else origin
         if len(numbers) > 1 and (fact[0] or "\n" in fact[1][1]):
             # Distinct citations on a rule and its attached exception must
@@ -344,7 +407,7 @@ def match_rules(baseline, required, index, revision_context):
                 found = [(rid, i) for rid, i in candidates
                          if _same_frame(frame, index[rid], i, numbers)]
         if rendered and not found:
-            return None
+            return reject(pos, numbers, fact)
         if not found and len(numbers) == 1 and allowed <= index.keys() and allowed <= set(required):
             from .association_alignment import match_passage
 
@@ -358,7 +421,7 @@ def match_rules(baseline, required, index, revision_context):
             if describes_contract(fact):
                 found = contract
         if not found:
-            return None
+            return reject(pos, numbers, fact)
         for rid, i in found:
             retained[rid].add(i)
     return dict(retained)

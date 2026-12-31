@@ -2479,7 +2479,7 @@ class CitationReattachment:
             )
             if entity.id in selected
         }
-        self.members: dict[str, set[str]] = {}
+        self.outlines: dict[tuple[str, str], dict[str, Revision | None]] = {}
         self.equivalent = {}
 
     def citations(self, point_id):
@@ -2487,6 +2487,57 @@ class CitationReattachment:
             e for e in self.outgoing[point_id]
             if e.relation_type == "supported_by_section" and not e.excluded
         ]
+
+    def _outline(self, document, artifact_id):
+        """Bind parent links to a document's exact ordered members, never just a heading name."""
+        entity, current = document
+        key = (current.id, artifact_id)
+        if key in self.outlines:
+            return self.outlines[key]
+        self.outlines[key] = {}
+        pid = self.analysis.project_id
+        versions = list(self.s.scalars(select(Revision).where(
+            Revision.project_id == pid, Revision.entity_id == entity.id, Revision.artifact_id == artifact_id,
+        )))
+        fields = ("material_package_id", "material_path", "logical_source_key")
+        if not versions or any(
+            not self.manager.service._visible_revision(self.s, self.actor, pid, version)
+            or any(version.metadata_json.get(field) != current.metadata_json.get(field) for field in fields)
+            or version.metadata_json.get("section_revision_ids") != versions[0].metadata_json.get("section_revision_ids")
+            for version in versions
+        ):
+            return {}
+        try:
+            rows = self.manager.docs._sections(self.s, entity, versions[0])
+        except DomainError as error:
+            if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+                raise
+            return {}
+        parents, stack = {}, []
+        for row in rows:
+            path = row.metadata_json.get("heading_path")
+            if not isinstance(path, list) or not path or path[-1] != row.name or len(path) > 6:
+                return {}
+            del stack[len(path) - 1:]
+            if [r.name for r in stack] != path[:-1]:
+                return {}
+            parents[row.id] = stack[-1] if stack else None
+            stack.append(row)
+        self.outlines[key] = parents
+        return parents
+
+    def _same_parents(self, document, old, current):
+        previous = self._outline(document, old.artifact_id)
+        selected = self._outline(document, current.artifact_id)
+        if old.id not in previous or current.id not in selected:
+            return False
+        before, after = previous[old.id], selected[current.id]
+        if not before or not after:
+            return before is None and after is None
+        # Each parent must itself pass the chapter's full permission, identity,
+        # body and enclosing-scope checks. Depth is bounded by Markdown h1-h6.
+        replacement = self.replacement(before)
+        return replacement is not None and replacement.id == after.id
 
     def replacement(self, old):
         from .reading import artifact_policy, revision_policy
@@ -2521,17 +2572,9 @@ class CitationReattachment:
                     and all(before.get(k) == after.get(k) for k in ("allow_external", "allow_platform_llm"))
                     and revision_policy(s, old) == revision_policy(s, current)
                     and all(service._visible_revision(s, self.actor, pid, row) for row in (old, current, document[1]))
+                    and self._same_parents(document, old, current)
                 ):
-                    key = document[1].id
-                    if key not in self.members:
-                        try:
-                            self.members[key] = {row.id for row in self.manager.docs._sections(s, *document)}
-                        except DomainError as error:
-                            if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
-                                raise
-                            self.members[key] = set()
-                    if current.id in self.members[key]:
-                        result = current
+                    result = current
         self.equivalent[old.id] = result
         return result
 
@@ -2580,15 +2623,22 @@ class CitationReattachment:
         # sole proof, including their content, origin, digest and permissions.
         proof = s.get(Evidence, binding.evidence_ids[0])
         # Non-cited inputs may also have shaped the saved model explanation.
-        inputs = art.metadata_json.get("interactive_generation", {}).get("input_revision_ids")
-        if not inputs:
+        generation = art.metadata_json.get("interactive_generation", {})
+        inputs = generation.get("input_revision_ids")
+        if not isinstance(inputs, list) or not inputs or not all(isinstance(rid, str) and rid for rid in inputs):
             return False
+        mapped_inputs = {}
         for rid in inputs:
-            old = s.get(Revision, rid)
-            if rid in roles.supplements or (rid in roles.direct and old.metadata_json.get("origin") == "prototype_inspection"):
+            if rid in roles.supplements:
                 continue
-            if old is None or self.replacement(old) is None:
+            old = s.get(Revision, rid)
+            if not old:
                 return False
+            current = (old if rid in roles.direct and old.metadata_json.get("origin") == "prototype_inspection"
+                       else self.replacement(old))
+            if not current:
+                return False
+            mapped_inputs[rid] = current.id
         service = self.manager.service
         pid = analysis.project_id
         if (
@@ -2596,9 +2646,45 @@ class CitationReattachment:
             or not all(service._visible_relation(s, self.actor, pid, edge) for edge in [binding, *citations])
         ):
             return False
+        ordered = [row.id for _, row in planned]
+        metadata = {**point.metadata_json, "citation_revision_ids": ordered}
+        origins = point.metadata_json.get("citation_ancestor_ids", list(roles.direct))
+        provenance = art.metadata_json.get("input_revision_provenance")
+        # A pre-lineage artifact can still use the old exact migration path.
+        # Never invent original IDs from whichever input happens to match now.
+        if "citation_ancestor_ids" in metadata or (
+            generation.get("origin") == "model" and provenance and set(roles.direct) <= mapped_inputs.keys()
+        ):
+            from .association_recovery import _origin_citations
+
+            if (generation.get("origin") != "model" or not isinstance(provenance, list)
+                    or not all(isinstance(row, dict) and isinstance(row.get("revision_id"), str) for row in provenance)
+                    or not _origin_citations(self.manager, s, self.actor, pid, point, art, generation, roles.direct)):
+                return False
+            proofs = {row["revision_id"]: row for row in provenance}
+            if len(proofs) != len(provenance):
+                return False
+            for rid, target in zip(origins, ordered, strict=True):
+                row = s.get(Revision, rid)
+                if (not row or mapped_inputs.get(rid) != target or proofs[rid].get("entity_id") != row.entity_id
+                        or proofs[rid].get("artifact_id") != row.artifact_id
+                        or proofs[rid].get("sha256") != row.content_sha256
+                        or type(proofs[rid].get("requires_source_read")) is not bool
+                        or type(proofs[rid].get("requires_trace_read")) is not bool):
+                    return False
+            metadata["citation_ancestor_ids"] = list(origins)
+        if "citation_groups" in point.metadata_json:
+            from .association_recovery import citation_groups
+
+            groups = citation_groups(point, roles.direct)
+            if not groups or len(set(ordered)) != len(ordered):
+                return False
+            # Each old edge above was matched to its unique current chapter.
+            # Numbering lives on the point, not in the new document order.
+            replacements = dict(zip(roles.direct, ordered, strict=True))
+            metadata["citation_groups"] = [[replacements[rid] for rid in group] for group in groups]
         replacement = self.manager.docs._revision(
-            s, s.get(Entity, point.entity_id), art, point.name, point.content, point.locator,
-            {**point.metadata_json, "citation_revision_ids": [row.id for _, row in planned]},
+            s, s.get(Entity, point.entity_id), art, point.name, point.content, point.locator, metadata,
         )
         _select(s, analysis, replacement)
         _repoint([binding, *edges], point, replacement, stale=False)

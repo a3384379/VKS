@@ -745,3 +745,55 @@ def test_malformed_image_cannot_prevent_exporting_readable_text(library, corrupt
     document = next(doc for doc in payload["documents"] if doc["title"] == "异常图片引用")
     assert document["images"] == {} and "其余正文应当正常阅读" in document["markdown"]
     assert payload["warnings"] and payload["rag"]["coverage"]["complete"]
+
+
+def test_export_split_citations_require_all_visible_members_in_current_and_stale_notes(library):
+    ctx = library
+    service, owner, pid, aid = (ctx[key] for key in ("service", "owner", "pid", "aid"))
+    links = InteractiveKnowledgeService(service)
+    catalog = links.catalog(owner, pid, aid)
+    doc = links.document(owner, pid, catalog["documents"][0]["revision_id"], aid)
+    ids = [row["revision_id"] for row in doc["sections"]]
+    assert len(ids) == 2
+    raw = "新增和删除的条件见原文 [1]。"
+    form = InteractiveBinding(
+        analysis_set_id=aid, package_id=ctx["prototype"]["artifact_id"],
+        target={"route": "/", "frame_path": [], "selector": "body", "label": "收费项"},
+        point={"title": "收费项", "summary": raw}, section_revision_ids=ids,
+    )
+    bid = links.save(
+        owner, pid, form, str(catalog["selection_version"]), uid(),
+        generation={"origin": "model", "model_id": "synthetic", "confidence": .95,
+                    "input_revision_ids": ids, "citation_groups": [ids], "citation_recovery": True},
+    )["binding_id"]
+
+    def notes():
+        fixed = snapshot(ctx)
+        with service.db() as s:
+            payload, _, _ = projection(service, s, owner, pid, fixed["id"], {
+                "allowed_source": True, "allowed_confidential": True, "allowed_trace": True,
+            })
+        return {key: [row for row in payload.get(key, []) if row["summary"] == raw]
+                for key in ("bindings", "reference_bindings")}
+
+    current = notes()
+    assert current["bindings"][0]["citation_groups"] == [ids] and not current["reference_bindings"]
+    assert current["bindings"][0]["recovery"]
+    with service.db() as s:
+        binding = s.get(Relation, bid)
+        citation = s.scalar(select(Relation).where(
+            Relation.analysis_set_id == aid, Relation.from_revision_id == binding.to_revision_id,
+            Relation.relation_type == "supported_by_section", Relation.to_revision_id == ids[1],
+        ))
+        citation.excluded = True
+        cid = citation.id
+    assert not any(notes().values())
+    with service.db() as s:
+        s.get(Relation, cid).excluded = False
+        s.get(Relation, bid).validity_status = "stale"
+    stale = notes()
+    assert stale["reference_bindings"][0]["citation_groups"] == [ids] and not stale["bindings"]
+    assert stale["reference_bindings"][0]["recovery"]
+    with service.db() as s:
+        s.get(Relation, cid).excluded = True
+    assert not any(notes().values())

@@ -234,6 +234,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   documentId,
   revisionId,
   references = [],
+  citationReferences = references,
   onReference,
   onReferenceLink,
   associationDocument = false,
@@ -250,6 +251,8 @@ export const RichMarkdown = memo(function RichMarkdown({
   documentId?: string;
   revisionId?: string;
   references?: MarkdownReference[];
+  /** Numbered links can share chapters. Keep all references available for images and definitions. */
+  citationReferences?: MarkdownReference[];
   onReference?: (reference: MarkdownReference) => void;
   onReferenceLink?: (link: MarkdownReferenceLink) => void;
   associationDocument?: boolean;
@@ -324,6 +327,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     documentId,
     revisionId,
     references,
+    citationReferences,
     onReference,
     onReferenceLink,
     associationDocument,
@@ -340,6 +344,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     documentId,
     revisionId,
     references,
+    citationReferences,
     onReference,
     onReferenceLink,
     associationDocument,
@@ -697,7 +702,7 @@ export const RichMarkdown = memo(function RichMarkdown({
         return <aside>{children}</aside>;
       },
       a: ({ href, id, node, children }) => {
-        const { reading, references, onReferenceLink, preview } = latest.current;
+        const { reading, citationReferences, onReferenceLink, preview } = latest.current;
         const source = href || "";
         const name = node?.properties.name;
         const anchor = id || (typeof name === "string" ? name : undefined);
@@ -732,7 +737,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           catch { documentPath = path; }
         }
         const possibleReference = canonical ||
-          (source.startsWith("#") && source.length > 1 && !(references.length && /^#\d+$/.test(source))) ||
+          (source.startsWith("#") && source.length > 1 && !(citationReferences.length && /^#\d+$/.test(source))) ||
           /\.(?:md|markdown|txt|html?)$/i.test(documentPath);
         const generatedFootnote = node?.properties?.dataFootnoteRef != null || node?.properties?.dataFootnoteBackref != null;
         if (doc && onReferenceLink && possibleReference && !generatedFootnote) return (
@@ -785,7 +790,7 @@ export const RichMarkdown = memo(function RichMarkdown({
             );
         }
         if (source.startsWith("#") && /^#\d+$/.test(source)) {
-          const reference = references[Number(source.slice(1)) - 1];
+          const reference = citationReferences[Number(source.slice(1)) - 1];
           const open = latest.current.onReference || reading.onSection;
           if (reference && open)
             return (
@@ -867,9 +872,9 @@ export const RichMarkdown = memo(function RichMarkdown({
   }, [requestMath]);
   const citationPlugin = useMemo(
     () => () => (tree: AstNode) => {
-      const { onReference, reading, references, associationDocument } =
+      const { onReference, reading, citationReferences, associationDocument } =
         latest.current;
-      const count = onReference || reading.onSection ? references.length : 0;
+      const count = onReference || reading.onSection ? citationReferences.length : 0;
       if (!count && !associationDocument) return;
       function visit(node: AstNode) {
         if (

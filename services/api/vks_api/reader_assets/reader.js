@@ -5238,11 +5238,29 @@
       "资料已更新，以下内容来自旧版。引用打开本版对应章节，规则以本版原文为准。");
   }
   function savedKnowledge(binding, className, label) {
-    const refs = (binding.section_ids || [])
-      .map((id) => sectionMap.get(id))
-      .filter(Boolean);
+    const ids = binding.section_ids || [];
+    const refs = ids.map((id) => sectionMap.get(id)).filter(Boolean);
+    const groups = binding.citation_groups === undefined
+      ? ids.map((id) => [id])
+      : Array.isArray(binding.citation_groups) ? binding.citation_groups : [];
+    const numbers = new Map();
+    // Keep all chapters for image resolution, but only the original numbers
+    // can be followed in the text. A missing member never shifts another slot.
+    const citations = groups.map((group, index) => {
+      if (!Array.isArray(group) || !group.length || new Set(group).size !== group.length ||
+          !group.every((id) => ids.includes(id) && sectionMap.has(id))) return null;
+      for (const id of group)
+        numbers.set(id, (numbers.get(id) || "") + `[${index + 1}] `);
+      return { id: index };
+    });
     const content = markdown(binding.summary, refs, undefined, {
-      openSection: (id) => previewChatSource(sectionMap.get(id)),
+      citations,
+      openSection: (id) => {
+        if (typeof id === "string") return previewChatSource(sectionMap.get(id));
+        const choices = groups[id].map((rid) => sectionMap.get(rid));
+        if (choices.length === 1) previewChatSource(choices[0]);
+        else chooseCitation(id + 1, choices);
+      },
       markMissingCitations: true,
       hideCitationRevisionIds: true,
     });
@@ -5258,12 +5276,13 @@
       { class: className },
       el("div", { class: "eyebrow" }, label),
       binding.validity_status === "stale" ? referenceNotice() : null,
+      binding.recovery ? el("p", { class: "settings-note" }, "已恢复原文引用，保留原稿，未重新生成或核实原稿结论。") : null,
       title,
       el("div", { class: "knowledge-summary" }, content),
-      sourceCards(refs, binding.validity_status === "stale"),
+      sourceCards(refs, binding.validity_status === "stale", numbers),
     );
   }
-  function sourceCards(refs, historical = false) {
+  function sourceCards(refs, historical = false, numbers) {
     if (!refs?.length) return null;
     return el(
       "details",
@@ -5273,7 +5292,7 @@
         el(
           "section",
           { class: "chat-source-entry" },
-          button(`[${index + 1}] ${ref.document_title} · ${ref.title}`, () =>
+          button(`${numbers ? numbers.get(ref.id) || "" : `[${index + 1}] `}${ref.document_title} · ${ref.title}`, () =>
             previewChatSource(ref),
           ),
         ),
@@ -5297,9 +5316,24 @@
   }
   const messageNodes = new WeakMap();
   let chatRevealTimer = null;
+  function chooseCitation(number, choices) {
+    const title = `引用 [${number}] 的原文章节`;
+    const dialog = el("dialog", { class: "chat-source-preview", "aria-label": title });
+    dialog.append(
+      el("header", {}, el("strong", {}, title), button("×", () => dialog.close(), "", { "aria-label": "关闭" })),
+      el("div", { class: "chat-source-preview-body" },
+        choices.map((source) => el("div", { class: "chat-source-entry" },
+          button(`${source.document_title} · ${source.title}`, () => {
+            dialog.close();
+            previewChatSource(source);
+          }),
+        )),
+      ),
+    );
+    showSourceDialog(dialog);
+  }
   function previewChatSource(reference) {
     if (!reference) return;
-    const doc = ui.assistant?.ownerDocument || document;
     const dialog = el("dialog", {
       class: "chat-source-preview",
       "aria-label": "引用原文预览",
@@ -5326,6 +5360,10 @@
         }),
       ),
     );
+    showSourceDialog(dialog);
+  }
+  function showSourceDialog(dialog) {
+    const doc = ui.assistant?.ownerDocument || document;
     dialog.addEventListener("close", () => dialog.remove());
     dialog.addEventListener("keydown", (event) => {
       if (event.key === "Escape") event.stopPropagation();
