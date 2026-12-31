@@ -20,6 +20,11 @@ from tests.prototype.test_v3_workflow import _headers
 def assistant(interactive, monkeypatch):
     _web, service, _owner, pid, aid, _grant, package, section, _raw = interactive
     with service.db() as s:
+        # This fixture explicitly grants the synthetic model access to the
+        # synthetic imports. Production imports retain their own policies.
+        for art in s.scalars(select(Artifact).where(Artifact.project_id == pid)):
+            if art.kind in {"fixture", "markdown"}:
+                art.metadata_json = {**art.metadata_json, "allow_platform_llm": True}
         s.add(
             ModelPolicy(
                 id=uid(),

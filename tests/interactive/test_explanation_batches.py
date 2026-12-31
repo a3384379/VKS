@@ -30,6 +30,14 @@ interactive = test_assistant.interactive
 assistant = test_assistant.assistant
 
 
+@pytest.fixture
+def direct_lecture(assistant):
+    """Exercise a single renewal or lecture step without the optional inspection/import phase."""
+    (web, service, owner, pid, aid, _, package, section, raw), body, calls = assistant
+    grant = service.create_token(owner, pid, {"name": "lecture editor", "scopes": ["knowledge:read", "knowledge:edit"]})
+    return (web, service, owner, pid, aid, grant, package, section, raw), body, calls
+
+
 def test_batch_starts_with_a_range_from_recent_matching_model_history(assistant):
     (web, service, owner, pid, aid, grant, package, section, _), _body, calls = assistant
     selection = current(web, pid, aid, grant)["selection_version"]
@@ -299,9 +307,9 @@ def test_export_keeps_stale_module_separate_and_requires_every_original_source(a
 
 
 @pytest.mark.parametrize("blocked", [False, True])
-def test_watch_fills_explanation_without_replacing_manual_binding(assistant, blocked):
+def test_watch_fills_explanation_without_replacing_manual_binding(direct_lecture, blocked):
     from vks_api.jobs import execute_job
-    (web, service, _owner, pid, aid, grant, package, section, _), _body, calls = assistant
+    (web, service, _owner, pid, aid, grant, package, section, _), _body, calls = direct_lecture
     result = web.post(root(pid) + "/bindings", json=form(aid, package, section),
                       headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "watch-bind"))
     assert result.status_code == 200
@@ -337,11 +345,11 @@ def test_watch_fills_explanation_without_replacing_manual_binding(assistant, blo
 
 
 @pytest.mark.parametrize("cited", [True, False, "corrected"])
-def test_watch_refreshes_only_model_owned_stale_anchor(assistant, monkeypatch, cited):
+def test_watch_refreshes_only_model_owned_stale_anchor(direct_lecture, monkeypatch, cited):
     from vks_api.jobs import execute_job
     from vks_api.models import Relation
 
-    (web, service, _owner, pid, aid, grant, _package, _section, _), body, _calls = assistant
+    (web, service, _owner, pid, aid, grant, _package, _section, _), body, _calls = direct_lecture
     body["context"]["page_title"] = "新增校验"
     link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, "infer")).json()["data"]
     with service.db() as s:
@@ -409,13 +417,13 @@ def test_snapshot_lecture_requires_exact_sources_and_keeps_answer_numbering(assi
 
 
 @pytest.mark.parametrize("operation", ["check", "enable"])
-def test_one_command_groups_followups_and_keeps_mode(assistant, operation):
+def test_one_command_groups_followups_and_keeps_mode(direct_lecture, operation):
     from time import sleep
 
     from vks_api.jobs import execute_job
     from vks_api.knowledge_maintenance import dispatch_events
 
-    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = direct_lecture
     url = f"/api/v4/projects/{pid}/knowledge/autopilot"
     bind = web.post(root(pid) + "/bindings", json=form(aid, package, section),
                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "bind-group"))
@@ -497,13 +505,13 @@ def test_one_shot_restarts_between_batches_and_saves_once(assistant, monkeypatch
     assert totals["save_explanation"] == totals["lectures"] == total and totals["save_snapshot"] == 1
 
 
-def test_maintenance_throttle_then_stop_one_shot(assistant, monkeypatch):
+def test_maintenance_throttle_then_stop_one_shot(direct_lecture, monkeypatch):
     from vks_api.jobs import execute_job
     from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
     from vks_api.models import KnowledgeOriginEvent
     from vks_api.service import DomainError
 
-    (web, service, _, pid, aid, grant, package, section, _), _, _ = assistant
+    (web, service, _, pid, aid, grant, package, section, _), _, _ = direct_lecture
     url = f"/api/v4/projects/{pid}/knowledge/autopilot"
     bind = web.post(root(pid) + "/bindings", json=form(aid, package, section),
                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "bind-throttle"))
@@ -556,7 +564,7 @@ def test_pointer_reorder_keeps_lecture_and_its_own_citation_numbers(assistant):
 
 
 @pytest.mark.parametrize("batch_first", [True, False])
-def test_batch_and_watch_share_one_bound_generation(assistant, monkeypatch, batch_first):
+def test_batch_and_watch_share_one_bound_generation(direct_lecture, monkeypatch, batch_first):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -564,7 +572,7 @@ def test_batch_and_watch_share_one_bound_generation(assistant, monkeypatch, batc
     from vks_api.jobs import execute_job
     from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
 
-    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = direct_lecture
     reply = web.post(root(pid) + "/bindings", json=form(aid, package, section),
                      headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
     assert reply.is_success
@@ -834,14 +842,14 @@ def test_watch_renews_independent_targets_and_defers_foreground(assistant, monke
         assert [row["action"] for row in cp["steps"]].count("refresh_binding") == 2
 
 
-def test_busy_autopilot_resumes_without_spending_a_model_claim(assistant):
+def test_busy_autopilot_resumes_without_spending_a_model_claim(direct_lecture):
     from vks_api.bulk_association import target_id
     from vks_api.jobs import execute_job, run_pending
     from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
     from vks_api.models import KnowledgeOriginEvent
     from vks_api.preview_coordination import foreground
 
-    (web, service, _, pid, aid, grant, package, section, _), _, calls = assistant
+    (web, service, _, pid, aid, grant, package, section, _), _, calls = direct_lecture
     body = form(aid, package, section)
     assert web.post(root(pid) + "/bindings", json=body, headers=_headers(
         grant, current(web, pid, aid, grant)["selection_version"], uid())).is_success
@@ -902,13 +910,13 @@ def test_maintenance_pipeline_confirms_and_saves_independent_lecture(assistant, 
         assert cp["continuation"] and not cp["prototype_tried"]
 
 
-def test_completed_renewal_is_not_replayed_after_citation_failure(assistant, monkeypatch):
+def test_completed_renewal_is_not_replayed_after_citation_failure(direct_lecture, monkeypatch):
     from vks_api.interactive_ai import InteractiveAssistant
     from vks_api.jobs import execute_job
     from vks_api.models import Relation
     from vks_api.service import DomainError
 
-    (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = direct_lecture
     body["context"]["page_title"] = "新增校验"
     link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, uid())).json()["data"]
     with service.db() as s:
@@ -964,11 +972,11 @@ def test_completed_renewal_is_not_replayed_after_citation_failure(assistant, mon
     "只列链接 [1](https://example.org)",
     "先检查范围。[1] 另见[2]。",
 ])
-def test_watch_does_not_publish_invalid_lecture(assistant, monkeypatch, text):
+def test_watch_does_not_publish_invalid_lecture(direct_lecture, monkeypatch, text):
     from vks_api.explanation_batches import binding_reference, readable_capabilities, saved_explanations
     from vks_api.jobs import execute_job
 
-    (web, service, owner, pid, aid, grant, package, section, _), _, _ = assistant
+    (web, service, owner, pid, aid, grant, package, section, _), _, _ = direct_lecture
     request = form(aid, package, section)
     response = web.post(root(pid) + "/bindings", json=request,
                         headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
@@ -1008,7 +1016,7 @@ def test_lecture_requires_every_selected_chapter_in_prose(text):
     assert lecture_citations("办理条件[1]，办理步骤[2]。", ["first", "second"])
 
 
-def test_watch_release_keeps_valid_control_but_not_uncited_module(assistant, monkeypatch):
+def test_watch_release_keeps_valid_control_but_not_uncited_module(direct_lecture, monkeypatch):
     from time import sleep
 
     from vks_api.explanation_batches import binding_reference, readable_capabilities, saved_explanations
@@ -1016,7 +1024,7 @@ def test_watch_release_keeps_valid_control_but_not_uncited_module(assistant, mon
     from vks_api.jobs import execute_job
     from vks_api.knowledge_maintenance import dispatch_events
 
-    (web, service, owner, pid, aid, grant, package, section, _), body, _ = assistant
+    (web, service, owner, pid, aid, grant, package, section, _), body, _ = direct_lecture
     manual = web.post(root(pid) + "/bindings", json=form(aid, package, section),
                       headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
     assert manual.is_success
@@ -1068,7 +1076,8 @@ def test_lecture_rejects_unsupported_intervening_or_trailing_paragraphs(uncited)
     form = ExplanationInput.model_construct()
     intro = "进入操作页面。[1]\n\n"
     assert not control_proof_complete(form, intro + uncited, ["entry"])
-    assert control_proof_complete(form, "## 操作\n1. 进入操作页面。\n2. 核对页面内容。[1]", ["entry"])
+    assert not control_proof_complete(form, "## 操作\n1. 进入操作页面。\n2. 核对页面内容。[1]", ["entry"])
+    assert control_proof_complete(form, "## 操作\n1. 进入操作页面。[1]\n2. 核对页面内容。[1]", ["entry"])
     form._control_proof = "entry"
     form._business_proofs = frozenset({"business"})
     outro = "请核对退款条件。[2]"
@@ -1131,3 +1140,63 @@ def test_never_drop_overflow_or_unsupported_lecture_paragraphs(count, note):
     move_lecture_gap(answer, SCHEMA["properties"]["unknowns"])
     assert answer == {"explanation": text, "unknowns": ["保留原有缺口"] * count}
     assert not lecture_citations(text, ["source"])
+
+
+@pytest.mark.parametrize("before_send", [True, False])
+def test_maintenance_returns_only_verified_unsent_renewal_slot(direct_lecture, monkeypatch, before_send):
+    from vks_api.interactive_ai import InteractiveAssistant
+    from vks_api.jobs import execute_job
+    from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
+    from vks_api.models import Relation
+    from vks_api.service import DomainError
+
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = direct_lecture
+    body["context"]["page_title"] = "新增校验"
+    link = web.post(root(pid) + "/assist", json=body, headers=_headers(grant, 0, uid())).json()["data"]
+    with service.db() as s:
+        s.get(Relation, link["binding_id"]).validity_status = "stale"
+
+    def conflict(*args, **kwargs):
+        raise DomainError("VKS_VERSION_CONFLICT", "目标已更新", 412, details={"reason_code": "target_changed"})
+
+    if before_send:
+        monkeypatch.setattr(InteractiveAssistant, "_unchanged", conflict)
+    else:
+        monkeypatch.setattr(ai_gateway, "request_model", conflict)
+    url = f"/api/v4/projects/{pid}/knowledge/autopilot"
+    task = web.post(url, json={"operation": "check", "analysis_set_id": aid, "expected_version": 0},
+                    headers=_headers(grant, 0, uid())).json()["data"]["recent"][0]
+    execute_job(service, task["job_id"])
+    with service.db() as s:
+        state = s.get(KnowledgeMaintenanceRun, task["run_id"]).checkpoint_json
+        [[reservation]] = state["renewal_calls"].values()
+        usage = s.get(ai_gateway.ModelUsage, reservation["usage_id"])
+        assert usage.state == ("not_sent" if before_send else "failed")
+        assert state["model_calls"] == (0 if before_send else 1)
+        assert s.get(Relation, link["binding_id"]).validity_status == "stale"
+    assert len(calls) == 1
+
+
+def test_optional_draft_hint_cannot_seed_ordinary_explanation_cache(assistant, monkeypatch):
+    from vks_api import association_drafts
+    from vks_api.models import Revision
+
+    (web, _, _, pid, aid, grant, package, section, _), body, calls = assistant
+    reply = web.post(
+        root(pid) + "/bindings", json=form(aid, package, section),
+        headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "hint-binding"),
+    )
+    assert reply.status_code == 200, reply.text
+
+    def hint(service, s, actor, pid, config, current, chapter):
+        source = s.get(Revision, chapter["revision_id"])
+        return source.artifact_id, {**chapter, "bound_passage": 1}
+
+    monkeypatch.setattr(association_drafts, "reading_hint", hint)
+    first = web.post(root(pid) + "/explain", json=body, headers=_headers(grant, 0, "hinted"))
+    assert first.status_code == 200, first.text
+    assert calls[0]["chapters"][0]["bound_passage"] == 1
+    monkeypatch.setattr(association_drafts, "reading_hint", lambda *args: None)
+    second = web.post(root(pid) + "/explain", json=body, headers=_headers(grant, 0, "unhinted"))
+    assert second.status_code == 200, second.text
+    assert len(calls) == 2 and "bound_passage" not in calls[-1]["chapters"][0]

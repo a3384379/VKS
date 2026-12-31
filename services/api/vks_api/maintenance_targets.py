@@ -22,4 +22,7 @@ def target_lock(service, pid, aid, *identity):
 
 
 def control_lock(service, pid, aid, package, target):
-    return target_lock(service, pid, aid, "control", str(package), target)
+    # Navigation steps are hints and do not identify a different binding.
+    identity = {"state": "", **target}
+    identity.pop("open_steps", None)
+    return target_lock(service, pid, aid, "control", str(package), identity)

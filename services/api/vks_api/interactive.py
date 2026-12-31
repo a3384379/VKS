@@ -1250,17 +1250,28 @@ class InteractiveKnowledgeService:
                     version(binding.to_revision_id, form.point_revision_id)
                 elif form.binding_id or form.binding_version or form.point_revision_id:
                     raise missing()
+                if len(form.section_revision_ids) != len(set(form.section_revision_ids)):
+                    raise DomainError("VKS_INVALID_EVIDENCE", "正文引用编号重复，保留原关联", 422)
                 requested = set(form.section_revision_ids) | set(generation["input_revision_ids"] if generation else [])
                 retained = s.info.setdefault("vks_prefetched", {})
                 requested_rows = self.reader.reading.revision_rows(s, requested)
                 retained.update({(Revision, row.id): row for row in requested_rows})
                 refs = [
                     selected_id(s, service, actor, pid, choices, rid, "section")[1]
-                    for rid in dict.fromkeys(form.section_revision_ids)
+                    for rid in form.section_revision_ids
                 ]
                 members = self._selected_citation_documents(s, actor, pid, choices, refs)
                 if any(r.id not in members for r in refs):
                     raise missing()
+                inspections = [r for r in refs if members[r.id][0].type == "prototype_proof"]
+                if inspections:
+                    from .association_roles import blocked
+                    from .prototype_evidence import available, marker
+
+                    item = {"package_id": art.id, "target": locator}
+                    verified = available(service, s, actor, pid, analysis.id, [item]).get(marker(item))
+                    if not verified or [r.id for r in inspections] != [verified.id]:
+                        blocked("supplement_invalid")
                 action = prior_action
                 if not action:
                     action_entity_new = action_entity or _new_entity(s, pid, "action", action_key)
@@ -1289,6 +1300,21 @@ class InteractiveKnowledgeService:
                 )
                 edges = _edges(s, analysis, prior.id) if prior else []
                 _require_edges(s, service, actor, pid, edges)
+                supplements = ()
+                if prior and (prior.metadata_json.get("origin") == "model"
+                              or any(e.metadata_json.get("origin") == "prototype_inspection" for e in edges)):
+                    from .association_roles import blocked, resolve_roles
+
+                    if generation and any(
+                        edge.excluded and edge.metadata_json.get("origin") == "prototype_inspection"
+                        and edge.to_revision_id in form.section_revision_ids for edge in edges
+                    ):
+                        blocked("source_removed")
+                    roles = resolve_roles(
+                        service, s, actor, pid, binding, prior, action, choices, edges=edges,
+                        automatic=bool(generation and prior.metadata_json.get("origin") == "model"),
+                    )
+                    supplements = roles.supplements
                 inputs = (
                     [
                         selected_id(s, service, actor, pid, choices, rid, "section")[1]
@@ -1303,10 +1329,10 @@ class InteractiveKnowledgeService:
                 _select(s, analysis, point)
                 if prior and prior.id != point.id:
                     _repoint(edges, prior, point, stale=False)
-                self.editor._citations(s, analysis, point, edges, refs)
+                self.editor._citations(s, analysis, point, edges, refs, supplements=supplements)
                 ev = _evidence(s, analysis, point, s.get(Artifact, point.artifact_id))
                 saved = _write_relation(s, analysis, action, point, "has_business_point", ev, binding)
-                if generation:
+                if generation and generation.get("origin") == "model":
                     saved.manual_lock = False
                     s.get(Evidence, ev).evidence_kind = "inferred"
                     s.get(Evidence, ev).claim = "模型根据原文章节推断的控件知识关联"

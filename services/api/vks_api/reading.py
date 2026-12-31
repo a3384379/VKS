@@ -276,9 +276,24 @@ def permits_project_model(s, pid, artifact, *, allow_source):
     # (including those inherited from an earlier revision) as missing values.
     return (
         not policy.get("requires_trace_read")
+        and not policy.get("requires_confidential_read")
         and (allow_source or not policy.get("requires_source_read"))
         and all(policy.get(key) is None or policy[key] is True for key in ("allow_external", "allow_platform_llm"))
     )
+
+
+def inherited_input_policy(parent, current):
+    """Keep both the original access floor and later restrictions on copied text."""
+    restrictions = {
+        "requires_source_read": current["requires_source_read"],
+        "requires_trace_read": current["requires_trace_read"],
+        "requires_confidential_read": bool(parent.sensitivity == "confidential"
+                                           or current.get("requires_confidential_read")),
+    }
+    for key in ("allow_external", "allow_platform_llm"):
+        if current.get(key) is not None and current[key] is not True:
+            restrictions[key] = False
+    return restrictions
 
 
 def artifact_policy(s, artifact, _active=None):
@@ -530,6 +545,24 @@ def _artifact_policy(s, artifact, _active=None):
         source = source or current["requires_source_read"]
         trace = trace or current["requires_trace_read"]
     original = metadata.get("original_artifact_id")
+    if artifact.relative_path.startswith("prototype-explanations/") and (
+        original or "repaired_from" in metadata or "lecture_input_sha256" in metadata
+    ):
+        original = original or metadata.get("repaired_from")
+        parent = _policy_record(s, Artifact, original, artifact.project_id)
+        if (not parent or parent.project_id != artifact.project_id or parent.kind != "generated"
+                or not parent.relative_path.startswith("prototype-explanations/")
+                or parent.id in active or len(active) >= 64
+                or metadata.get("repaired_from", original) != parent.id
+                or metadata.get("lecture_input_sha256", parent.sha256) != parent.sha256):
+            return dict(metadata, requires_source_read=True, requires_trace_read=True,
+                        requires_confidential_read=True, allow_external=False, allow_platform_llm=False)
+        inherited = inherited_input_policy(parent, artifact_policy(s, parent, active))
+        for key, value in inherited.items():
+            if value or key.startswith("allow_"):
+                metadata[key] = value
+        return dict(metadata, requires_source_read=bool(source or inherited["requires_source_read"]),
+                    requires_trace_read=bool(trace or inherited["requires_trace_read"]))
     draft = metadata.get("source_kind") == "platform_draft"
     if original or draft:
         target = _policy_record(s, Artifact, original, artifact.project_id)

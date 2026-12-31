@@ -301,10 +301,10 @@ def _reference_bindings(
                     or not allow_artifact(s.get(Artifact, rev.artifact_id), caps, s)):
                 continue
             key = (edge["id"], rev.id)
-            candidates.append(dict(id=key, point_revision_id=point.id, section_ids=original,
-                                   package_id=rev.artifact_id, target=previous["target"]))
+            candidates.append({"id": key, "point_revision_id": point.id, "section_ids": original,
+                               "package_id": rev.artifact_id, "target": previous["target"]})
             sources[key] = note, mapped
-    for key, (artifact_id, answer) in saved_explanations(service, s, pid, candidates, caps, cutoff=cutoff).items():
+    for key, (artifact_id, answer) in saved_explanations(service, s, pid, candidates, caps, cutoff=cutoff, historical=True).items():
         note, mapped = sources[key]
         if "historical_explanation" in note:
             continue
@@ -346,6 +346,8 @@ def projection(
         _, release, choices, _ = links.reader.scope(s, actor, pid, None, release_id)
     else:
         release, choices = snapshot_override
+    # Queuing a later export cannot move an immutable release to a newer lecture.
+    explanation_cutoff = min(explanation_cutoff or release.created_at, release.created_at)
     choices = document_export_choices(s, choices, document_ids)
     if document_mode not in {"project", "standard", "handbook", "original"}:
         raise DomainError("VKS_INVALID_INPUT", "文档导出方式无效", 422)
@@ -614,7 +616,7 @@ def projection(
     # Snapshot relation order can differ from the order at generation.
     # Keep the answer's own citation order and require the complete source set.
     explanations = saved_explanations(
-        service, s, pid, explanation_refs, caps, cutoff=explanation_cutoff, unordered=True,
+        service, s, pid, explanation_refs, caps, cutoff=explanation_cutoff, unordered=True, historical=True,
     )
     for binding in bindings:
         if saved := explanations.get(binding["id"]):

@@ -28,6 +28,16 @@ const causes: Record<string, string> = {
   NO_DOCUMENT_EVIDENCE: "空白章节暂未找到可用于补写的其他文档",
   SCOPE_MISMATCH: "必需来源不适用于当前入口，已保留原关联，资料更新后自动复查",
   MISSING_EVIDENCE: "当前业务依据不足，已保留原关联",
+  CITATION_MISMATCH: "原引用顺序或数量不一致，已保留原关联",
+  SUPPLEMENT_INVALID: "附加的原型证据无法核实，已保留原关联",
+  SOURCE_UNSELECTED: "当前版本未选中原依据，已保留原关联",
+  SOURCE_UNAVAILABLE: "当前可用资料无法覆盖全部原引用，已保留原关联",
+  SOURCE_CHANGED: "原依据已变化，已保留原关联",
+  SOURCE_REMOVED: "原依据已移除，已保留原关联",
+  SOURCE_INVALID: "原依据缺少可核验的正文，已保留原关联",
+  NAVIGATION_UNRESOLVED: "索引未指向唯一且可核实的正文，已保留原关联",
+  BINDING_LOCKED: "关联已锁定，已保留原稿",
+  UNVERIFIED_RULE: "原稿中的条件、例外或计算规则尚未逐项核实，已保留原稿",
   SOURCE_CONFLICT: "正文与所引原文不一致或来源相互冲突，已保留原关联，资料更新后自动复查",
   SOURCE_ORDER: "正文编号和来源顺序不一致，已保留原关联",
   MISSING_CITATIONS: "未能补齐必要引用，已保留原关联",
@@ -38,6 +48,7 @@ const causes: Record<string, string> = {
   NO_DIRECT_ANSWER: "未找到可直接采用的答案，已保留原内容",
   IDENTICAL_DOCUMENTS: "发现正文完全相同的文档，已保留各自的引用与版本",
   VKS_EVIDENCE_STALE: "当前资料无法完整核对原引用，已保留旧稿。开启自动维护后，资料更新时会重新检查。",
+  VKS_LECTURE_EVIDENCE_GAP: "讲解缺少可核对的直接依据，已保留原稿",
   VKS_INVALID_EVIDENCE: "引文无法与当前资料逐字对应，已保留原文",
   MODEL_CALL_LIMIT_OR_INTERRUPTED: "本轮已达调用上限或上一次请求被中断",
   MODEL_REPLY_INVALID: "部分模型回复未通过核验，相关内容保持原样",
@@ -180,10 +191,14 @@ function TaskRow({run, endpoint, select}: {run: TaskRun; endpoint: string; selec
     ["apply_changes","更新文档"], ["save_snapshot","保存版本"]]
     .filter(([key]) => task.totals[key]).map(([key, label]) => label + " " + task.totals[key]);
   const { checked_bindings, remaining_bindings, remaining_citations, remaining_lectures } = task.totals;
+  const { missing_lectures, pending_lectures, evidence_gap_lectures } = task.totals;
   const pending = [
     remaining_bindings && `关联 ${remaining_bindings} 条`,
     remaining_citations && `章节依据 ${remaining_citations} 条`,
-    remaining_lectures && `讲解 ${remaining_lectures} 条`,
+    missing_lectures == null && remaining_lectures && `讲解 ${remaining_lectures} 条`,
+    missing_lectures && `讲解缺失 ${missing_lectures} 条`,
+    pending_lectures && `讲解待校验 ${pending_lectures} 条`,
+    evidence_gap_lectures && `讲解缺证 ${evidence_gap_lectures} 条`,
   ].filter(Boolean).join("、");
   const {pending_graph_sources, pending_snapshot, prototype_checked, binding_tokens = 0,
     lecture_tokens = 0, unsaved_tokens = 0} = task.totals;

@@ -12,7 +12,7 @@ from packages.analyzers.vks_ingest import BundleError
 from .documents import DocumentService
 from .models import Analysis, Artifact, Entity, Evidence, Project, PrototypeSettings, Relation, Revision, Selection, uid
 from .prototype_read import find_selected, missing, page_state, selected_id
-from .reading import prototype_surface, revision_policy
+from .reading import artifact_policy, inherited_input_policy, prototype_surface, revision_policy
 from .service import DomainError, canonical, sha
 
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9._-]{0,95}$")]
@@ -227,11 +227,9 @@ def _repoint(edges, previous, updated, *, stale):
 
 def ordered_citation_edges(point, edges):
     """Order only surviving, authorized edges by their immutable body numbering."""
-    ids = point.metadata_json.get("citation_revision_ids")
-    if not ids:
-        return edges
-    positions = {rid: index for index, rid in enumerate(ids)}
-    return sorted(edges, key=lambda edge: positions.get(edge["to_revision_id"], len(positions)))
+    from .association_roles import ordered_edges
+
+    return ordered_edges(point, edges)
 
 
 def _require_edges(s, service, actor, pid, edges):
@@ -795,6 +793,12 @@ class PrototypeEditor:
                 else {}
             ),
         }
+        if old:
+            # The point's own restrictions are independent of the referenced
+            # chapters. Rebinding or editing must not create a less restricted copy.
+            for key, value in inherited_input_policy(old, artifact_policy(s, old)).items():
+                if value or key.startswith("allow_"):
+                    meta[key] = value
         art = _artifact(
             s,
             self.service,
@@ -826,7 +830,7 @@ class PrototypeEditor:
         )
 
     @staticmethod
-    def _citations(s, analysis, point, edges, refs):
+    def _citations(s, analysis, point, edges, refs, *, supplements=()):
         if s.info.get("vks_completion_batch") and refs:
             # One query for the ready target's evidence; subsequent targets in
             # this transaction reuse exact artifact/digest identities.
@@ -842,7 +846,7 @@ class PrototypeEditor:
         prior = {row.to_revision_id: row for row in edges if row.relation_type == "supported_by_section"}
         selected = {row.id for row in refs}
         for rid, edge in prior.items():
-            if rid not in selected:
+            if rid not in selected and rid not in supplements:
                 edge.excluded = True
         for section in refs:
             ev = _evidence(s, analysis, section, s.get(Artifact, section.artifact_id))

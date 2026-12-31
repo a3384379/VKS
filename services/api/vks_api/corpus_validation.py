@@ -270,13 +270,14 @@ def template_scope(s, actor, pid, form):
     scope = (actor, pid, form.analysis_set_id, form.package_id)
     if not isinstance(form, ReassociationInput):
         return scope
-    # Imported material proofs are shared. A control-specific inspection
-    # changes the candidate corpus and must never leak to a sibling control.
+    # Legacy material proofs are filtered by target-specific section
+    # suffix in corpus_rows, even without a dedicated inspection entity.
     proof = proof_key({"package_id": form.package_id, "target": form.target.model_dump()})
     local = s.scalar(
         select(Entity.id).join(Selection, Selection.entity_id == Entity.id).where(
             Selection.analysis_set_id == form.analysis_set_id, Entity.project_id == pid,
-            Entity.type == "prototype_proof", Entity.stable_key == proof,
+            Entity.type == "prototype_proof",
+            or_(Entity.stable_key == proof, Entity.stable_key.startswith("material.")),
         ).limit(1)
     )
     return (*scope, form.batch_id, proof if local else None)

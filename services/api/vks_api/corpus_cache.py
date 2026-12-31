@@ -103,15 +103,35 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None, proof_ke
             continue
         if row.artifact_id and (not art or art.project_id != pid):
             continue
-        if entity.type == "prototype_proof" and entity.stable_key != proof_key:
-            suffix = " · 原型核对 " + proof_key.rsplit(".", 1)[-1]
-            if not row.metadata_json.get("legacy_inspection") or not any(
-                part.name.endswith(suffix)
-                for rid in row.metadata_json["section_revision_ids"] if (part := revisions.get(rid))
-            ):
-                continue
         if complete or assistant.service._visible_revision(s, actor, pid, row):
             result.append((entity, row))
+    if proof_key:
+        # A legacy inspection document may bundle several unrelated controls.
+        # Apply the target filter only to its own selected, readable members.
+        # Keep the original document intact for full membership validation.
+        docs = {entity.stable_key: row for entity, row in result if entity.type == "prototype_proof"}
+        if docs:
+            suffix = " · 原型核对 " + proof_key.rsplit(".", 1)[-1]
+            allowed = []
+            for entity, section in result:
+                if entity.type != "section" or not section.name.endswith(suffix):
+                    continue
+                doc_key = section.metadata_json.get("document_key")
+                document = docs.get(doc_key)
+                if (document and (doc_key == proof_key or document.metadata_json.get("legacy_inspection"))
+                        and section.artifact_id == document.artifact_id
+                        and section.id in document.metadata_json.get("section_revision_ids", [])):
+                    allowed.append((document.id, section.id))
+            # Ambiguity never makes another target's source eligible. Include
+            # the exact filtered section in the corpus_projection identity.
+            permitted = allowed[0] if len(allowed) == 1 else ()
+            result = [
+                (entity, row) for entity, row in result
+                if row.id in permitted or not (
+                    entity.type == "prototype_proof"
+                    or entity.type == "section" and row.metadata_json.get("document_key") in docs
+                )
+            ]
     return result
 
 
@@ -173,7 +193,9 @@ def corpus_projection(assistant, s, rows, policy_for, *, for_model, allow_source
             for chapter, digest, aid in facts:
                 policy, sensitivity = policies[aid]
                 if for_model and (
-                    sensitivity == "confidential" or policy.get("requires_source_read") and not allow_source
+                    sensitivity == "confidential" or policy.get("requires_confidential_read") or policy.get("requires_trace_read")
+                    or policy.get("requires_source_read") and not allow_source
+                    or any(policy.get(k) is not None and policy[k] is not True for k in ("allow_external", "allow_platform_llm"))
                 ):
                     continue
                 chapters.append(chapter)

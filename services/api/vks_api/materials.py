@@ -2466,6 +2466,8 @@ class CitationReattachment:
     def __init__(self, manager, session, actor, analysis, selected, edges):
         self.manager, self.s, self.actor, self.analysis = manager, session, actor, analysis
         self.selected = selected
+        self.selection = {eid: row.id for eid, row in selected.items()}
+        self.active_ids = frozenset(self.selection.values())
         self.outgoing, self.incoming = defaultdict(list), defaultdict(list)
         for edge in edges:
             self.outgoing[edge.from_revision_id].append(edge)
@@ -2487,7 +2489,7 @@ class CitationReattachment:
         ]
 
     def replacement(self, old):
-        from .reading import revision_policy
+        from .reading import artifact_policy, revision_policy
 
         if old.id in self.equivalent:
             return self.equivalent[old.id]
@@ -2500,6 +2502,7 @@ class CitationReattachment:
             current and document
             and old.project_id == current.project_id == pid
             and old.name == current.name and old.content == current.content
+            and old.semantic_content_sha256 == current.semantic_content_sha256
             and meta.get("heading_path") == current.metadata_json.get("heading_path")
             and meta.get("document_key") == current.metadata_json.get("document_key")
             and meta.get("material_package_id") == current.metadata_json.get("material_package_id")
@@ -2508,11 +2511,14 @@ class CitationReattachment:
         ):
             a, b = (s.get(Artifact, row.artifact_id) for row in (old, current))
             identity = lambda source: (source.source_key, source.provider, source.role, source.service_key)
-            if a and b and (a.kind, a.sensitivity) == (b.kind, b.sensitivity):
+            if a and b and a.project_id == b.project_id == pid and (a.kind, a.sensitivity) == (b.kind, b.sensitivity):
+                before, after = artifact_policy(s, a), artifact_policy(s, b)
                 source, target = (s.get(SourceSnapshot, art.snapshot_id) for art in (a, b))
                 service = self.manager.service
                 if (
-                    source and target and identity(source) == identity(target)
+                    source and target and source.project_id == target.project_id == pid
+                    and identity(source) == identity(target)
+                    and all(before.get(k) == after.get(k) for k in ("allow_external", "allow_platform_llm"))
                     and revision_policy(s, old) == revision_policy(s, current)
                     and all(service._visible_revision(s, self.actor, pid, row) for row in (old, current, document[1]))
                 ):
@@ -2531,57 +2537,56 @@ class CitationReattachment:
 
     def apply(self, binding, *, resume=False):
         s, analysis = self.s, self.analysis
+        from .association_roles import resolve_roles
+
         point = s.get(Revision, binding.to_revision_id)
+        if not point or all(rid in self.active_ids for rid in (point.metadata_json.get("citation_revision_ids") or ())):
+            return False
         edges = self.outgoing[point.id]
-        citations = self.citations(point.id)
-        order = {rid: i for i, rid in enumerate(point.metadata_json.get("citation_revision_ids") or [])}
-        if order:
-            citations.sort(key=lambda edge: order.get(edge.to_revision_id, len(order)))
-        else:
-            citations.sort(key=Relation.citation_order)
         art = s.get(Artifact, point.artifact_id)
         action = s.get(Revision, binding.from_revision_id)
         if (
             binding.excluded or binding.validity_status != ("stale" if resume else "valid")
-            or (resume and art.metadata_json.get("original_artifact_id") != action.artifact_id)
-            or binding.causal_basis != "not_established"
+            or not art or not action or art.metadata_json.get("original_artifact_id") != action.artifact_id
             or self.incoming[point.id] != [binding]
-            or not citations or any(edge.relation_type != "supported_by_section" for edge in edges)
-            or (order and set(order) != {e.to_revision_id for e in citations})
+            or any(edge.relation_type != "supported_by_section" for edge in edges)
         ):
+            return False
+        try:
+            roles = resolve_roles(
+                self.manager.service, s, self.actor, analysis.project_id, binding, point, action, self.selection,
+                edges=edges, migrating=True,
+            )
+        except DomainError as error:
+            if error.code != "VKS_EVIDENCE_STALE":
+                raise
+            return False
+        citations = roles.body_edges
+        if any(edge.to_revision_id != rid for edge, rid in zip(citations, roles.direct, strict=True)):
             return False
         # Only rebind ordinary chapter evidence. Keep independent evidence and
         # causal decisions attached to their existing revisions.
         planned = []
         for edge in citations:
             old = s.get(Revision, edge.to_revision_id)
-            current = self.replacement(old)
-            if not current or edge.causal_basis != "not_established":
-                return False
-            if current.id == old.id:
-                if edge.validity_status != "valid":
-                    return False
-            elif edge.validity_status != ("stale" if resume else "valid"):
-                return False
-            if len(edge.evidence_ids) != 1:
-                return False
-            proof = s.get(Evidence, edge.evidence_ids[0])
-            if (
-                not proof or proof.stable_key != "prototype." + old.id or proof.artifact_id != old.artifact_id
-                or proof.evidence_kind != "manual" or proof.claim != "当前修订的维护说明或原文章节"
-            ):
+            current = (old if old.metadata_json.get("origin") == "prototype_inspection"
+                       else self.replacement(old))
+            if not current or edge.validity_status != ("stale" if resume and current.id != old.id else "valid"):
                 return False
             planned.append((edge, current))
         if all(edge.to_revision_id == row.id for edge, row in planned):
             return False
-        if len(binding.evidence_ids) != 1:
-            return False
+        # resolve_roles checked both the citation evidence and the binding's
+        # sole proof, including their content, origin, digest and permissions.
         proof = s.get(Evidence, binding.evidence_ids[0])
-        if not proof or proof.stable_key != "prototype." + point.id or proof.artifact_id != art.id:
-            return False
         # Non-cited inputs may also have shaped the saved model explanation.
-        for rid in art.metadata_json.get("interactive_generation", {}).get("input_revision_ids", []):
+        inputs = art.metadata_json.get("interactive_generation", {}).get("input_revision_ids")
+        if not inputs:
+            return False
+        for rid in inputs:
             old = s.get(Revision, rid)
+            if rid in roles.supplements or (rid in roles.direct and old.metadata_json.get("origin") == "prototype_inspection"):
+                continue
             if old is None or self.replacement(old) is None:
                 return False
         service = self.manager.service

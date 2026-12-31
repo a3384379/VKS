@@ -4,6 +4,7 @@ import json
 import re
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from datetime import datetime
 from math import ceil, floor
 from typing import Annotated
@@ -19,8 +20,9 @@ from .chatgpt_plan import require_api_key_batch
 from .exports import allow_artifact, canonical, digest, read_original
 from .interactive import InteractiveKnowledgeService
 from .jobs import current_actor, job_timing
+from .lecture_validation import RULE, inspect_lecture, lecture_citations
 from .materials import MaterialService
-from .models import Analysis, Artifact, Job, Project, now
+from .models import Analysis, Artifact, Job, Project, Relation, Revision, now
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref, _artifact, version
 from .reading import ReadingService, chunks, review_policy_scope, revision_policy
@@ -31,12 +33,12 @@ KIND = "explanation_batch"
 ACTIVE = ("queued", "running", "retry_wait", "cancelling")
 
 
-def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None, unordered=False):
+def _records(service, s, pid, bindings, caps, *, cutoff=None, unordered=False, reserved=None):
     """Return the saved text only when the exact binding and full source set match."""
     # Saving a Studio version clones relation rows. The immutable point and
     # exact prototype anchor survive that clone, but the relation ID does not.
     by_anchor = {(row["point_revision_id"], anchor_digest(row)): row for row in bindings}
-    found = {}
+    found = set()
     for batch in chunks({point for point, _ in by_anchor}):
         query = select(Artifact).where(
             Artifact.project_id == pid,
@@ -66,14 +68,112 @@ def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None, unordere
                 or (meta.get("section_ids") != binding["section_ids"] and (
                     not unordered or sorted(meta.get("section_ids") or []) != sorted(binding["section_ids"])
                 ))
-                or not allow_artifact(artifact, caps, s)
             ):
                 continue
-            data = json.loads(read_original(service, artifact))
-            if not data["section_ids"] or not set(data["section_ids"]) <= set(binding["section_ids"]):
+            # A revoked pinned lecture must never silently fall back to an older answer.
+            found.add(binding["id"])
+            # Write-side callers must distinguish "no record" from a hidden
+            # or damaged latest revision. Only retain the supplied binding ID.
+            if reserved is not None:
+                reserved.add(binding["id"])
+            if not allow_artifact(artifact, caps, s):
                 continue
-            found[binding["id"]] = (artifact.id, data)
-    return found
+            data = json.loads(read_original(service, artifact))
+            if not data.get("section_ids") or not set(data["section_ids"]) <= set(binding["section_ids"]):
+                continue
+            yield binding["id"], artifact, data
+
+
+@dataclass
+class Lecture:
+    artifact_id: str
+    original: dict
+    status: str
+    candidate: dict | None = None
+    gaps: tuple = ()
+
+
+def source_role(row):
+    inspected = row.metadata_json.get("origin") == "prototype_inspection" or "· 原型核对 " in row.name
+    return "prototype" if inspected else "document"
+
+
+def _roles(rows):
+    # The point may already cite a prototype chapter in its own numbered prose.
+    # Only the separate evidence renewal path adds a proof outside that sequence.
+    direct = rows[0].metadata_json.get("citation_revision_ids", [])
+    return ["supplement" if source_role(r) == "prototype" and r.id not in direct else source_role(r) for r in rows[1:]]
+
+
+def _assess(artifact, data, revisions):
+    """Re-evaluate legacy artifacts in memory. Never mutate the historical answer."""
+    from .interactive_ai import SCHEMA
+
+    meta = artifact.metadata_json
+    blocked = Lecture(artifact.id, data, "gap")
+    ids = [meta["point_revision_id"], *meta["section_ids"]]
+    rows = [revisions.get(rid) for rid in ids]
+    if (any(not r or r.project_id != artifact.project_id for r in rows)
+            or len(set(ids)) != len(ids)
+            or data.get("confidence", 1) < 0.7):
+        return blocked
+    proof = meta.get("input_revision_provenance", [])
+    if (not isinstance(proof, list) or any(not isinstance(p, dict) for p in proof)):
+        return blocked
+    if [(p.get("revision_id"), p.get("sha256"), p.get("artifact_id"), p.get("entity_id")) for p in proof] != [
+        (r.id, r.content_sha256, r.artifact_id, r.entity_id) for r in rows
+    ]:
+        return blocked
+    roles = _roles(rows)
+    if meta.get("lecture_roles", roles) != roles:
+        return blocked
+    chosen = data["section_ids"]
+    if len(set(chosen)) != len(chosen):
+        return blocked
+
+    def valid(answer):
+        groups = lecture_citations(answer["explanation"], chosen)
+        if not groups or "supplement" not in roles:
+            return bool(groups)
+        # Keep static observations distinct from independent business material.
+        prototype = [row.id for row, role in zip(rows[1:], roles, strict=True) if role == "supplement"]
+        return (prototype == chosen[:1] and set(groups[0]) == {"1"}
+                and ("document" not in roles or len(chosen) > 1)
+                and list(dict.fromkeys(n for group in groups for n in group))
+                == [str(i + 1) for i in range(len(chosen))])
+
+    if valid(data):
+        return Lecture(artifact.id, data, "reusable")
+    candidate = {**data, "unknowns": list(data.get("unknowns", []))}
+    move_lecture_gap(candidate, SCHEMA["properties"]["unknowns"])
+    if candidate["explanation"] != data["explanation"] and valid(candidate):
+        return Lecture(artifact.id, data, "local", candidate)
+    groups, gaps = inspect_lecture(candidate["explanation"], chosen)
+    if not gaps or len(gaps) > 8 or len(chosen) > 3:
+        return blocked
+    covered = {n for group in groups for n in group}
+    if len(chosen) - len(covered) > len(gaps):
+        return blocked
+    return Lecture(artifact.id, data, "pending", candidate, tuple(gaps))
+
+
+def assess_explanations(service, s, pid, bindings, caps, *, unordered=False, cutoff=None, reserved=None):
+    records = list(_records(service, s, pid, bindings, caps, unordered=unordered, cutoff=cutoff, reserved=reserved))
+    ids = {rid for _, artifact, _ in records for rid in [
+        artifact.metadata_json["point_revision_id"], *artifact.metadata_json["section_ids"],
+    ]}
+    revisions = {r.id: r for r in ReadingService(service).revision_rows(s, ids, metadata_only=True)}
+    return {key: _assess(artifact, data, revisions) for key, artifact, data in records}
+
+
+def saved_explanations(service, s, pid, bindings, caps, *, cutoff=None, unordered=False, historical=False):
+    if historical:
+        if not cutoff:
+            raise ValueError("Historical lectures need a frozen cutoff")
+        return {k: (a.id, data) for k, a, data in _records(service, s, pid, bindings, caps,
+                                                         cutoff=cutoff, unordered=unordered)}
+    states = assess_explanations(service, s, pid, bindings, caps, unordered=unordered, cutoff=cutoff)
+    return {k: (v.artifact_id, v.original) for k, v in states.items() if v.status == "reusable"}
 
 
 def anchor_digest(binding):
@@ -103,6 +203,8 @@ def move_lecture_gap(answer, limits):
     """Keep one explicitly labelled final uncertainty in the non-evidence field."""
     from markdown_it import MarkdownIt
 
+    if re.search(r"\r(?!\n)", answer["explanation"]):
+        return
     text = answer["explanation"].rstrip()
     body, separator, last = text.rpartition("\n")
     if not separator or not body.rstrip(" \t\r").endswith("\n") or not body.strip():
@@ -126,87 +228,8 @@ def move_lecture_gap(answer, limits):
     answer["explanation"] = body.rstrip()
 
 
-def lecture_citations(text, chosen):
-    """Prose citations per paragraph, or nothing if any source is misnumbered."""
-    from markdown_it import MarkdownIt
-
-    from .association_lineage import heading
-
-    if not chosen or len(set(chosen)) != len(chosen):
-        return []
-    expected = {str(i) for i in range(1, len(chosen) + 1)}
-    labels = {"参考", "引用", "来源", "依据", "参考资料", "参考文献", "引用清单", "参考来源", "引用来源", "引用依据", "来源清单"}
-    paragraphs = []
-    previous_end = previous_list = hidden = None
-    lists = []
-    blocks = MarkdownIt("commonmark").parse(text)
-    for i, block in enumerate(blocks):
-        if block.type in {"bullet_list_open", "ordered_list_open"}:
-            lists.append(i)
-        elif block.type in {"bullet_list_close", "ordered_list_close"}:
-            lists.pop()
-        if block.type != "inline":
-            continue
-        # Work from original tokens so that stripping a heading or definition
-        # cannot turn a link, code sample or destination into a citation.
-        lines = [""]
-        markers = [[]]
-        linked = False
-        for token in block.children or []:
-            if token.type in {"link_open", "link_close"}:
-                linked = token.type == "link_open"
-            elif token.type in {"softbreak", "hardbreak"}:
-                lines.append("")
-                markers.append([])
-            elif token.type == "text" and not linked:
-                # Do not reconstruct a marker by joining text across code or links.
-                numbers = re.findall(r"\[([0-9]+)\]", token.content)
-                if set(numbers) - expected:
-                    return []
-                markers[-1].extend(numbers)
-                lines[-1] += token.content
-        if blocks[i - 1].type == "heading_open":
-            level = int(blocks[i - 1].tag[1:])
-            if hidden is not None and level <= hidden:
-                hidden = None
-            if hidden is None and heading(lines[0].strip(" ：:")) in labels:
-                hidden = level
-            continue
-        current_list = lists[0] if lists else None
-        # A list or quote can interrupt a paragraph without a blank line.
-        # Only consecutive items in the very same list may share a citation.
-        new_unit = not (current_list is not None and previous_list == current_list and previous_end == block.map[0])
-        for line, numbers in zip(lines, markers, strict=True):
-            line = line.strip()
-            if heading(line.rstrip("：:")) in labels:
-                hidden = 6
-                continue
-            prose = re.sub(r"\[\d+\]", "", line).strip(" ：:。")
-            if not line or prose in labels or not re.search(r"[^\W\d_]", prose):
-                continue
-            if hidden is not None:
-                # Reference entries cannot cover missing prose citations, and
-                # a reference heading must not conceal an unsupported claim.
-                if not numbers:
-                    return []
-                continue
-            if re.match(r"\[\d+\]", line) or re.split("[：:]", line, 1)[0].strip() in labels:
-                # A prefixed marker is not support for a following assertion.
-                # Never skip the whole line and accept the rest of the answer.
-                return []
-            if new_unit:
-                paragraphs.append([])
-                new_unit = False
-            previous_end, previous_list = block.map[1], current_list
-            paragraphs[-1].extend(numbers)
-    # Adjacent list items can form one operation. A separate paragraph
-    # cannot borrow that operation's source, even when all IDs occur somewhere.
-    if not all(paragraphs) or {n for group in paragraphs for n in group} != expected:
-        return []
-    return paragraphs
-
-
-def store_bound_explanation(service, s, actor, pid, item, data, *, checked_sections=None):
+def store_bound_explanation(service, s, actor, pid, item, data, *, checked_sections=None, repair=None,
+                            original_artifact_id=None):
     """Persist validated text for this exact control and its original sources."""
     service.require(s, actor, pid, "knowledge:edit")
     # Also guard immutable explanation carry-over after source migrations.
@@ -215,8 +238,38 @@ def store_bound_explanation(service, s, actor, pid, item, data, *, checked_secti
         data["explanation"], data["section_ids"]
     ):
         return False
+    edge = s.get(Relation, item["id"])
+    if (not edge or edge.project_id != pid or edge.excluded or edge.validity_status != "valid"
+            or edge.relation_type != "has_business_point" or edge.to_revision_id != item["point_revision_id"]
+            or not service._visible_relation(s, actor, pid, edge)):
+        return False
+    draft = s.get(Analysis, edge.analysis_set_id)
+    action = s.get(Revision, edge.from_revision_id)
+    if (not draft or draft.state != "draft" or not service._visible_revision(s, actor, pid, action)
+            or action.artifact_id != item["package_id"]
+            or action.metadata_json.get("interactive_anchor", {}).get("target") != item["target"]):
+        return False
     caps = readable_capabilities(service, s, actor, pid)
-    if saved_explanations(service, s, pid, [item], caps):
+    reserved = set()
+    current = assess_explanations(service, s, pid, [item], caps, reserved=reserved).get(item["id"])
+    if repair is not None:
+        if current != repair or not repair.candidate:
+            return False
+        if repair.status == "local" and data != repair.candidate:
+            return False
+        if repair.status == "pending":
+            # Preserve every non-gap line, original source number and existing
+            # uncertainty even if a caller supplies an incorrect replacement.
+            baseline = repair.candidate
+            before, after = baseline["explanation"].split("\n"), data["explanation"].split("\n")
+            affected = {gap.line for gap in repair.gaps}
+            if (len(before) != len(after) or any(line != after[i] for i, line in enumerate(before) if i not in affected)
+                    or data["section_ids"][:len(baseline["section_ids"])] != baseline["section_ids"]
+                    or data["unknowns"][:len(baseline["unknowns"])] != baseline["unknowns"]
+                    or any(data.get(k) != baseline[k] for k in baseline if k not in {"section_ids", "explanation", "unknowns"})):
+                return False
+    elif reserved:
+        # Never replace an old answer wholesale when a verified patch is required.
         return False
     ids = [item["point_revision_id"], *item["section_ids"]]
     by_id = {row.id: row for row in ReadingService(service).revision_rows(s, ids)}
@@ -234,6 +287,19 @@ def store_bound_explanation(service, s, actor, pid, item, data, *, checked_secti
             "artifact_id": row.artifact_id,
             **((checked_sections or {}).get(row.id) or revision_policy(s, row)),
         } for row in rows]
+    lineage = {}
+    if repair or original_artifact_id:
+        from .reading import artifact_policy, inherited_input_policy
+
+        parent = s.get(Artifact, repair.artifact_id if repair else original_artifact_id)
+        if (not parent or parent.project_id != pid or parent.kind != "generated"
+                or not parent.relative_path.startswith("prototype-explanations/")
+                or not allow_artifact(parent, caps, s)):
+            return False
+        lineage = {
+            "original_artifact_id": parent.id, "lecture_input_sha256": parent.sha256,
+            **inherited_input_policy(parent, artifact_policy(s, parent)),
+        }
     pack = s.get(Artifact, item["package_id"])
     _artifact(
         s, service, pid, pack.snapshot_id, "prototype-explanations", canonical(data),
@@ -243,6 +309,10 @@ def store_bound_explanation(service, s, actor, pid, item, data, *, checked_secti
             "point_revision_id": item["point_revision_id"],
             "section_ids": item["section_ids"],
             "input_revision_provenance": provenance,
+            "lecture_roles": _roles(rows),
+            "lecture_rule": RULE,
+            **lineage,
+            **({"repaired_from": repair.artifact_id} if repair else {}),
         },
     )
     return True
@@ -252,17 +322,16 @@ def read_explanation(engine, s, actor, pid, form):
     binding = engine._binding(actor, pid, form, session=s)
     if not binding or binding["excluded"] or binding["validity_status"] != "valid":
         return None
+    analysis, release = engine.links.reader.reading.baseline(s, actor, pid, form.analysis_set_id, form.release_id, graph=True)
     found = saved_explanations(
         engine.service, s, pid, [binding_reference(binding)], readable_capabilities(engine.service, s, actor, pid),
         # Saving a version can reorder relations. Citation order comes from the saved answer.
-        unordered=bool(form.release_id),
+        unordered=bool(release), historical=bool(release), cutoff=release.created_at if release else None,
     )
     if binding["id"] not in found:
         return None
     _, data = found[binding["id"]]
     refs = {section["revision_id"]: section for section in binding["sections"]}
-    # Use the same snapshot projection as InteractiveKnowledgeService.binding.
-    analysis, _ = engine.links.reader.reading.baseline(s, actor, pid, form.analysis_set_id, form.release_id, graph=True)
     return {
         **{key: data[key] for key in ("title", "explanation", "unknowns", "confidence", "model_id")},
         "sections": [refs[rid] for rid in data["section_ids"]],
@@ -587,7 +656,8 @@ def run_explanation_batch(service, jid):
         actor = current_actor(service, owner, pid, s, job=job)
         service.require(s, actor, pid, "knowledge:edit")
         analysis = s.get(Analysis, aid, populate_existing=True)
-        if not analysis or analysis.selection_version != payload["selection_version"] or pending_migration(s, pid, aid):
+        if (not analysis or analysis.state != "draft" or analysis.project_id != pid
+                or analysis.selection_version != payload["selection_version"] or pending_migration(s, pid, aid)):
             raise DomainError("VKS_VERSION_CONFLICT", "资料或关联已变化，请刷新后重新选择", 412)
         return actor, job
 
@@ -616,7 +686,10 @@ def run_explanation_batch(service, jid):
         try:
             # A reassociation holds its control lock before requesting a model slot.
             # Follow that order even if the host only permits one concurrent request.
-            with control_lock(service, pid, aid, item["package_id"], form.target.model_dump(mode="json")):
+            from .association_decisions import participating
+
+            lock = control_lock(service, pid, aid, item["package_id"], form.target.model_dump(mode="json"))
+            with participating(lock), lock:
                 with reading.db() as s:
                     actor, _ = fence(s)
                     if saved_explanations(service, s, pid, [item], readable_capabilities(service, s, actor, pid)):

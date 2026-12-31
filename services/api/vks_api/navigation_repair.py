@@ -97,7 +97,7 @@ def verified_pointers(service, s, actor, pid, aid, rows, stale):
     return verified
 
 
-def carry_pointer_answer(service, s, actor, pid, ref, point, data):
+def carry_pointer_answer(service, s, actor, pid, ref, point, data, *, original_artifact_id=None):
     """The new point orders edges by citation IDs. Keep the answer's independent numbering."""
     from .explanation_batches import store_bound_explanation
 
@@ -105,7 +105,7 @@ def carry_pointer_answer(service, s, actor, pid, ref, point, data):
     if sorted(ids) != sorted(ref["section_ids"]) or not set(data["section_ids"]) <= set(ids):
         raise ValueError("Pointer sources changed")
     item = {**ref, "point_revision_id": point.id, "section_ids": ids}
-    return store_bound_explanation(service, s, actor, pid, item, data)
+    return store_bound_explanation(service, s, actor, pid, item, data, original_artifact_id=original_artifact_id)
 
 
 def migrate_pointer(service, s, actor, analysis, row, edge, current):
@@ -166,6 +166,7 @@ def migrate_pointer(service, s, actor, analysis, row, edge, current):
             link.row_version += 1
     s.flush()
     if binding.id in saved:
-        carry_pointer_answer(service, s, actor, pid, ref, point, saved[binding.id][1])
+        carry_pointer_answer(service, s, actor, pid, ref, point, saved[binding.id][1],
+                             original_artifact_id=saved[binding.id][0])
     service.audit(s, actor, pid, "prototype.pointer.refresh", point.id)
     return True

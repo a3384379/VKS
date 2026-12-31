@@ -2,10 +2,12 @@
 
 import re
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from sqlalchemy import select
 
-from .models import Artifact, Entity, Revision
+from .association_roles import CitationRoles, blocked, resolve_roles
+from .models import Artifact, Entity, Relation, Revision
 
 
 def heading(text):
@@ -193,7 +195,7 @@ def relocated(name, content, rows):
     return matches if len(matches) == 1 and heading(name) == heading(matches[0]["name"]) else []
 
 
-def current_context(service, s, actor, pid, direct, selection, authorized):
+def current_context(service, s, actor, pid, direct, selection, authorized, *, analysis=None):
     """Prefer the original document. Never infer equivalence from a move."""
     from .reading import permits_project_model, revision_policy
 
@@ -205,9 +207,15 @@ def current_context(service, s, actor, pid, direct, selection, authorized):
     for position, rid in enumerate(direct, 1):
         prior = s.get(Revision, rid)
         if not prior or prior.project_id != pid or not service._visible_revision(s, actor, pid, prior):
+            if analysis:
+                blocked("source_unavailable")
             continue
         key = prior.metadata_json.get("document_key")
         if not key:
+            continue
+        if selection.get(prior.entity_id) and selection[prior.entity_id] not in authorized:
+            if analysis:
+                blocked("source_unavailable")
             continue
         row = authorized.get(selection.get(prior.entity_id))
         current = s.get(Revision, row["revision_id"]) if row else None
@@ -227,7 +235,15 @@ def current_context(service, s, actor, pid, direct, selection, authorized):
                         Entity.project_id == pid, Entity.type == "document", Entity.stable_key == key,
                     ))
                     documents[key] = selection.get(eid) if eid else None
+                if not documents[key]:
+                    if analysis:
+                        blocked("source_unselected")
+                    continue
                 candidates = by_document.get(documents[key], [])
+                if not candidates:
+                    if analysis:
+                        blocked("source_unavailable")
+                    continue
                 mapped = successors(prior.name, prior.content, candidates)
                 if not mapped:
                     mapped = anchored_group(prior.name, prior.content, candidates)
@@ -235,6 +251,16 @@ def current_context(service, s, actor, pid, direct, selection, authorized):
                     mapped = relocated(prior.name, prior.content, authorized.values())
                 if mapped and (not found or row in mapped or len(fragments(row["content"])) < 24):
                     found = mapped
+        if analysis and not found:
+            blocked("source_changed")
+        if analysis:
+            from .association_navigation import resolve_index
+
+            resolved = {}
+            for item in found:
+                for target in resolve_index(service, s, actor, analysis, item, authorized):
+                    resolved[target["revision_id"]] = target
+            found = list(resolved.values())
         for candidate in found:
             result.append({
                 "position": position, "revision_id": candidate["revision_id"],
@@ -244,31 +270,136 @@ def current_context(service, s, actor, pid, direct, selection, authorized):
     return result
 
 
-def retained_codes(before, after, required, chapters, *, index=None):
-    """Check locally. Withheld prose and codes must never enter a model prompt."""
-    from .association_grounding import attach, protected_passages, source_index, table_parts
-    from .association_text import _row_codes, contains_formula, formula_anchors, formula_key, visible_evidence
+def stable_body(service, s, actor, pid, point, context):
+    """Certify a single original chapter locally. Never trust a preview flag.
 
-    # Compare complete passages after rendering. A number in a heading,
-    # another source, or a list of references cannot compensate for a
-    # missing rule. Table rows can share their original header.
+    Only the heading level and a trailing empty HTML anchor may differ.
+    Do not strip arbitrary markup, comments, code or navigation surrounding
+    the rule. The proof supplements authorization, never substitutes for it.
+    """
+    from .reading import permits_project_model, revision_policy
+
+    if not point or point.project_id != pid or not context or len(context) != 1:
+        return None
+    direct = point.metadata_json.get("citation_revision_ids") or []
+    if len(direct) != 1 or context[0]["position"] != 1:
+        return None
+    old = s.get(Revision, direct[0])
+    new = s.get(Revision, context[0]["revision_id"])
+    if not old or not new or not old.name or old.name != new.name:
+        return None
+    # Lineage has already required a unique successor. After a heading
+    # move, accept a different entity only with the very same explicit
+    # section identity in both original headings.
+    if old.entity_id != new.entity_id:
+        if not re.fullmatch(r"[^\x60<>\r\n]+<!--\s*heading-id:\s*[^\s<>\x60]+\s*-->", old.name):
+            return None
+        if not all(re.match(r"^#{1,6} " + re.escape(row.name) + r"\n", row.content) for row in (old, new)):
+            return None
+    if (not old.metadata_json.get("document_key")
+            or old.metadata_json["document_key"] != new.metadata_json.get("document_key")):
+        return None
+    for row in (old, new):
+        if row.project_id != pid or not service._visible_revision(s, actor, pid, row):
+            return None
+        policy = revision_policy(s, row)
+        art = s.get(Artifact, row.artifact_id)
+        if (not art or art.project_id != pid or policy.get("requires_source_read")
+                or policy.get("requires_trace_read") or not permits_project_model(s, pid, art, allow_source=False)):
+            return None
+
+    def body(row):
+        content = re.sub(r"^#{1,6} " + re.escape(row.name) + r"\n", "", row.content, count=1)
+        return re.sub(r'\n\n<a id="[a-zA-Z0-9_-]+"></a>\s*\Z', "", content).rstrip()
+
+    before = body(old)
+    return new.id if before and before == body(new) else None
+
+
+@dataclass(frozen=True)
+class Lineage:
+    roles: CitationRoles
+    context: list[dict]
+    stable_source: str | None = None
+    terms: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def required(self):
+        return tuple(dict.fromkeys(item["revision_id"] for item in self.context))
+
+    @property
+    def changed(self):
+        return any(item["changed"] for item in self.context)
+
+
+def resolve_lineage(service, s, actor, analysis, current, selection, authorized, *, allow_source=False):
+    """One ordered plan for preparation and write-time validation. Preserve N:M positions."""
+    pid = analysis.project_id
+    binding = s.get(Relation, current["id"])
+    if (not binding or binding.analysis_set_id != analysis.id or binding.row_version != current["binding_version"]
+            or binding.to_revision_id != current["point_revision_id"]):
+        blocked("source_invalid")
+    point = s.get(Revision, binding.to_revision_id)
+    action = s.get(Revision, binding.from_revision_id)
+    roles = resolve_roles(
+        service, s, actor, pid, binding, point, action, selection, projected=current["sections"],
+        authorized=authorized, allow_source=allow_source,
+    )
+    anchor = action.metadata_json["interactive_anchor"]
+    if current["target"] != anchor["target"] or current["package_id"] != anchor["package_id"]:
+        blocked("source_invalid")
+    context = current_context(service, s, actor, pid, roles.direct, selection, authorized, analysis=analysis)
+    if list(dict.fromkeys(r["position"] for r in context)) != list(range(1, len(roles.direct) + 1)):
+        blocked("unresolved_baseline")
+    from .association_terms import terminology
+
+    stable = stable_body(service, s, actor, pid, point, context)
+    return Lineage(roles, context, stable, terminology(s, pid, point, stable, authorized))
+
+
+def retained_codes(before, after, required, chapters, *, index=None, revision_context=None, ordered=None):
+    """Check locally. Withheld prose and codes must never enter a model prompt."""
+    from .association_grounding import SourceSlot, protected_passages, source_index, verify_article
+    from .association_text import (
+        _row_codes,
+        contains_formula,
+        formula_anchors,
+        formula_key,
+        prose_numbers,
+        visible_evidence,
+    )
+    from .service import DomainError
+
+    # The chosen order can also include supplementary chapters. They must
+    # validate, but may never provide a replacement for the required prefix.
+    legacy = ordered is None and not revision_context
+    ordered = tuple(required if ordered is None else ordered)
+    if ordered[:len(required)] != tuple(required) or len(ordered) != len(set(ordered)):
+        return False
     if index is None:
-        index = source_index(r for r in chapters if r["revision_id"] in required)
-    protected = protected_passages(before, required, index)
-    if protected:
-        body = evidence_body(after)
-        numbered = bool(re.search(r"\[\d+\]", body))
-        for number, rid in enumerate(required, 1):
-            for pos in protected.get(rid, ()):
-                block = index[rid].blocks[pos - 1]
-                target = attach(block, number) if numbered else visible_evidence(block)
-                if target in body:
-                    continue
-                # A merged table has a shared header. Require its exact
-                # attributed row, not an identical value in another source.
-                table = table_parts(target)
-                if not (table and len(table[1]) == 1 and table[0] in body and table[1][0] in body):
+        index = source_index(r for r in chapters if r["revision_id"] in ordered)
+    if not any(rid in index for rid in required):
+        # Legacy code-only probes may have no active table in this set.
+        return legacy and not any(prose_numbers(before)) and not any(prose_numbers(after))
+    if set(ordered) - index.keys():
+        return False
+    try:
+        protected = protected_passages(before, required, index, revision_context=revision_context)
+        if protected:
+            if any(prose_numbers(after)):
+                verify_article(after, ordered, index, retained=protected)
+            else:
+                # Legacy unnumbered comparisons are local to one complete
+                # source. They cannot stand in for a missing body citation.
+                if not legacy or len(ordered) != 1 or any(prose_numbers(before)):
                     return False
+                source = index[ordered[0]]
+                candidate = SourceSlot.read({"revision_id": source.revision_id, "name": source.name, "content": after},
+                                            stable=source.stable, terms=source.terms)
+                if candidate != source:
+                    return False
+    except DomainError:
+        return False
 
     codes = {k for k in formula_anchors(before) if k.isascii() and k.isdigit()}
     if not codes:

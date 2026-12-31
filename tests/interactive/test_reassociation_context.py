@@ -12,6 +12,8 @@ from vks_api.interactive_ai import (
     answer_schema,
     formula_evidence,
 )
+from vks_api.materials import MaterialService
+from vks_api.models import Artifact
 from vks_api.service import DomainError
 
 from tests.interactive import test_assistant, test_knowledge
@@ -24,13 +26,13 @@ assistant = test_assistant.assistant
 root = test_knowledge.root
 
 
-def test_parking_formula_retention_accepts_documented_monthly_fixed_price_labels():
+def test_distinct_formula_labels_require_an_explicit_source():
     old = "### 停车类\n| 月固定数 × 月数 | 月固定金额 × 月数 | 按续费月数计算。 |"
     new = "停车类可识别的计价方式包括按月计费、固定金额、月固定数 × 月数。[6]"
     anchors = formula_anchors(old)
     assert len(anchors) == 2
-    assert all(contains_formula(formula_key(new), key) for key in anchors)
-    assert all(contains_formula(formula_key("月固定金额 * 月数。"), key) for key in anchors)
+    assert [key for key in anchors if contains_formula(formula_key(new), key)] == ["月固定数×月数"]
+    assert [key for key in anchors if contains_formula(formula_key("月固定金额 * 月数。"), key)] == ["月固定金额×月数"]
     assert not any(contains_formula(formula_key("固定金额 × 月数"), key) for key in anchors)
     assert not any(contains_formula(formula_key("月固定数 × 月数 × 系数"), key) for key in anchors)
     assert not any(contains_formula(formula_key("系数 × (月固定数 × 月数)"), key) for key in anchors)
@@ -154,7 +156,7 @@ def test_add_chapter_rewrites_exact_target_only_after_preview_confirmation(assis
     preview = response.json()["data"]
     assert preview["can_confirm"] and not preview["saved"] and preview["baseline"]["explanation"] == old["summary"]
     direct = old["sections"][0]["revision_id"]
-    assert received[0]["revision_context"] == [{"revision_id": direct, "changed": False}]
+    assert received[0]["revision_context"] == [{"position": 1, "revision_id": direct, "changed": False}]
     [mapping] = preview["revision_context"]
     assert mapping["position"] == mapping["citation"] == 1 and mapping["revision_id"] == direct
     reopened = web.get(root(pid) + "/reassociate/previews/" + preview["preview_id"],
@@ -242,7 +244,6 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
     current = {
         "id": "existing",
         "binding_version": 3,
-        "point_revision_id": "existing-point",
         "title": "收费标准说明",
         "summary": "原有完整底稿\n\n|参数|含义|\n|---|---|\n|月数|完整期间|",
         "sections": [old],
@@ -250,7 +251,14 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
         "origin": "manual",
         "validity_status": "valid",
     }
-    config = {"protocol": "responses", "model_id": "synthetic", "max_input_tokens": 24000, "max_output_tokens": 8000}
+    with service.db() as s:
+        point = MaterialService(service)._revision(
+            s, pid, "business_point", "existing", s.get(Artifact, body["package_id"]),
+            current["title"], current["summary"], {},
+        )
+        current["point_revision_id"] = point.id
+    config = {"allow_source": False, "protocol": "responses", "model_id": "synthetic",
+              "max_input_tokens": 24000, "max_output_tokens": 8000}
     monkeypatch.setattr(engine, "prepare", lambda *a, **k: (config, rows, "synthetic-corpus", "key", 1, True))
     monkeypatch.setattr(engine, "_binding", lambda *a, **k: current)
     monkeypatch.setattr(engine.rag, "available", lambda *a: False)
@@ -356,7 +364,8 @@ def test_default_rebuild_prioritizes_current_formula_tables_over_generic_hybrid_
         "origin": "manual", "validity_status": "valid",
         "binding_version": 1, "point_revision_id": "existing-point-revision",
     }
-    config = {"protocol": "responses", "model_id": "synthetic", "max_input_tokens": 16000, "max_output_tokens": 8000}
+    config = {"allow_source": False, "protocol": "responses", "model_id": "synthetic",
+              "max_input_tokens": 16000, "max_output_tokens": 8000}
     monkeypatch.setattr(
         engine, "prepare", lambda *a, **k: (config, [*generic, *rules], "rebuild-corpus", "key", 1, True),
     )

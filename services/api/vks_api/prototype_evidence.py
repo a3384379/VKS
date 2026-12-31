@@ -6,8 +6,9 @@ import io
 import json
 import re
 import zlib
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from html.parser import HTMLParser
+from threading import RLock
 
 from .service import canonical, sha
 
@@ -322,6 +323,31 @@ def chapter(item, captions, outer, facts):
     return "\n\n".join(body)
 
 
+def _verified_digests(service, package, raw, items):
+    """Cache hashes of immutable parser output, never access decisions or source text."""
+    if len(raw) != package.size_bytes or sha(raw) != package.sha256:
+        return {}
+    keys = {marker(item): (package.id, package.sha256, sha(canonical(item["target"]))) for item in items}
+    lock, cache = service.__dict__.setdefault("_inspection_digests", (RLock(), OrderedDict()))
+    result = {}
+    with lock:
+        for marker_id, identity in keys.items():
+            if identity in cache:
+                result[marker_id] = cache[identity]
+                cache.move_to_end(identity)
+    remaining = {marker(item): item for item in items if marker(item) not in result}
+    if remaining:
+        facts = inspect_targets(raw, remaining.values())
+        computed = {key: sha(chapter(remaining[key], *value).strip()) for key, value in facts.items()}
+        result.update(computed)
+        with lock:
+            for key, digest in computed.items():
+                cache[keys[key]] = digest
+            while len(cache) > 512:
+                cache.popitem(last=False)
+    return result
+
+
 def available(service, s, actor, pid, aid, items):
     from sqlalchemy import select
 
@@ -341,7 +367,17 @@ def available(service, s, actor, pid, aid, items):
             Revision.name.contains("· 原型核对 "),
         )
     )
+    proof_documents = {}
+    for entity, revision in s.execute(
+        select(Entity, Revision)
+        .join(Selection, Selection.entity_id == Entity.id)
+        .join(Revision, Selection.entity_revision_id == Revision.id)
+        .where(Selection.analysis_set_id == aid, Entity.project_id == pid, Entity.type == "prototype_proof")
+    ):
+        if revision.entity_id == entity.id and service._visible_revision(s, actor, pid, revision):
+            proof_documents[entity.stable_key] = revision
     found = {}
+    ambiguous = set()
     expected = {}
     for row in rows:
         key = row.name[-24:]
@@ -349,16 +385,31 @@ def available(service, s, actor, pid, aid, items):
             continue
         item = suffix[key]
         package_id = item["package_id"]
+        document_key = row.metadata_json.get("document_key")
+        document = proof_documents.get(document_key)
+        if not document or row.id not in document.metadata_json.get("section_revision_ids", []):
+            continue
+        # Older converted batches retain their own document artifact. Their
+        # exact package/target marker and freshly extracted text must still match.
+        if not document.metadata_json.get("legacy_inspection") and (
+            document_key != proof_key(item) or document.artifact_id != package_id or row.artifact_id != package_id
+            or document.metadata_json.get("section_revision_ids") != [row.id] or document.content != row.content
+            or document.name != row.name or row.metadata_json.get("origin") != "prototype_inspection"
+            or row.locator.get("route") != item["target"]["route"] or document.locator != row.locator
+        ):
+            continue
         if package_id not in expected:
             package = s.get(Artifact, package_id)
             if not safe_package(s, pid, package):
                 continue
             routes = [x for x in items if x["package_id"] == package_id]
-            expected[package_id] = inspect_targets(service.read_artifact(package, session=s), routes)
-        evidence = expected[package_id].get(key)
-        if evidence and row.content.strip() == chapter(item, *evidence).strip():
+            raw = service.read_artifact(package, session=s)
+            expected[package_id] = _verified_digests(service, package, raw, routes)
+        if sha(row.content.strip()) == expected[package_id].get(key):
+            if key in found:
+                ambiguous.add(key)
             found[key] = row
-    return found
+    return {key: row for key, row in found.items() if key not in ambiguous}
 
 
 def inspect_safely(raw, routes):
@@ -559,7 +610,13 @@ def supplement_point(s, analysis, item, section):
     )))
     if section and any(e.to_revision_id == section.id for e in edges):
         return None
-    if {e.to_revision_id for e in edges if not e.excluded} != {x["revision_id"] for x in item["sections"]}:
+    from .association_roles import ordered_edges
+
+    active = ordered_edges(point, [e for e in edges if not e.excluded])
+    ids = [e.to_revision_id for e in active]
+    if (ids != [x["revision_id"] for x in item["sections"]]
+            or ids != point.metadata_json.get("citation_revision_ids", ids)
+            or any(e.validity_status != "valid" or e.causal_basis != "not_established" for e in active)):
         return None
     return point
 
@@ -576,8 +633,24 @@ def attach_supplements(service, s, actor, pid, analysis, group):
         if not section:
             continue
         point = supplement_point(s, analysis, item, section)
-        if not point:
+        if not point or not eligible(s, item):
             continue
+        from .association_roles import resolve_roles
+        from .models import Relation, Revision, Selection
+
+        binding = s.get(Relation, item["id"])
+        action = s.get(Revision, binding.from_revision_id)
+        anchor = action.metadata_json.get("interactive_anchor", {})
+        if (anchor.get("target") != item["target"] or anchor.get("package_id") != item["package_id"]
+                or binding.row_version != item["binding_version"]):
+            continue
+        selected = {row.entity_id: selection.entity_revision_id for row in (point, action)
+                    if (selection := s.get(Selection, (analysis.id, row.entity_id)))}
+        selected.update({row.entity_id: sel.entity_revision_id for ref in item["sections"]
+                         if (row := s.get(Revision, ref["revision_id"]))
+                         and (sel := s.get(Selection, (analysis.id, row.entity_id)))})
+        resolve_roles(service, s, actor, pid, binding, point, action, selected, projected=item["sections"],
+                      automatic=item["origin"] == "model")
         ev = _evidence(s, analysis, section, s.get(Artifact, section.artifact_id))
         edge = _write_relation(s, analysis, point, section, "supported_by_section", ev, origin="prototype_inspection")
         edge.manual_lock = False
