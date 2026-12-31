@@ -35,7 +35,7 @@ def exact_renewal(engine, s, actor, pid, form, current, plan, selection, authori
     from .interactive_ai import cited_sources
 
     ordinary = form._automatic_update and current["validity_status"] == "valid"
-    if (not ordinary and current["validity_status"] != "stale"
+    if (plan.diagrams or not ordinary and current["validity_status"] != "stale"
             or (form.instruction.strip() and not form._maintenance) or form.base_preview_id
             or form._previous_evidence or plan.changed or len(plan.required) != len(plan.roles.direct)
             or any(rid not in plan.required and (not form._maintenance or rid not in plan.roles.supplements)
@@ -188,6 +188,8 @@ def recheck(engine, s, actor, pid, form, current, state, generation):
     if not current or current["origin"] != "model":
         return
     plan, selection, authorized = current_plan(engine, s, actor, pid, form, current, state)
+    if plan.diagrams and not generation.get("citation_recovery"):
+        blocked("source_invalid")
     if generation.get("lineage_digest") != plan_digest(plan):
         blocked("citation_mismatch")
     if generation.get("citation_recovery"):
@@ -203,7 +205,7 @@ def recheck(engine, s, actor, pid, form, current, state, generation):
             blocked("source_changed")
         candidate, witnesses = recovered
         if (any(generation.get(k) != v for k, v in candidate.generation.items())
-                or not verify_review(generation, len(witnesses))):
+                or not verify_review(generation, len(witnesses), witnesses=witnesses)):
             blocked("citation_mismatch")
     elif generation.get("local_rebind"):
         # Private maintenance flags are not in the serialized public form.

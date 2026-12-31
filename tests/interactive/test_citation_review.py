@@ -270,3 +270,86 @@ def test_example_keeps_its_conditions_and_cannot_override_an_unresolved_verdict(
     assert "".join(v["新增"] if isinstance(v, dict) else v for v in chapters["2"]) == parent
     for status in ("unknown", "conflict"):
         assert not decision({"results": [item(1, status, "本例每份 3 元")]}, 1)
+
+
+@pytest.mark.parametrize("case", [
+    "exact", "punctuation", "wrong-stop", "duplicate", "order", "extra", "missing", "changed", "unknown",
+    "wrong-id", "cross-source", "negation", "different-number", "unmarked",
+])
+def test_diagnostic_checks_are_ordered_and_source_specific(case):
+    original = {"rule": "按来源编号办理。", "condition": "编号为 `-1` 时", "failure": "无人符合则办理失败。"}
+    second = {**original, "rule": "按原登记人办理。"}
+    witnesses = [{"failure": original}, {}, {"failure": second}]
+    checks = [{"position": i, **proof, "impact": "existing_failure"} for i, proof in [(1, original), (3, second)]]
+    response = {"results": [item(1), item(2), item(3)], "failure_checks": checks}
+    if case == "punctuation":
+        checks[0]["failure"] = original["failure"][:-1]
+    elif case == "wrong-stop":
+        checks[0]["failure"] += "。"
+    elif case == "duplicate":
+        checks[1] = checks[0]
+    elif case == "order":
+        checks.reverse()
+    elif case == "extra":
+        checks[0]["untrusted"] = "ok"
+    elif case == "missing":
+        checks.pop()
+    elif case in ("changed", "unknown"):
+        checks[1]["impact"] = case
+    elif case == "wrong-id":
+        checks[0]["position"] = True
+    elif case == "cross-source":
+        checks[0]["rule"] = second["rule"]
+    elif case == "negation":
+        checks[1]["failure"] = "无人符合则办理不失败。"
+    elif case == "different-number":
+        checks[1]["condition"] = "编号为 `1` 时"
+    elif case == "unmarked":
+        del response["failure_checks"]
+        with pytest.raises(DomainError):
+            decision(response, 3, witnesses=witnesses)
+        return
+    assert decision(response, 3, witnesses=witnesses) == (case in {"exact", "punctuation"})
+    assert original["failure"].endswith("。")
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat"])
+def test_failure_review_schema_keeps_positive_quotes_out_of_conflict_field(protocol):
+    from jsonschema import Draft202012Validator
+    from vks_api.association_inference import answer_schema
+
+    cfg = {"protocol": protocol, "model_id": "synthetic", "max_output_tokens": 900}
+    schema = answer_schema(_request(cfg, "system", "{}", checks=[1]))
+    Draft202012Validator.check_schema(schema)
+    valid = Draft202012Validator(schema).is_valid
+    check = {"position": 1, "rule": "按编号办理", "condition": "异常时", "failure": "查找失败", "impact": "existing_failure"}
+    reply = {"results": [item()], "failure_checks": [check]}
+    assert valid(reply)
+    assert not valid({"results": [item()]})
+    assert not valid({**reply, "results": [item(quote="查找失败")]})
+    assert valid({**reply, "results": [item(status="conflict", quote="改变条件")]})
+
+
+def test_verbatim_context_must_cover_all_groups_and_cannot_overrule_a_veto():
+    config = {"protocol": "responses", "model_id": "synthetic", "max_output_tokens": 900}
+    candidate = SimpleNamespace(generation={"input_revision_ids": ["a", "b"]})
+    rows = {"a": {"content": "既有范围"}, "b": {"content": "不得借阅"}}
+    witnesses = [{"added": "", "members": [key], "parents": [], "verbatim": True} for key in rows]
+    assert "逐字相同" in _body(config, candidate, witnesses, rows)["input"][0]["content"]
+    bad = {"results": [item(1), item(2, "conflict", "不得借阅")]}
+    assert not decision(bad, 2, witnesses=witnesses)
+    witnesses[0].pop("verbatim")
+    assert "逐字相同" not in _body(config, candidate, witnesses, rows)["input"][0]["content"]
+
+
+def test_failure_proof_must_still_match_at_confirmation():
+    from vks_api.association_recovery_review import _stamp
+
+    generation = {"citation_recovery": "signed-input"}
+    proof = {"rule": "按来源编号办理。", "condition": "编号为 `-1` 时", "failure": "无人符合则办理失败。"}
+    witness = {"failure": proof}
+    generation["scope_review"] = _stamp(generation, 2, [{}, witness])
+    assert verify_review(generation, 2, witnesses=[{}, witness])
+    assert not verify_review(generation, 2, witnesses=[witness, {}])
+    assert not verify_review(generation, 2, witnesses=[{}, {}])
+    assert not verify_review(generation, 2, witnesses=[{}, {"failure": {**proof, "condition": "编号为 `1` 时"}}])

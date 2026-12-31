@@ -4,6 +4,7 @@ import re
 import unicodedata
 from html import unescape
 from html.parser import HTMLParser
+from itertools import pairwise
 
 from sqlalchemy import select
 
@@ -236,6 +237,83 @@ def scope_continues(before, after, *, additions=None):
     return not old
 
 
+_FAILURE = re.compile(r"失败|报错|出错|错误|异常|找不到|查不到|未找到|无法找到")
+_LITERAL = re.compile(r"[+-]?\d+(?:\.\d+)?|[A-Za-z]+[A-Za-z_0-9]*")
+
+
+def _failure_note(old, current, note):
+    """Nominate only a trailing diagnostic for a separately attested existing failure.
+
+    The retained premise and outcome must be real prose in this same chapter.
+    A candidate is not a finding of equivalence, even when its literals match.
+    """
+    from .association_scope import source_blocks
+
+    if (len(note) > 400 or current["content"].count(note) != 1
+            or current["content"].replace("\n\n" + note, "", 1) != old["content"]):
+        return None
+    header, sep, text = note[2:].partition("**")
+    if (not sep or not _FAILURE.search(header) or not header.endswith(("时", "排查", "处理"))
+            or not re.fullmatch(r"[\w ，,。:：、−-]+", header + text)
+            or _OVERRIDE.search(note) or _RESTRICTED.search(note)):
+        return None
+    first, *steps = text.lstrip("，,：: ").removesuffix("。").split("。")
+    if re.search(r"允许|可以|成功|改成|重新|改用|不必|无需|忽略|跳过|绕过|优先|至少|最多|不能|不再|不会|即使|无论", first):
+        return None
+    # No remedial action or alternate success branch. A warning about
+    # substituting a different object still needs the semantic veto below.
+    for step in steps:
+        if not re.fullmatch(r"(?:记录|检查|排查|保留|核对|查看|确认).+|不能用[^，,。]+(?:代替|替代)", step):
+            return None
+        if re.search(r"如果|否则|或可|可以|允许|需要|应当|须|执行|重试|通过|成功|自动|修改|删除|跳过|绕过|撤销|作废", step):
+            return None
+    blocks = source_blocks(old)[0]
+    failures = [part.strip() for b in blocks if not b.startswith(("|", ">"))
+                for part in re.split("[。！？；\n]", b)
+                if re.search(r"(?:会|则|导致|造成|引发|返回|提示).*(?:失败|报错|错误|异常)", part)]
+    if len(failures) != 1:
+        return None
+    failure = failures[0]
+    if (not 8 <= len(failure) <= 160 or old["content"].count(failure) != 1
+            or failure in note or re.search(r"不会|不再|并非|不代表|反例|示例|假设", failure)):
+        return None
+    # Match the old complete condition, never just a shared subject or a
+    # number somewhere else in the chapter. Retain the exact original quotes.
+    def compact(value):
+        return re.sub(r"[ \t`]", "", value).replace("−", "-").replace("带有", "带")
+
+    premise = re.match(r"(?:如果|若)([^，。]+)，", first)
+    if (not premise or _LITERAL.search(header + first[premise.end():] + "".join(steps))
+            or not re.fullmatch(r"[^，。]{0,60}(?:仍无|仍未|仍找不到|仍查不到|依然无|依然未)[^，。]{0,30}，"
+                                r"[^，。]{0,24}(?:抛出|返回|提示|出现|显示|导致|引发|报出)[^，。]{0,40}(?:错误|失败|异常|报错)",
+                                first[premise.end():])):
+        return None
+    matches = []
+    for block in blocks:
+        sentences = re.split("[。！？；\n]", block)
+        for previous, sentence in pairwise(sentences):
+            rule = previous.strip()
+            clause = sentence.strip().partition("，")[0]
+            if (not clause.endswith("时") or not 6 <= len(clause) <= 100
+                    or not 6 <= len(rule) <= 160 or not re.search(r"按|依据|由|以", rule)
+                    or re.search(r"示例|反例|假设|例如|如果|假如|否则|除外|仅限", rule)
+                    or any(old["content"].count(q) != 1 or q in note for q in (rule, clause))):
+                continue
+            value, original = compact(premise[1]), compact(clause[:-1])
+            if not value.endswith(original):
+                continue
+            qualifier = value[:-len(original)]
+            # Restore an explicit possessive only from the adjacent rule.
+            # Never accept a free prefix, especially a negation or branch.
+            if qualifier and not (re.fullmatch(r"原[\u4e00-\u9fff]{1,12}的", qualifier)
+                                  and qualifier[:-1] in compact(rule)):
+                continue
+            if (rule + "。" in old["content"] and failure + "。" in old["content"]
+                    and old["content"].index(clause) < old["content"].index(failure)):
+                matches.append({"rule": rule + "。", "condition": clause, "failure": failure + "。"})
+    return matches[0] if len(matches) == 1 else None
+
+
 def _document(s, pid, doc, chapter, selection, cache):
     """Use immutable document membership, including for old chapters without a package field."""
     from .documents import DocumentService
@@ -271,7 +349,7 @@ def _document(s, pid, doc, chapter, selection, cache):
     return old, new
 
 
-def _witness(s, pid, before, chapters, selection, cache):
+def _witness(s, pid, before, chapters, selection, cache, *, attest_identity=False):
     doc = s.get(Revision, chapters[0]["document_revision_id"])
     if not doc or doc.project_id != pid or any(c["document_revision_id"] != doc.id for c in chapters):
         return None
@@ -302,13 +380,19 @@ def _witness(s, pid, before, chapters, selection, cache):
         return None
     original = {"name": before.name, "content": before.content}
     siblings = _siblings(old, previous)
-    note = None
+    note = failure = None
     if not continuity(original, chapters, numbered_titles=siblings):
         if len(chapters) != 1:
             return None
         note = boundary_note(original, chapters[0], numbered_titles=siblings)
-        if not note or not _neutral_note(note):
+        if not note:
             return None
+        if not _neutral_note(note):
+            if before.entity_id != members[0].entity_id or previous != path:
+                return None
+            failure = _failure_note(original, chapters[0], note)
+            if not failure:
+                return None
     def descendants(rows, prefix):
         return [r for r in rows if r.metadata_json["heading_path"][:len(prefix)] == prefix][1:]
 
@@ -344,8 +428,16 @@ def _witness(s, pid, before, chapters, selection, cache):
             return None
         if blocks:
             changes[b.id] = blocks
+    # Only attest to exact identity across the reviewed scope. A matching
+    # leaf is insufficient when a parent or subordinate section was edited.
+    identical = attest_identity and len(ids) == 1 and not changes and not added and all(
+        a.entity_id == b.entity_id and a.name == b.name and a.content == b.content
+        and a.metadata_json["heading_path"] == b.metadata_json["heading_path"]
+        for a, b in zip([*previous_parents, before, *existing], [*current_parents, *members, *children], strict=True)
+    )
     return {"path": path, "added": added, "parents": parents, "members": ids,
-            **({"changes": changes} if changes else {})}
+            **({"changes": changes} if changes else {}), **({"failure": failure} if failure else {}),
+            **({"verbatim": True} if identical else {})}
 
 
 def _origin_citations(engine, s, actor, pid, point, art, old, direct):
@@ -417,7 +509,8 @@ def recover(engine, s, actor, pid, form, current, plan, selection, authorized, k
         if not group or any(item not in authorized for item in group):
             return None
         source = s.get(Revision, rid)
-        proof = _witness(s, pid, source, [authorized[item] for item in group], selection, cache)
+        proof = _witness(s, pid, source, [authorized[item] for item in group], selection, cache,
+                         attest_identity=bool(plan.diagrams))
         if proof is None:
             return None
         witnesses.append(proof)

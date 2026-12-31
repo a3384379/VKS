@@ -1756,6 +1756,10 @@ class InteractiveAssistant:
 
                     proposal = recover(self, session, actor, pid, form, current, plan, selection, authorized,
                                        prepared[3], prepared[4], stamp)
+                if plan and plan.diagrams and not proposal:
+                    from .association_roles import blocked
+
+                    blocked("source_invalid")
                 return prepared, current, stamp, plan, proposal
 
         def shared_state():
@@ -2620,7 +2624,7 @@ class InteractiveAssistant:
                 from .association_recovery_review import decision, finish_review
 
                 outcome = decoded(response, config["protocol"])
-                accepted = decision(outcome, len(prepared.recovery[1]))
+                accepted = decision(outcome, len(prepared.recovery[1]), witnesses=prepared.recovery[1])
                 if not reused_response and not config.get("_chatgpt_plan"):
                     publish(form, prepared.inference_key, response, usage_id)
 

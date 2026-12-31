@@ -266,7 +266,7 @@ def _continuous_group(service, s, actor, pid, prior, document_id, candidates, ex
     return group
 
 
-def current_context(service, s, actor, pid, direct, selection, authorized, *, analysis=None):
+def current_context(service, s, actor, pid, direct, selection, authorized, *, analysis=None, diagrams=None):
     """Prefer the original document. Never infer equivalence from a move."""
     from .reading import permits_project_model, revision_policy
 
@@ -330,10 +330,17 @@ def current_context(service, s, actor, pid, direct, selection, authorized, *, an
         if analysis and not found:
             blocked("source_changed")
         if analysis:
-            from .association_navigation import resolve_index
+            from .association_navigation import resolve_index, unchanged_sequence
 
             resolved = {}
             for item in found:
+                # An opaque, unchanged diagram may retain its original ordinal
+                # only on the copy-only path. Never expand it from a link.
+                if (diagrams is not None and item is row and len(found) == 1
+                        and unchanged_sequence(prior, current, item)):
+                    diagrams.append(current.id)
+                    resolved[current.id] = item
+                    continue
                 for target in resolve_index(service, s, actor, analysis, item, authorized):
                     resolved[target["revision_id"]] = target
             found = list(resolved.values())
@@ -398,6 +405,7 @@ class Lineage:
     context: list[dict]
     stable_source: str | None = None
     terms: tuple[tuple[str, str], ...] = ()
+    diagrams: tuple[str, ...] = ()
 
     @property
     def required(self):
@@ -424,13 +432,16 @@ def resolve_lineage(service, s, actor, analysis, current, selection, authorized,
     anchor = action.metadata_json["interactive_anchor"]
     if current["target"] != anchor["target"] or current["package_id"] != anchor["package_id"]:
         blocked("source_invalid")
-    context = current_context(service, s, actor, pid, roles.direct, selection, authorized, analysis=analysis)
+    diagrams = [] if binding.validity_status == "stale" else None
+    context = current_context(service, s, actor, pid, roles.direct, selection, authorized,
+                              analysis=analysis, diagrams=diagrams)
     if list(dict.fromkeys(r["position"] for r in context)) != list(range(1, len(roles.direct) + 1)):
         blocked("unresolved_baseline")
     from .association_terms import terminology
 
     stable = stable_body(service, s, actor, pid, point, context)
-    return Lineage(roles, context, stable, terminology(s, pid, point, stable, authorized))
+    return Lineage(roles, context, stable, terminology(s, pid, point, stable, authorized),
+                   tuple(diagrams or ()))
 
 
 def retained_codes(before, after, required, chapters, *, index=None, revision_context=None, ordered=None):

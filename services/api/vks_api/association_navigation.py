@@ -135,3 +135,48 @@ def resolve_index(service, s, actor, analysis, row, authorized, visited=(), *, b
         blocked("source_invalid")
     return [chapter for target in targets
             for chapter in resolve_index(service, s, actor, analysis, target, authorized, (*visited, rid), budget=budget)]
+
+
+def unchanged_sequence(prior, current, item):
+    """Recognize a sole, unchanged Mermaid sequence. Never treat code as prose."""
+    from .association_continuity import _chapter
+
+    if ("```mermaid" not in item["content"] or current.entity_id != prior.entity_id
+            or current.name != prior.name or current.name != item["name"]
+            or prior.content != current.content or item["content"] != current.content
+            or prior.metadata_json.get("heading_path") != current.metadata_json.get("heading_path")):
+        return False
+    chapter = _chapter(item)
+    if not chapter or not chapter.level:
+        return False
+    lines = chapter.body.splitlines()
+    if lines[:2] != ["```mermaid", "sequenceDiagram"] or lines[-1] != "```":
+        return False
+    # Small declarative subset. Require named endpoints, balanced alternatives
+    # and actual messages. No directives, comments, HTML, links or execution.
+    actors = set()
+    alternatives = []
+    messages = 0
+    for line in lines[2:-1]:
+        line = line.strip()
+        if not line:
+            continue
+        if re.search(r"[<`%&;{}\[\]\\]", line):
+            return False
+        if actor := re.fullmatch(r"(?:participant|actor) (\w+)(?: as \S.*)?", line):
+            if actor[1] in actors or messages or alternatives:
+                return False
+            actors.add(actor[1])
+        elif arrow := re.fullmatch(r"(\w+)--?>>?(\w+):\s*\S.*", line):
+            if arrow[1] not in actors or arrow[2] not in actors:
+                return False
+            messages += 1
+        elif line.startswith("alt "):
+            alternatives.append(messages)
+        elif line.startswith("else ") and alternatives and messages > alternatives[-1]:
+            alternatives[-1] = messages
+        elif line == "end" and alternatives and messages > alternatives[-1]:
+            alternatives.pop()
+        else:
+            return False
+    return not alternatives and messages > 0

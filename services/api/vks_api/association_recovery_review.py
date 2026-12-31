@@ -105,6 +105,14 @@ def _payload(groups, changes, chapters, documents):
     return plain, canonical(_by_document(groups, separate, compact, documents))
 
 
+_FAILURE_REVIEW = """
+先完成 failure_checks 再判 results。以下 position 有独立的章末故障排查段：%s。按编号升序逐项检查，不把排查段当作已有规则。
+1. 先找原有的正常路径、回退路径和终止条件。从该组 members 保留正文逐字摘录三项，保留反引号和句内标点，不含末尾句号。condition 是触发回退查找的完整条件（从句首到“时”）。rule 是紧邻 condition 前面规定正常路径对象的完整一句。failure 是查找失败结果及后续处置的整句（从句首到句末，含逗号后的说明）。严禁引用新增段、标题或其他组。
+2. 分别核实原有规则能接受哪些对象，回退受哪些关系约束，所有路径耗尽后能否继续。逐项检查新增段的主体、否定、与或关系、数值、处理顺序。若原来存在合法路径被排除，或原来失败现在可继续，或增设操作前置条件、例外、强制要求或责任，判 changed 且 scope 判 conflict。
+3. 区分业务办理与失败后的只读排查。保留定位信息、核查已有关系等排查建议只有不增加办理义务才属说明。禁止用其他对象替代时，核实被排除者原来是否有资格：若原文明确限定对象和回退范围且无人符合已明确失败，不得用范围外对象冒充的提示未改变范围；若排除了符合条件的对象，必须判冲突。
+4. 仅在三处依据齐全，报错及排查仅解释同一失败、所有旧规则均不变时判 existing_failure。无法证明判 unknown，缺证引文留空。三处引文只放在 failure_checks 中，results 中 preserved 的 quote 必须是空字符串。"""
+
+
 def _body(config, candidate, witnesses, authorized):
     inputs = candidate.generation["input_revision_ids"]
     def numbers(ids):
@@ -122,15 +130,23 @@ def _body(config, candidate, witnesses, authorized):
     if any(set(row.get("changes", {})).intersection(row["members"]) for row in witnesses):
         system += ("\n正文新增段须与保留的全文逐项对照。只有复述既有规则或不改变原条件的独立阅读提示"
                    "才可保留。新增条件、限制、例外、数值冲突或影响原有结论，判conflict。无法核实判unknown。")
-    body = _request(config, system, plain)
+    if witnesses and all(row.get("verbatim") for row in witnesses):
+        system += ("\n本次逐项比对结果：每个 position 的正文、所有上级和下属章节均与旧版同一身份、"
+                   "同一标题路径且逐字相同，没有拆章、增删或改写。时序图只核对原有参与者和消息。"
+                   "逐组复查引用归属和条件适用范围。原有禁止语句本身不是新增限制，"
+                   "如确有范围冲突仍判 conflict，无法核实判 unknown。")
+    checks = [i for i, row in enumerate(witnesses, 1) if row.get("failure")]
+    if checks:
+        system += _FAILURE_REVIEW % checks
+    body = _request(config, system, plain, checks=checks)
     if compact:
-        marked = _request(config, system + _INLINE, compact)
+        marked = _request(config, system + _INLINE, compact, checks=checks)
         if request_input_tokens(marked) < request_input_tokens(body):
             return marked
     return body
 
 
-def _request(config, system, data):
+def _request(config, system, data, *, checks=()):
     messages = [{"role": "system", "content": system}, {"role": "user", "content": data}]
     schema = {"type": "object", "additionalProperties": False, "required": ["results"], "properties": {
         "results": {"type": "array", "items": {
@@ -139,6 +155,26 @@ def _request(config, system, data):
                            "scope": {"type": "string", "enum": ["preserved", "conflict", "unknown"]}},
         }},
     }}
+    if checks:
+        # Keep affirmative evidence in failure_checks. An ordinary result
+        # may quote a passage only to report a conflict or an uncertainty.
+        results = schema["properties"]["results"]
+        common = results["items"]
+        results["items"] = {"anyOf": [
+            {**common, "properties": {"scope": {"type": "string", "enum": ["preserved"]},
+                                     "position": {"type": "integer"}, "quote": {"type": "string", "enum": [""]}}},
+            {**common, "properties": {**common["properties"],
+                                     "scope": {"type": "string", "enum": ["conflict", "unknown"]}}},
+        ]}
+        schema["required"].insert(0, "failure_checks")
+        proof = {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["position", "condition", "rule", "failure", "impact"],
+            "properties": {"position": {"type": "integer"}, "condition": {"type": "string"}, "rule": {"type": "string"},
+                           "failure": {"type": "string"},
+                           "impact": {"type": "string", "enum": ["existing_failure", "changed", "unknown"]}},
+        }}
+        schema["properties"] = {"failure_checks": proof, **schema["properties"]}
     spec = {"name": "citation_scope", "strict": True, "schema": schema}
     if config["protocol"] == "responses":
         return {"model": config["model_id"], "input": messages, "store": False,
@@ -181,8 +217,15 @@ def prepare_review(engine, actor, pid, form, state, current, proposal, validate_
     )
 
 
-def decision(answer, count):
-    rows = answer.get("results") if isinstance(answer, dict) and set(answer) == {"results"} else None
+def _expected_checks(witnesses):
+    return [{"position": i, "impact": "existing_failure", **row["failure"]}
+            for i, row in enumerate(witnesses, 1) if row.get("failure")]
+
+
+def decision(answer, count, *, witnesses=()):
+    expected = _expected_checks(witnesses)
+    keys = {"results", "failure_checks"} if expected else {"results"}
+    rows = answer.get("results") if isinstance(answer, dict) and set(answer) == keys else None
     if not isinstance(rows, list) or len(rows) != count or any(
         not isinstance(r, dict) or set(r) != {"position", "scope", "quote"} or type(r["position"]) is not int
         or not isinstance(r["quote"], str) or len(r["quote"]) > 120 or (r["scope"] == "preserved" and r["quote"])
@@ -190,6 +233,20 @@ def decision(answer, count):
         for i, r in enumerate(rows, 1)
     ):
         raise DomainError("VKS_INVALID_INPUT", "引用范围复核结果不完整，已保留原稿", 422)
+    if expected:
+        checks = answer["failure_checks"]
+        if not isinstance(checks, list) or len(checks) != len(expected):
+            return False
+        for actual, proof in zip(checks, expected, strict=True):
+            if not isinstance(actual, dict) or type(actual.get("position")) is not int:
+                return False
+            # Both exact excerpts with the original stop and the requested
+            # stop-free quotes identify the same sentence. No other edits.
+            for field in ("rule", "failure"):
+                if actual.get(field) == proof[field].removesuffix("。"):
+                    proof[field] = actual[field]
+            if actual != proof:
+                return False
     return all(r["scope"] == "preserved" for r in rows)
 
 
@@ -199,7 +256,7 @@ def finish_review(engine, actor, pid, form, prepared, accepted, validate_scope, 
 
     candidate, witnesses = prepared.recovery
     if accepted:
-        candidate.generation["scope_review"] = _stamp(candidate.generation, len(witnesses))
+        candidate.generation["scope_review"] = _stamp(candidate.generation, len(witnesses), witnesses)
         candidate.result["cached"] = prepared.overlap_response is not None
         result = complete_local(engine, actor, pid, form, candidate, validate_scope, record_preview, preview,
                                 usage_id=prepared.usage_id)
@@ -215,13 +272,15 @@ def finish_review(engine, actor, pid, form, prepared, accepted, validate_scope, 
     return result
 
 
-def _stamp(generation, count):
+def _stamp(generation, count, witnesses):
     expected = {"results": [{"position": i, "scope": "preserved", "quote": ""} for i in range(1, count + 1)]}
+    if checks := _expected_checks(witnesses):
+        expected["failure_checks"] = checks
     return sha(canonical([generation["citation_recovery"], expected]))
 
 
-def verify_review(generation, count):
-    return generation.get("scope_review") == _stamp(generation, count)
+def verify_review(generation, count, *, witnesses=()):
+    return generation.get("scope_review") == _stamp(generation, count, witnesses)
 
 
 def conflict_detail(outcome, prepared):
