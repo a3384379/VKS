@@ -10426,6 +10426,29 @@
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "citation_groups": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Citation Groups"
+                      },
+                      "recovery": {
+                        "default": false,
+                        "title": "Recovery",
+                        "type": "boolean"
+                      },
                       "id": {
                         "title": "Id",
                         "type": "string"
