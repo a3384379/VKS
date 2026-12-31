@@ -819,3 +819,102 @@ def test_top_actions_freeze_selection_filter_and_empty_ranges(materials, tmp_pat
             assert lookups and len(batches) == 3
         finally:
             browser.close()
+
+
+def test_recovery_shows_rejected_rule_and_maps_split_citations(materials, tmp_path, monkeypatch):
+    web, pid, aid = setup(materials)
+    image = "![例外示例](https://example.invalid/rule.png)"
+    raw = "原有规则 [1]，后续规则 [2]。\n\n" + image
+    sections = [
+        {"revision_id": sid, "document_revision_id": "d", "document_name": "手册",
+         "name": name, "content": content}
+        for sid, name, content in (("b", "后续规则", "仅在审核后继续"), ("c", "例外", "特殊情况免填\n\n" + image),
+                                   ("a", "基础规则", "必须填写名称"))
+    ]
+    groups = [["a", "c"], ["b"]]
+    result = {"recovery": True, "citation_groups": groups, "title": "原稿", "explanation": raw,
+              "sections": sections, "preview_id": "restored", "can_confirm": True, "unknowns": [],
+              "baseline": {"title": "原稿", "explanation": raw, "sections": [], "binding_version": 1}}
+    attempts, writes = [], []
+
+    def preview(route):
+        attempts.append(route.request.post_data_json)
+        if len(attempts) == 1:
+            gap = {"rule": "名称必须填写，但有例外", "sources": [
+                {"position": 1, "name": "例外", "excerpt": "特殊情况免填"},
+            ]}
+            route.fulfill(status=422, json={"error": {"code": "VKS_EVIDENCE_STALE", "message": "保留旧稿",
+                                                       "details": {"rule_gap": gap}}})
+        else:
+            route.fulfill(json={"data": result})
+
+    def binding(route):
+        response = route.fetch()
+        data = response.json()
+        proof = {**sections[0], "revision_id": "proof", "name": "独立补证"}
+        data["data"][0].update(summary=raw, sections=[*sections, proof],
+                               citation_groups=[] if writes else groups, recovery=True)
+        route.fulfill(response=response, json=data)
+
+    def save(route):
+        writes.append(route.request.post_data_json)
+        route.fulfill(json={"data": {"binding_id": writes[-1]["binding_id"]}})
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page()
+            page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
+            page.route("https://example.invalid/rule.png", lambda route: route.fulfill(status=204))
+            page.route("**/interactive/bindings?*", binding)
+            page.route("**/interactive/bindings", save)
+            page.route("**/interactive/reassociate", preview)
+            page.route("**/interactive/reassociate/previews/restored", lambda r: r.fulfill(json={"data": result}))
+            login(page, url, pid, aid)
+            open_prototype_package(page)
+            frame = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
+            frame.get_by_role("button", name="新增收费项", exact=True).click(button="right")
+            page.get_by_role("menuitem", name="查看关联文档", exact=True).click()
+            assistant = page.get_by_role("complementary", name="知识助手")
+            expect(assistant).to_contain_text("已恢复原文引用，保留原稿，未重新生成或核实原稿结论")
+            assistant.get_by_role("button", name="原文引用 1").click()
+            chooser = page.get_by_role("dialog", name="引用 [1] 的原文章节")
+            chooser.get_by_role("button", name="手册 · 例外").click()
+            source = page.get_by_role("dialog", name="引用原文预览")
+            expect(source).to_contain_text("特殊情况免填")
+            source.get_by_role("button", name="返回").click()
+            assistant.get_by_role("button", name="AI 重新关联", exact=True).click()
+            review = page.get_by_role("dialog", name="AI 关联预览", exact=True)
+            generate = review.get_by_role("button", name="生成关联预览", exact=True)
+            generate.click()
+            expect(review.get_by_role("alert")).to_contain_text("名称必须填写，但有例外")
+            expect(review.locator("blockquote")).to_have_text("特殊情况免填")
+            generate.click()
+            expect(review.get_by_role("alert")).to_have_count(0)
+            review.get_by_role("tab", name="Markdown 预览").click()
+            expect(review.get_by_role("button", name="编辑预览")).to_have_count(0)
+            # Images found only in a later part of [1] remain verifiable.
+            expect(review.get_by_role("img", name="例外示例")).to_have_attribute("src", "https://example.invalid/rule.png")
+            review.get_by_role("button", name="原文引用 1").click()
+            chooser.get_by_role("button", name="手册 · 基础规则").click()
+            original = page.get_by_role("dialog", name="关联预览引用原文")
+            expect(original).to_contain_text("必须填写名称")
+            original.get_by_role("button", name="关闭预览引用原文").click()
+            review.get_by_role("button", name="原文引用 2").click()
+            expect(original).to_contain_text("仅在审核后继续")
+            original.get_by_role("button", name="关闭预览引用原文").click()
+            review.get_by_role("button", name="关闭关联预览").click()
+            assistant.get_by_role("button", name="编辑知识").click()
+            expect(assistant.get_by_label("关联章节")).to_be_disabled()
+            expect(assistant.get_by_label("业务说明")).to_have_value(raw)
+            assistant.get_by_role("button", name="保存关联", exact=True).click()
+            expect(assistant).to_contain_text("引用与当前章节无法完整对应")
+            assert len(writes) == 1 and writes[0]["section_revision_ids"] == ["a", "b", "c"]
+            assert writes[0]["point"]["summary"] == raw
+            expect(assistant.get_by_role("button", name="原文引用 1")).to_have_count(0)
+            expect(assistant.get_by_role("button", name="原文引用 2")).to_have_count(0)
+            assistant.get_by_role("button", name="编辑知识").click()
+            expect(assistant.get_by_role("button", name="保存关联", exact=True)).to_be_disabled()
+            assert len(attempts) == 2
+        finally:
+            browser.close()

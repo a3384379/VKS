@@ -815,6 +815,19 @@ class PrototypeEditor:
             if form.section_revision_ids is not None
             else (prior.metadata_json.get("citation_revision_ids") if prior else None)
         )
+        mapping = {}
+        if generation and generation.get("citation_recovery"):
+            mapping = {"citation_groups": generation["citation_groups"], "citation_recovery": True}
+        elif prior and prior.metadata_json.get("citation_groups") and not generation:
+            from .association_recovery import citation_groups
+
+            groups = citation_groups(prior, citation_ids or [])
+            from .association_text import has_unmapped_citations
+
+            if (not groups or citation_ids != prior.metadata_json["citation_revision_ids"]
+                    or has_unmapped_citations(wording["summary"], len(groups))):
+                raise DomainError("VKS_INVALID_EVIDENCE", "请保留原有引用分组和顺序，或重新生成关联", 422)
+            mapping = {"citation_groups": groups}
         return self.documents._revision(
             s,
             entity,
@@ -824,6 +837,7 @@ class PrototypeEditor:
             {"kind": "file", "relative_path": art.relative_path},
             {
                 **{key: wording[key] for key in ("applicability", "outcome", "exceptions")},
+                **mapping,
                 **({"citation_revision_ids": citation_ids} if citation_ids is not None else {}),
                 **({k: generation[k] for k in ("origin", "model_id", "confidence")} if generation else {}),
             },

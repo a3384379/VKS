@@ -81,8 +81,19 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None, proof_ke
             assistant.corpora = cache = OrderedDict()
         revisions = cache.get(key)
         if revisions is None:
-            revisions = {}
-            for batch in chunks([rid for _, rid in selected]):
+            # A different control can change only its proof document. Keep
+            # the two-snapshot bound and share facts, never a prior selection.
+            previous = [rows for (project, _), rows in reversed(cache.items()) if project == pid]
+            revisions, missing = {}, []
+            for entity, rid in selected:
+                for rows in previous:
+                    fact = rows.get(rid)
+                    if fact and fact.project_id == pid and fact.entity_id == entity.id and fact.id == rid:
+                        revisions[rid] = fact
+                        break
+                else:
+                    missing.append(rid)
+            for batch in chunks(missing):
                 for row in s.scalars(select(Revision).where(Revision.id.in_(batch), Revision.project_id == pid)):
                     revisions[row.id] = revision_fact(row)
             cache[key] = revisions

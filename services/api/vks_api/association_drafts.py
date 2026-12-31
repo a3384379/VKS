@@ -27,6 +27,10 @@ def draft_inputs(s, preview, *, forwarding=False):
 def draft_allowed(service, s, actor, pid, config, artifact):
     # A parent draft in the chain may have gained a restriction since the
     # latest draft was written, even if all of its chapters remain readable.
+    # A destination-only recovery does not reauthorize old prose for a
+    # new inference. Its active input list describes the scope review only.
+    if artifact and artifact.metadata_json.get("interactive_generation", {}).get("citation_recovery"):
+        return False
     allow_source = config["allow_source"] and service._can(s, actor, pid, "source:read")
     return permits_project_model(s, pid, artifact, allow_source=allow_source)
 

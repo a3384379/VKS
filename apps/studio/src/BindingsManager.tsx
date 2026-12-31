@@ -4,6 +4,7 @@ import { api } from "../../web/src/api";
 import { useAssociationDetail, useAssociationSearch, type AssociationIndex, type PendingRow } from "./useAssociationManagement";
 import type { ReviewTarget, BatchRange } from "./AssociationReview";
 import "./association-review.css";
+import { citationLabel } from "./associationCitations";
 import { BindingModulePicker } from "./BindingModulePicker";
 import {
   bindingModuleTree,
@@ -30,6 +31,7 @@ type ManagedBinding = {
   origin?: string;
   excluded: boolean;
   validity_status: string;
+  citation_groups?: string[][];
   sections: { revision_id?: string; document_name: string; name?: string }[];
 };
 type Filter = "current" | "pending" | "linked" | "removed";
@@ -940,7 +942,7 @@ export function BindingsManager<T extends ManagedBinding>({
                         >
                           <FileText size={16} />
                           <span>
-                            {c.document_name}
+                            {citationLabel(full.citation_groups, c.revision_id)}{c.document_name}
                             <small>{c.name}</small>
                           </span>
                           <ArrowUpRight size={15} />

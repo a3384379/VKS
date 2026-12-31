@@ -98,6 +98,8 @@ import {
   useKnowledgeChat,
 } from "./KnowledgeChat";
 import { DocumentAssistant } from "./DocumentAssistant";
+import { citationLabel, editableCitations } from "./associationCitations";
+import { AssociationMarkdown } from "./AssociationMarkdown";
 import { AssistantFailure, assistantProblem, type AssistantProblem } from "./AssistantFailure";
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
@@ -233,6 +235,8 @@ export type Binding = {
   package_id: string;
   target: Target;
   sections: Citation[];
+  citation_groups?: string[][];
+  recovery?: boolean;
   excluded: boolean;
   validity_status: string;
   scope?: "module" | "control";
@@ -256,6 +260,7 @@ type Assistance = {
   model_id: string;
   cached: boolean;
   saved: boolean;
+  retrieval?: string;
   binding_id: string | null;
   sections: Citation[];
   selection_version: number;
@@ -920,6 +925,7 @@ export default function Workspace({
       packageId: string;
       target: Target;
       binding?: Binding;
+      bodySections: Citation[] | null;
     } | null>(null),
     [picking, setPicking] = useState(false),
     [saving, setSaving] = useState(false),
@@ -927,6 +933,8 @@ export default function Workspace({
     [docked, setDocked] = useState(false),
     [assistantOptions, setAssistantOptions] = useState(false);
   const editing = !!editSession;
+  const fixedCitations = editSession?.binding?.citation_groups !== undefined;
+  const editSections = editSession?.bodySections;
   const [title, setTitle] = useState(""),
     [summary, setSummary] = useState(""),
     [editDoc, setEditDoc] = useState<Document | null>(null),
@@ -2219,6 +2227,9 @@ export default function Workspace({
         }
         if (result.saved && assistant) setExplanationStale(true);
         if (mode === "explain") return;
+        if (refresh && !result.saved && result.cached && result.binding_id && result.retrieval) {
+          setNotice(result.retrieval);
+        }
         if (result.sections.length && (!existing || result.saved))
           setRelated((previous) =>
             previous
@@ -2764,9 +2775,10 @@ export default function Workspace({
     setTarget(target);
     setTitle(binding?.title || target.label);
     setSummary(binding?.summary || "");
-    setEditDocId(binding?.sections[0]?.document_revision_id || "");
-    setSectionId(binding?.sections[0]?.revision_id || "");
-    setEditSession({ scope, packageId, target, binding });
+    const bodySections = editableCitations(binding?.sections ?? [], binding?.citation_groups);
+    setEditDocId(bodySections?.[0]?.document_revision_id || "");
+    setSectionId(bodySections?.[0]?.revision_id || "");
+    setEditSession({ scope, packageId, target, binding, bodySections });
     setKnowledge(true);
     setAssistantOptions(false);
     if (detached.open) {
@@ -2776,7 +2788,7 @@ export default function Workspace({
   }
   async function save() {
     if (
-      !editSession ||
+      !editSession?.bodySections ||
       editSession.scope !== scope ||
       !catalog?.editable ||
       !sectionId ||
@@ -2785,7 +2797,11 @@ export default function Workspace({
     )
       return;
     const { target, packageId, binding } = editSession;
-    const remainingSections = binding?.sections.slice(1) || [];
+    if (fixedCitations && sectionId !== editSession.bodySections[0]?.revision_id) {
+      setError("原稿的引用编号已固定，请重新打开关联后编辑。");
+      return;
+    }
+    const remainingSections = editSession.bodySections.slice(1);
     if (
       remainingSections.some((section) => section.revision_id === sectionId)
     ) {
@@ -5252,7 +5268,14 @@ export default function Workspace({
                 onToggle={(b) => void exclude(b)}
                 onSource={(b, i) => openDoc(b.sections[i], b)}
                 renderSummary={(b) => (
-                  <Markdown references={b.sections} associationDocument>{b.summary}</Markdown>
+                  <AssociationMarkdown
+                    sections={b.sections}
+                    groups={b.citation_groups}
+                    recovery={b.recovery}
+                    onReference={reference => openDoc(reference, b)}
+                  >
+                    {b.summary}
+                  </AssociationMarkdown>
                 )}
               />
             )}
@@ -5839,15 +5862,16 @@ export default function Workspace({
                           {assistantMode === "documents" && active?.summary && (
                             <section aria-label="关联说明">
                               <span className="eyebrow">关联说明</span>
-                              <Markdown
-                                references={active.sections}
-                                associationDocument
+                              <AssociationMarkdown
+                                sections={active.sections}
+                                groups={active.citation_groups}
+                                recovery={active.recovery}
                                 onReference={(reference) =>
                                   previewSource(reference, active)
                                 }
                               >
                                 {active.summary}
-                              </Markdown>
+                              </AssociationMarkdown>
                             </section>
                           )}
                           {!related.sections.length && (
@@ -5898,7 +5922,7 @@ export default function Workspace({
                                 >
                                   <FileText size={18} />
                                   <span>
-                                    {c.document_name}
+                                    {related.binding_id === active?.id && citationLabel(active?.citation_groups, c.revision_id)}{c.document_name}
                                     <small>{c.name}</small>
                                   </span>
                                   <ArrowUpRight size={15} />
@@ -6052,11 +6076,15 @@ export default function Workspace({
                             rows={4}
                           />
                         </label>
+                        {fixedCitations && <p role="status">{editSections
+                          ? "编辑时保留原稿引用编号和对应章节，独立补证不计入正文引用。如需更换章节，请重新关联。"
+                          : "原稿引用和当前可读章节无法完整对应，暂不能保存，请先重新关联。"}</p>}
                         <label>
                           关联文档
                           <div className="search">
                             <Search size={14} />
                             <input
+                              disabled={fixedCitations}
                               aria-label="搜索关联文档"
                               placeholder="搜索文档…"
                               value={popupQuery}
@@ -6064,6 +6092,7 @@ export default function Workspace({
                             />
                           </div>
                           <select
+                            disabled={fixedCitations}
                             aria-label="关联文档"
                             value={editDocId}
                             onChange={(e) => {
@@ -6086,10 +6115,11 @@ export default function Workspace({
                           </select>
                         </label>
                         <label>
-                          {active && active.sections.length > 1
+                          {editSections && editSections.length > 1
                             ? "第 1 条原文"
                             : "准确章节"}
                           <select
+                            disabled={fixedCitations}
                             aria-label="关联章节"
                             value={sectionId}
                             onChange={(e) => setSectionId(e.target.value)}
@@ -6099,8 +6129,8 @@ export default function Workspace({
                               <option
                                 key={s.id}
                                 value={s.revision_id}
-                                disabled={active?.sections
-                                  .slice(1)
+                                disabled={editSections
+                                  ?.slice(1)
                                   .some(
                                     (section) =>
                                       section.revision_id === s.revision_id,
@@ -6111,18 +6141,19 @@ export default function Workspace({
                             ))}
                           </select>
                         </label>
-                        {active && active.sections.length > 1 && (
+                        {editSections && editSections.length > 1 && (
                           <details className="inline-preview">
                             <summary>
-                              保留其余 {active.sections.length - 1} 条原文依据
+                              保留其余 {editSections.length - 1} 条原文依据
                             </summary>
-                            <ol start={2}>
-                              {active.sections.slice(1).map((section) => (
+                            <ul>
+                              {editSections.slice(1).map((section, index) => (
                                 <li key={section.revision_id}>
-                                  {section.document_name} / {section.name}
+                                  {fixedCitations ? citationLabel(editSession?.binding?.citation_groups, section.revision_id)
+                                    : `[${index + 2}] `}{section.document_name} / {section.name}
                                 </li>
                               ))}
-                            </ol>
+                            </ul>
                           </details>
                         )}
                         {selectedSection && (
@@ -6154,15 +6185,16 @@ export default function Workspace({
                           <h2>{active.title}</h2>
                         </div>
                         {assistantMode === "documents" && (
-                          <Markdown
-                            references={active.sections}
-                            associationDocument
+                          <AssociationMarkdown
+                            sections={active.sections}
+                            groups={active.citation_groups}
+                            recovery={active.recovery}
                             onReference={(reference) =>
                               previewSource(reference, active)
                             }
                           >
                             {active.summary}
-                          </Markdown>
+                          </AssociationMarkdown>
                         )}
                         <ReferenceDisclosure
                           key={`saved:${active.id}:${active.point_revision_id}`}
@@ -6192,7 +6224,7 @@ export default function Workspace({
                             >
                               <FileText size={18} />
                               <span>
-                                {c.document_name}
+                                {citationLabel(active.citation_groups, c.revision_id)}{c.document_name}
                                 <small>{c.name}</small>
                               </span>
                               <ArrowUpRight size={15} />

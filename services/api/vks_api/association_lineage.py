@@ -195,6 +195,77 @@ def relocated(name, content, rows):
     return matches if len(matches) == 1 and heading(name) == heading(matches[0]["name"]) else []
 
 
+def _continuous_group(service, s, actor, pid, prior, document_id, candidates, existing, selection, history):
+    """Complete a lossless split even when short rows have no distinctive fragments."""
+    from .association_continuity import continuity, same_title
+    from .association_navigation import _links
+
+    title = heading(prior.name)
+    matches = [r for r in candidates if heading(r["name"]) == title]
+    if not title or len(matches) != 1:
+        return []
+    parent = matches[0]
+    if existing and passage(parent["name"], parent["content"]) == passage(prior.name, prior.content):
+        return []
+    document = s.get(Revision, document_id)
+    if not document or document.project_id != pid or not service._visible_revision(s, actor, pid, document):
+        return []
+    ids = document.metadata_json.get("section_revision_ids")
+    rows = {r["revision_id"]: r for r in candidates if r["document_revision_id"] == document_id}
+    # The authorized projection may omit a sibling or descendant, hiding
+    # an exception or another possible root. Never bridge such a gap.
+    if (not isinstance(ids, list) or len(ids) != len(rows) or not all(isinstance(rid, str) for rid in ids)
+            or set(ids) != rows.keys()):
+        return []
+    root = re.match(r"^ {0,3}(#{1,6})[ \t]", parent["content"])
+    if not root:
+        return []
+    group = [parent]
+    for rid in ids[ids.index(parent["revision_id"]) + 1:]:
+        child = rows[rid]
+        level = re.match(r"^ {0,3}(#{1,6})[ \t]", child["content"])
+        if not level:
+            return []
+        if len(level[1]) <= len(root[1]):
+            break
+        if len(group) >= 20:
+            return []
+        group.append(child)
+    # Never displace an independent match, or turn a pure navigation
+    # link into a license to use a chapter outside the verified subtree.
+    if any(r not in group for r in existing) or group == existing:
+        return []
+    numbered_titles = ()
+    if not same_title(prior.name, parent["name"]) and re.match(r"^[0-9]+(?:\.[0-9]+)+[ \t]", prior.name):
+        # A decimal prefix is ambiguous. Only the original document's
+        # ordered sibling headings can establish an outline number.
+        from .association_recovery import _document
+
+        pair = _document(s, pid, document, prior, selection, history)
+        if not pair or not any(r.id == prior.id for r in pair[0]):
+            return []
+        path = prior.metadata_json["heading_path"][:-1]
+        if path and sum(r.metadata_json["heading_path"] == path for r in pair[0]) != 1:
+            return []
+        siblings = [r for r in pair[0] if r.metadata_json["heading_path"][:-1] == path]
+        if not all(service._visible_revision(s, actor, pid, r) for r in siblings):
+            return []
+        numbered_titles = tuple(r.name for r in siblings)
+    original = {"name": prior.name, "content": prior.content}
+    if not continuity(original, group, numbered_titles=numbered_titles):
+        from .association_continuity import boundary_note
+        from .association_recovery import _neutral_note
+
+        # Recall a unique, unbroken chapter even when it is too short for
+        # shingles. Recovery still requires a separate full scope review.
+        note = boundary_note(original, parent, numbered_titles=numbered_titles) if len(group) == 1 else None
+        if not note or not _neutral_note(note):
+            return []
+    if any("]" in r["content"] and _links(passage(r["name"], r["content"])) for r in group):
+        return []
+    return group
+
+
 def current_context(service, s, actor, pid, direct, selection, authorized, *, analysis=None):
     """Prefer the original document. Never infer equivalence from a move."""
     from .reading import permits_project_model, revision_policy
@@ -203,6 +274,7 @@ def current_context(service, s, actor, pid, direct, selection, authorized, *, an
     for row in authorized.values():
         by_document[row["document_revision_id"]].append(row)
     documents = {}
+    history = {}
     result = []
     for position, rid in enumerate(direct, 1):
         prior = s.get(Revision, rid)
@@ -247,6 +319,10 @@ def current_context(service, s, actor, pid, direct, selection, authorized, *, an
                 mapped = successors(prior.name, prior.content, candidates)
                 if not mapped:
                     mapped = anchored_group(prior.name, prior.content, candidates)
+                if analysis and analysis.state == "draft" and analysis.project_id == pid:
+                    mapped = _continuous_group(
+                        service, s, actor, pid, prior, documents[key], candidates, [*found, *mapped], selection, history,
+                    ) or mapped
                 if not mapped and not found:
                     mapped = relocated(prior.name, prior.content, authorized.values())
                 if mapped and (not found or row in mapped or len(fragments(row["content"])) < 24):
@@ -455,15 +531,21 @@ def evidence_body(text):
     hidden = None
     env = {}
     tokens = MarkdownIt("commonmark").parse(text, env)
+    references = {
+        "依据", "参考资料", "引用清单", "参考来源", "引用来源", "参考文献", "来源清单", "来源", "引用依据",
+    }
     for index, token in enumerate(tokens):
-        if token.type == "heading_open" and token.level == 0:
+        if token.type == "heading_open":
             level = int(token.tag[1:])
-            if hidden and level <= hidden:
+            if not token.level and hidden and level <= hidden:
                 hidden = None
-            if not hidden and heading(tokens[index + 1].content.strip("* _：:")).strip("* _：:") in {
-                "依据", "参考资料", "引用清单", "参考来源", "引用来源", "参考文献", "来源清单",
-            }:
+            if not hidden and heading(tokens[index + 1].content.strip("* _：:")).strip("* _：:") in references:
                 hidden = level
+        elif (not hidden and token.type == "inline" and tokens[index - 1].type == "paragraph_open"
+              and token.content.strip("* _：:") in references):
+            # A standalone reference label also opens a bibliography, even
+            # when its author used bold rather than an ATX heading.
+            hidden = 6
         if not token.map:
             continue
         start, end = token.map

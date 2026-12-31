@@ -682,3 +682,149 @@ def test_prepare_rechecks_access_after_parsing_before_creating_revisions(materia
     with service.db() as db:
         assert db.scalar(select(func.count()).select_from(Revision)) == before
         assert db.get(Analysis, aid).selection_version == initial
+
+
+@pytest.mark.parametrize("case", ["unchanged", "incomplete_group", "changed_member"])
+def test_reattachment_preserves_split_citation_groups_or_keeps_old_draft(materials, monkeypatch, case):
+    from vks_api.models import Revision
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    prototype = stage(service, owner, manager, pid, aid, "prototype", '<button id="add">新增</button>')
+    original = "# 入口\n\n填写名称。\n\n## 例外\n\n草稿可留空。\n\n## 期限\n\n限三日。\n\n## 附录\n\n第一版。"
+    doc = stage(service, owner, manager, pid, aid, "documents", original)
+    activate(service, owner, manager, pid, aid, [prototype, doc])
+    links = InteractiveKnowledgeService(service)
+
+    def revisions():
+        catalog = links.catalog(owner, pid, aid)
+        document = links.document(owner, pid, catalog["documents"][0]["revision_id"], aid)
+        return [row["revision_id"] for row in document["sections"]]
+
+    first, exception, limit, _ = revisions()
+    ids = [first, limit, exception]
+    groups = [[first, exception], [limit]] if case != "incomplete_group" else [[first], [limit]]
+    raw = "填写名称，草稿可留空 [1]。限三日 [2]。"
+    form = InteractiveBinding(
+        analysis_set_id=aid, package_id=prototype["artifact_id"],
+        target={"route": "/", "frame_path": [], "selector": "#add", "label": "新增"},
+        point={"title": "新增", "summary": raw}, section_revision_ids=ids,
+    )
+    bid = links.save(
+        owner, pid, form, str(links.catalog(owner, pid, aid)["selection_version"]), uid(),
+        generation={"origin": "model", "model_id": "synthetic", "confidence": .95,
+                    "input_revision_ids": ids, "citation_groups": groups, "citation_recovery": True},
+    )["binding_id"]
+    with service.db() as s:
+        prior = s.get(Relation, bid).to_revision_id
+    frozen = manager.checkpoint(owner, pid, aid, "迁移前", uid())
+    replacement = original.replace("第一版。", "第二版。")
+    if case == "changed_member":
+        replacement = replacement.replace("草稿可留空。", "草稿不得留空。")
+    updated = stage(service, owner, manager, pid, aid, "documents", replacement, doc["package_id"])
+    monkeypatch.setattr(ai_gateway, "request_model", lambda *_: pytest.fail("local reattachment called the model"))
+    result = activate(service, owner, manager, pid, aid, [updated])
+    with service.db() as s:
+        binding = s.get(Relation, bid)
+        after = s.get(Revision, binding.to_revision_id)
+        assert after.content == raw
+        assert s.get(Revision, prior).metadata_json["citation_groups"] == groups
+        if case != "unchanged":
+            assert result["migration"]["reattached"] == 0
+            assert binding.validity_status == "stale" and after.id == prior
+            return
+        assert result["migration"]["reattached"] == 1 and binding.validity_status == "valid"
+        assert after.id != prior
+        assert after.metadata_json["citation_ancestor_ids"] == ids
+    new_first, new_exception, new_limit, _ = revisions()
+    current = links.bindings(owner, pid, aid)[0]
+    assert current["citation_groups"] == [[new_first, new_exception], [new_limit]]
+    assert [r["revision_id"] for r in current["sections"]] == [new_first, new_limit, new_exception]
+    assert current["recovery"] and current["summary"] == raw
+    assert links.bindings(owner, pid, release_id=frozen["id"])[0]["citation_groups"] == groups
+
+
+@pytest.mark.parametrize("change", ["root", "parent", "hidden_before", "hidden_after", "unrelated", "ancestor_conflict"])
+def test_exact_reattachment_checks_inherited_scope_and_retains_initial_evidence(materials, monkeypatch, change):
+    from vks_api.documents import canonical, digest
+    from vks_api.models import Revision
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    prototype = stage(service, owner, manager, pid, aid, "prototype", '<button id="add">登记</button>')
+    raw = "# 操作说明\n\n适用于当前版本。\n\n## 登记\n\n须经值班员确认。\n\n### 填写\n\n名称必填。\n\n## 附录\n\n第一版。"
+    doc = stage(service, owner, manager, pid, aid, "documents", raw)
+    activate(service, owner, manager, pid, aid, [prototype, doc])
+    links = InteractiveKnowledgeService(service)
+    catalog = links.catalog(owner, pid, aid)
+    chapters = links.document(owner, pid, catalog["documents"][0]["revision_id"], aid)["sections"]
+    root, _, field, _ = [row["revision_id"] for row in chapters]
+    form = InteractiveBinding(
+        analysis_set_id=aid, package_id=prototype["artifact_id"],
+        target={"route": "/", "frame_path": [], "selector": "#add", "label": "登记"},
+        point={"title": "登记说明", "summary": "名称必填 [1]。"}, section_revision_ids=[field],
+    )
+    bid = links.save(
+        owner, pid, form, str(catalog["selection_version"]), uid(),
+        generation={"origin": "model", "model_id": "synthetic", "confidence": .95, "input_revision_ids": [field]},
+    )["binding_id"]
+    monkeypatch.setattr(ai_gateway, "request_model", lambda *_: pytest.fail("ordinary migration requested a model"))
+
+    def switch(text):
+        updated = stage(service, owner, manager, pid, aid, "documents", text, doc["package_id"])
+        return activate(service, owner, manager, pid, aid, [updated])["migration"]
+
+    before = links.bindings(owner, pid, aid)[0]
+    if change in {"unrelated", "ancestor_conflict"}:
+        assert switch(raw.replace("第一版", "第二版"))["reattached"] == 1
+        before = links.bindings(owner, pid, aid)[0]
+        assert before["sections"][0]["revision_id"] != field
+        with service.db() as s:
+            point = s.get(Revision, before["point_revision_id"])
+            assert point.metadata_json["citation_ancestor_ids"] == [field]
+            if change == "ancestor_conflict":
+                # Keep the point digest internally consistent, but the ancestor
+                # is neither a generated input nor the cited logical chapter.
+                point.metadata_json = {**point.metadata_json, "citation_ancestor_ids": [root]}
+                point.content_sha256 = digest(canonical({
+                    "artifact_id": point.artifact_id, "name": point.name, "content": point.content,
+                    "locator": point.locator, "metadata": point.metadata_json, "schema_version": "1.0",
+                }))
+    text = raw.replace("第一版", "第三版")
+    if change == "root":
+        text = text.replace("适用于当前版本。", "适用于当前版本。\n\n本节已作废。")
+    if change == "parent":
+        text = text.replace("须经值班员确认。", "须经项目负责人确认。")
+    if change in {"hidden_before", "hidden_after"}:
+        visible = service._visible_revision
+
+        def restricted(s, actor, project, row, *args, **kwargs):
+            if (row and row.metadata_json.get("heading_path") == ["操作说明"]
+                    and (row.id == root) == (change == "hidden_before")):
+                return False
+            return visible(s, actor, project, row, *args, **kwargs)
+
+        if change == "hidden_before":
+            # The baseline checkpoint itself requires every former chapter.
+            # Simulate visibility being lost only after that checkpoint.
+            migrate = manager._migrate_graph
+
+            def after_checkpoint(*args, **kwargs):
+                with monkeypatch.context() as scoped:
+                    scoped.setattr(service, "_visible_revision", restricted)
+                    return migrate(*args, **kwargs)
+
+            monkeypatch.setattr(manager, "_migrate_graph", after_checkpoint)
+        else:
+            monkeypatch.setattr(service, "_visible_revision", restricted)
+    result = switch(text)
+    with service.db() as s:
+        binding = s.get(Relation, bid)
+        point = s.get(Revision, binding.to_revision_id)
+        assert point.content == before["summary"]
+        if change != "unrelated":
+            assert result["reattached"] == 0 and result["reassociate"] == 1
+            assert binding.validity_status == "stale" and point.id == before["point_revision_id"]
+            return
+        assert result["reattached"] == 1 and binding.validity_status == "valid"
+        assert point.id != before["point_revision_id"] and point.metadata_json["citation_ancestor_ids"] == [field]

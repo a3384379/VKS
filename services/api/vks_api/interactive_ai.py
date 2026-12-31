@@ -82,6 +82,7 @@ class PreparedInference:
     inference_key: str | None = None
     lecture_key: str | None = None
     overlap_response: dict | None = None
+    recovery: tuple | None = None
 
 
 class ControlContext(Input):
@@ -185,6 +186,8 @@ class InteractiveQuestionInput(AssistanceInput):
 
 
 class AssistanceOutput(Input):
+    citation_groups: list[list[str]] = Field(default_factory=list, exclude_if=lambda v: not v)
+    recovery: bool = Field(default=False, exclude_if=lambda v: not v)
     title: str
     explanation: str
     unknowns: list[str]
@@ -274,7 +277,8 @@ explanation 根据问题需要给出办理步骤、对比表、计算示例或�
 def note_unmarked_sources(result):
     """Keep declared sources intact, flag missing in-text markers only in preview."""
     used = {n.lstrip("0") for n in prose_numbers(result["explanation"])}
-    missing = [f"[{i}]" for i in range(1, len(result["sections"]) + 1) if str(i) not in used]
+    count = len(result.get("citation_groups") or result["sections"])
+    missing = [f"[{i}]" for i in range(1, count + 1) if str(i) not in used]
     if missing:
         note = f"引用清单中 {'、'.join(missing)} 未在正文单独标注。请核对对应结论，必要时补上编号。"
         if note not in result["unknowns"]:
@@ -1500,7 +1504,16 @@ class InteractiveAssistant:
 
                             if has_rules(baseline_text):
                                 failure("VKS_INVALID_EVIDENCE", "旧预览未逐项核对原稿规则，请重新生成")
-                        if required := value.get("required_sources"):
+                        if value["generation"].get("citation_recovery"):
+                            from .association_recovery import check_copy
+
+                            order = [r["revision_id"] for r in output["sections"]]
+                            if (edit or value.get("source_order") != order or value.get("required_sources") != order
+                                    or not output.get("recovery")):
+                                failure("VKS_INVALID_EVIDENCE", "恢复引用只能保留原稿和原编号，请重新预览")
+                            original = s.get(Revision, form.point_revision_id)
+                            check_copy(original, point, value["generation"], order, output.get("citation_groups"))
+                        elif required := value.get("required_sources"):
                             from .association_lineage import evidence_body, retained_codes
 
                             section_ids = [row["revision_id"] for row in output["sections"]]
@@ -1614,8 +1627,11 @@ class InteractiveAssistant:
             doc = s.get(Revision, authorized[active]["document_revision_id"])
             if not doc or doc.project_id != pid or selection.get(doc.entity_id) != doc.id:
                 return {}
+            current = s.get(Revision, active)
+            if not current or current.entity_id != old.entity_id or current.project_id != pid:
+                return {}
             selected[doc.entity_id] = doc
-            selected[old.entity_id] = s.get(Revision, active)
+            selected[old.entity_id] = current
             originals.append(old)
         if not originals:
             return {}
@@ -1624,6 +1640,25 @@ class InteractiveAssistant:
         )
         replacements = {}
         for old in originals:
+            # The original request need not cite enclosing chapters. Follow
+            # exact document membership, never a lookup by heading text.
+            current = selected[old.entity_id]
+            document = check.documents.get(old.metadata_json.get("document_key"))
+            if not document or document[1].id != authorized[current.id]["document_revision_id"]:
+                return {}
+            outline = check._outline(document, document[1].artifact_id)
+            if current.id not in outline:
+                return {}
+            parent = outline[current.id]
+            while parent:
+                row = authorized.get(parent.id)
+                if (not row or row["revision_id"] != parent.id or row["document_revision_id"] != document[1].id
+                        or selection.get(parent.entity_id) != parent.id):
+                    return {}
+                # Only replacement() sees these extra candidates. It still
+                # validates both revisions recursively; they are not inputs.
+                check.selected[parent.entity_id] = parent
+                parent = outline[parent.id]
             replacement = check.replacement(old)
             if not replacement:
                 return {}
@@ -1715,7 +1750,13 @@ class InteractiveAssistant:
                             validate_scope(session)
                         return local
                 stamp = draft_stamp(session, form.analysis_set_id) if guided and preview else None
-                return prepared, current, stamp, plan
+                proposal = None
+                if guided and plan and current["validity_status"] == "stale":
+                    from .association_recovery import recover
+
+                    proposal = recover(self, session, actor, pid, form, current, plan, selection, authorized,
+                                       prepared[3], prepared[4], stamp)
+                return prepared, current, stamp, plan, proposal
 
         def shared_state():
             if guided and form.batch_id and not pipeline:
@@ -1732,7 +1773,11 @@ class InteractiveAssistant:
         )
         if not isinstance(initial, tuple):
             return initial
-        prepared, current, stamp, plan = initial
+        prepared, current, stamp, plan, proposal = initial
+        if proposal:
+            from .association_recovery_review import prepare_review
+
+            return prepare_review(self, actor, pid, form, prepared, current, proposal, validate_scope, pipeline)
         from .association_rebind import plan_digest
 
         lineage_digest = plan_digest(plan) if plan else None
@@ -1920,6 +1965,8 @@ class InteractiveAssistant:
                         model_draft_ids.append(artifact.id)
                 if form.base_preview_id:
                     stored_preview = self._read_reassociation_preview(s, actor, pid, form.base_preview_id)
+                    if stored_preview["generation"].get("citation_recovery"):
+                        failure("VKS_INVALID_EVIDENCE", "引用恢复稿不能用作改写底稿，请从当前原文开始", 422)
                     model_draft_ids.extend([form.base_preview_id, *draft_inputs(s, stored_preview, forwarding=True)])
                     require_drafts(self.service, s, actor, pid, config, model_draft_ids)
                     if set(stored_preview["generation"]["input_revision_ids"]) - {
@@ -1938,7 +1985,8 @@ class InteractiveAssistant:
             from .association_grounding import protected_passages, source_index
 
             required_index = source_index((authorized[rid] for rid in plan.required), stable_source=plan.stable_source, terms=plan.terms)
-            protected_passages(current["summary"], plan.required, required_index, revision_context=plan.context)
+            protected_passages(current["summary"], plan.required, required_index, revision_context=plan.context,
+                               diagnostic=bool(preview and guided and not form.batch_id and not form._maintenance))
         fixed_sections = explaining and current and current["validity_status"] == "valid"
         recall_key = None
         reused = None
@@ -2367,8 +2415,12 @@ class InteractiveAssistant:
                                       details={"reason_code": code, "reason": "unchanged_evidence"})
             previous = reuse(form, inference_key)
         lecture_key = None
+        # A recovered point authorizes the current chapters, never the old
+        # draft. Remember its explicit abstention only for the same request.
+        # Control proofs can use a second, more focused prompt on a retry.
         if (fixed_sections and persist_bound and form._maintenance_usage is not None and not form.refresh
-                and not config.get("_chatgpt_plan") and model_draft_ids):
+                and not config.get("_chatgpt_plan")
+                and (model_draft_ids or (current.get("recovery") and not form._control_proof))):
             from .association_decisions import lecture_identity, prior_refusal
 
             lecture_key = lecture_identity(actor, pid, key, body)
@@ -2395,10 +2447,31 @@ class InteractiveAssistant:
         pipeline = CURRENT_PIPELINE.get()
 
         def prepare():
-            return self._prepare_inference(
-                actor, pid, form, validate_scope=validate_scope, preview=preview,
-                persist_bound=persist_bound,
-            )
+            try:
+                return self._prepare_inference(
+                    actor, pid, form, validate_scope=validate_scope, preview=preview,
+                    persist_bound=persist_bound,
+                )
+            except DomainError as error:
+                if (isinstance(form, ReassociationInput) and error.code == "VKS_EVIDENCE_STALE"
+                        and error.details.get("reason_code") == "unverified_rule"
+                        and ((not preview and form._automatic_update and form.mode == "documents")
+                             or (preview and not form.batch_id and not form._maintenance and form.refresh))):
+                    from .association_refresh import review_citations
+                    from .reading import review_policy_scope
+
+                    with self.links.reader.reading.db() as session, review_policy_scope(session):
+                        current = self._reassociation_guard(session, actor, pid, form)
+                        if current and current["validity_status"] == "valid" and not current["excluded"]:
+                            checked = review_citations(self, session, actor, pid, form, current,
+                                                       validate_scope=validate_scope)
+                            if checked:
+                                if preview:
+                                    # A verified destination still cannot authorize new prose.
+                                    raise DomainError(error.code, checked["retrieval"], error.status,
+                                                      details={**error.details, "citations_verified": True}) from error
+                                return checked
+                raise
 
         prepared = pipeline.prepare(prepare) if pipeline else prepare()
         from .association_rebind import LocalRenewal, complete_local, context_digest, recheck
@@ -2440,7 +2513,7 @@ class InteractiveAssistant:
                 if not question and not explaining and config["max_output_tokens"] > 16000
                 else 120,
             }
-        submitted = False
+        submitted = accounted_review = False
         try:
             if guided and form._maintenance and not reused_response:
                 form._record_reservation(usage_id, body, scope=[actor.id, key, version])
@@ -2449,7 +2522,8 @@ class InteractiveAssistant:
 
             batch = CURRENT_BATCH.get()
             batched = (
-                batch is not None and batch.actor == actor and batch.pid == pid and not question and not explaining
+                batch is not None and not prepared.recovery and batch.actor == actor and batch.pid == pid
+                and not question and not explaining
             )
 
             def check_scope(session):
@@ -2468,8 +2542,18 @@ class InteractiveAssistant:
 
             def revalidate():
                 with self.links.reader.reading.db() as session:
-                    self._unchanged(actor, pid, form, key, None, session)
-                    check_scope(session)
+                    state = self._unchanged(actor, pid, form, key, None, session)
+                    guarded = check_scope(session)
+                    if prepared.recovery:
+                        from .association_rebind import current_plan
+                        from .association_recovery import recover
+
+                        plan, selection, authorized = current_plan(self, session, actor, pid, form, guarded, state)
+                        fresh = recover(self, session, actor, pid, form, guarded, plan, selection, authorized,
+                                        state[3], state[4], None)
+                        if (not fresh or fresh[0].generation != prepared.recovery[0].generation
+                                or any(authorized.get(row["revision_id"]) != row for row in candidates)):
+                            failure("VKS_VERSION_CONFLICT", "原稿或引用已变化，停止本次复核", 412)
 
             def request():
                 if batched:
@@ -2529,6 +2613,39 @@ class InteractiveAssistant:
             input_tokens, output_tokens = it, ot
             if form._maintenance_usage is not None and not reused_response:
                 form._maintenance_usage.append((it, ot))
+
+            if prepared.recovery:
+                from .association_decisions import publish
+                from .association_inference import decoded
+                from .association_recovery_review import decision, finish_review
+
+                outcome = decoded(response, config["protocol"])
+                accepted = decision(outcome, len(prepared.recovery[1]))
+                if not reused_response and not config.get("_chatgpt_plan"):
+                    publish(form, prepared.inference_key, response, usage_id)
+
+                def finish_scope():
+                    return finish_review(self, actor, pid, form, prepared, accepted, validate_scope,
+                                         record_preview, preview, (it, ot))
+
+                result = pipeline.complete(
+                    finish_scope, revision_ids=[r["revision_id"] for r in candidates] + [current["point_revision_id"]],
+                    analysis_set_id=form.analysis_set_id, usage_id=None if reused_response else usage_id,
+                    binding=(pid, form.package_id, form.target),
+                ) if pipeline else finish_scope()
+                accounted_review = True
+                if not result:
+                    from .association_recovery_review import conflict_detail
+
+                    gap = {}
+                    if preview and not form._maintenance and not form.batch_id:
+                        # A refusal has no write fence. Recheck the reader,
+                        # selection and target before quoting any old input.
+                        revalidate()
+                        gap = conflict_detail(outcome, prepared)
+                    raise DomainError("VKS_EVIDENCE_STALE", "引用的适用范围尚未核实，已保留原稿", 422,
+                                      details={"reason_code": "SCOPE_MISMATCH", **gap})
+                return result
 
             def validate_response(form=prepared.renewal_form or form):
                 nonlocal current, version
@@ -2931,7 +3048,7 @@ class InteractiveAssistant:
                 self.ai.settle(usage_id, config, 0, 0, "not_sent", exc.code)
             raise
         except Exception as exc:
-            if reused_response:
+            if reused_response or accounted_review:
                 raise
             accounted = getattr(exc, "_vks_accounted_usage", None)
             if accounted is not None:

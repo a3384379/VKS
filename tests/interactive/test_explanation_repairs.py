@@ -499,3 +499,43 @@ def test_repair_schema_has_precisely_one_slot_per_gap(protocol):
         with pytest.raises(DomainError) as exc:
             _patch(lecture, [], [duplicate] * max(count, 2), {})
         assert exc.value.code == "VKS_LECTURE_EVIDENCE_GAP"
+
+
+@pytest.mark.parametrize("independent", [True, False])
+def test_lecture_repair_while_another_point_is_written(assistant, monkeypatch, independent):
+    (web, service, owner, pid, aid, grant, package, section, _), body, calls = assistant
+    item, _, _ = seed(assistant, None)
+
+    def model(config, payload):
+        request = json.loads(payload["input"][1]["content"])
+        calls.append(request)
+        quote = request["sources"][0]["passages"][0]["text"]
+        answer = {"gap": 1, "source": 1, "passage": 1, "quote": quote}
+        if independent:
+            other = form(aid, package, section)
+            other["target"].update(selector="#dialog", label="Code")
+            saved = web.post(root(pid) + "/bindings", json=other,
+                             headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], uid()))
+            assert saved.is_success, saved.text
+        else:
+            from vks_api.models import Analysis
+
+            with service.db() as s:
+                s.get(Analysis, aid).selection_version += 1
+        result = test_assistant.response(item["section_ids"][0])
+        result["output"][0]["content"][0]["text"] = json.dumps({"supports": [answer]})
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    engine = InteractiveAssistant(service)
+
+    def run():
+        return engine.run(owner, pid, ExplanationInput(**body), persist_bound=True)
+
+    if independent:
+        assert run()["explanation"] and run()["cached"]
+        assert len(calls) == 1
+    else:
+        with pytest.raises(DomainError) as err:
+            run()
+        assert err.value.code == "VKS_VERSION_CONFLICT"

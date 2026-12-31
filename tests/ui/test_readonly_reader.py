@@ -78,6 +78,15 @@ def reader_file(tmp_path, request):
     }
     if getattr(request, "param", None) == "long":
         payload["documents"][0]["sections"][0]["content"] += "\n\n## 附录\n\n" + "长文段落。\n\n" * 90
+    elif getattr(request, "param", None) in ("split", "missing_member"):
+        payload["documents"][1]["sections"].append(
+            {"id": "s3", "title": "提交规则", "content": "# 提交规则\n\n提交前必须填写名称。"}
+        )
+        payload["bindings"][0].update(
+            summary="填写基本信息 [1]，提交前检查 [2]。", recovery=True,
+            section_ids=["s3", "s1", "s2"],
+            citation_groups=[["s1", "s2" if request.param == "split" else "unavailable"], ["s3"]],
+        )
     elif getattr(request, "param", None) == "historical":
         payload["reference_bindings"] = [{
             "id": "old", "scope": "module", "validity_status": "stale", "package_id": "p1",
@@ -987,5 +996,35 @@ def test_exported_module_history_is_labelled_and_never_used_for_a_control(reader
             page.get_by_role("button", name="查看关联文档", exact=False).click()
             expect(panel).to_contain_text("新增任务需要填写名称和负责人")
             expect(panel).not_to_contain_text("历史模块说明")
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("reader_file", ["split", "missing_member"], indirect=True)
+def test_saved_knowledge_follows_original_numbers_after_a_split(reader_file, request):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(offline=True)
+            page.goto(reader_file.as_uri())
+            page.frame_locator("iframe.prototype-frame").get_by_role("button", name="创建任务").click(button="right")
+            page.get_by_role("button", name="查看关联文档", exact=False).click()
+            article = page.locator(".knowledge-summary")
+            expect(page.locator(".knowledge-card")).to_contain_text("未重新生成或核实原稿结论")
+            preview = page.get_by_role("dialog", name="引用原文预览")
+            if request.node.callspec.params["reader_file"] == "split":
+                article.get_by_role("button", name="[1]", exact=True).click()
+                choices = page.get_by_role("dialog", name="引用 [1] 的原文章节")
+                expect(choices.get_by_role("button", name="任务操作手册 · 创建任务")).to_be_visible()
+                choices.get_by_role("button", name="其他文档 · 负责人设置").click()
+                expect(preview).to_contain_text("负责人从当前项目成员中选择")
+                preview.get_by_role("button", name="返回").click()
+                page.locator(".knowledge-card .chat-citations summary").click()
+                expect(page.get_by_role("button", name="[1] 其他文档 · 负责人设置")).to_be_visible()
+            else:
+                expect(article.locator(".citation-missing")).to_have_text("[1]（原文缺失）")
+                expect(article.get_by_role("button", name="[1]", exact=True)).to_have_count(0)
+            article.get_by_role("button", name="[2]", exact=True).click()
+            expect(preview).to_contain_text("提交前必须填写名称")
         finally:
             browser.close()

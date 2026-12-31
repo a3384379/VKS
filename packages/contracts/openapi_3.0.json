@@ -9158,6 +9158,21 @@
       },
       "AssistanceOutput": {
         "properties": {
+          "citation_groups": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Citation Groups"
+          },
+          "recovery": {
+            "type": "boolean",
+            "title": "Recovery",
+            "default": false
+          },
           "title": {
             "type": "string",
             "title": "Title"
@@ -10065,6 +10080,28 @@
       },
       "ContextBinding": {
         "properties": {
+          "citation_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation Groups"
+          },
+          "recovery": {
+            "type": "boolean",
+            "title": "Recovery",
+            "default": false
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -10224,6 +10261,21 @@
       },
       "ConversationOutput": {
         "properties": {
+          "citation_groups": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Citation Groups"
+          },
+          "recovery": {
+            "type": "boolean",
+            "title": "Recovery",
+            "default": false
+          },
           "title": {
             "type": "string",
             "title": "Title"
@@ -17408,6 +17460,28 @@
       },
       "InteractiveBindingOutput": {
         "properties": {
+          "citation_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation Groups"
+          },
+          "recovery": {
+            "type": "boolean",
+            "title": "Recovery",
+            "default": false
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -22718,6 +22792,21 @@
       },
       "ReassociationOutput": {
         "properties": {
+          "citation_groups": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "title": "Citation Groups"
+          },
+          "recovery": {
+            "type": "boolean",
+            "title": "Recovery",
+            "default": false
+          },
           "title": {
             "type": "string",
             "title": "Title"

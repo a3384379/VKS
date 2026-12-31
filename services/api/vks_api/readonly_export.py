@@ -24,6 +24,7 @@ from sqlalchemy import case, select
 
 from packages.analyzers.document_references import SOURCE_PARSER_VERSION, SourceOccurrences
 
+from .association_recovery import citation_groups
 from .connector_source import ROOT
 from .diagram_statistics import count_diagrams
 from .documents import DocumentService
@@ -286,6 +287,12 @@ def _reference_bindings(
             "scope": "module", "title": point.name, "summary": point.content,
             "section_ids": list(mapped.values()), "validity_status": "stale",
         }
+        if "citation_groups" in point.metadata_json:
+            groups = citation_groups(point, original)
+            if not groups:
+                continue
+            note["citation_groups"] = [[mapped[rid] for rid in group] for group in groups]
+            note["recovery"] = bool(point.metadata_json.get("citation_recovery"))
         result.append(note)
         revisions.update([action.id, point.id, *original])
         for item in [edge, *links]:
@@ -594,6 +601,12 @@ def projection(
         citations = ordered_citation_edges(point, citation_edges.get(point.id, []))
         if not citations:
             continue
+        ordered_ids = [c["to_revision_id"] for c in citations]
+        groups = None
+        if "citation_groups" in point.metadata_json:
+            groups = citation_groups(point, ordered_ids)
+            if not groups:
+                continue
         bindings.append(
             {
                 "id": edge["id"],
@@ -602,7 +615,9 @@ def projection(
                 "scope": "module" if anchor["target"].get("selector") == "body" else "control",
                 "title": point.name,
                 "summary": point.content,
-                "section_ids": [c["to_revision_id"] for c in citations],
+                "section_ids": ordered_ids,
+                **({"citation_groups": groups, "recovery": bool(point.metadata_json.get("citation_recovery"))}
+                   if groups else {}),
                 "origin": point.metadata_json.get("origin", "manual"),
             }
         )
