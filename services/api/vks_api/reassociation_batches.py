@@ -624,10 +624,17 @@ class ReassociationBatchService:
                     "message": "当前模型可用的资料不包含本项原关联的完整依据。可核对依据后重试，或从本次移除。"
                     if restricted
                     else {
+                        "unresolved_baseline": "原引用未能完整定位，已保留原关联。资料更新后可重新核对。",
+                        "missing_citations": "正文引用未通过逐项核对，已保留原关联。",
+                        "source_conflict": "正文与所引原文不一致，已保留原关联。",
+                        "source_order": "正文编号与章节顺序无法唯一对应，已保留原关联。",
                         "outside_candidates": "引用的章节不在本项候选范围内，请重新生成。",
                         "unmapped_citation": "正文引用编号没有对应章节，请重新生成本项。",
                     }.get(outcome.get("reason_code"), "本项预览未完成，可修改方向后重试。"),
                 }
+                if outcome.get("reason_code") == "missing_citations" and outcome.get("positions"):
+                    positions = "、".join(map(str, outcome["positions"]))
+                    row["error"]["message"] = f"第 {positions} 项依据缺少正文引用，已保留原关联。"
                 if outcome.get("error_code") == "VKS_VERSION_CONFLICT":
                     row["error"]["message"] = "此项依据或关联已更改，已保留其他结果。请使用最新内容重新生成此项。"
             elif status == "insufficient" and item["item_id"] not in insufficient:
@@ -730,8 +737,12 @@ def run_reassociation_batch(service, jid):
             if error.code in {"VKS_CANCELLED", "VKS_UNAUTHENTICATED", "VKS_FORBIDDEN"}:
                 raise
             reason = error.details.get("reason_code")
-            return {"status": "failed", "error_code": error.code,
-                    **({"reason_code": reason} if reason in ("outside_candidates", "unmapped_citation") else {})}
+            outcome = {"status": "failed", "error_code": error.code}
+            if reason in ("outside_candidates", "unmapped_citation", "missing_citations", "unresolved_baseline", "source_order", "source_conflict"):
+                outcome["reason_code"] = reason
+            if reason == "missing_citations":
+                outcome["positions"] = [i for i in error.details.get("positions", []) if type(i) is int and 1 <= i <= 20]
+            return outcome
 
     def persist(identity, value):
         with service.db() as s:

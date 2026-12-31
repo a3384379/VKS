@@ -97,8 +97,104 @@ def successors(name, content, rows):
     return [row for row, _ in chosen]
 
 
+def anchored_group(name, content, rows):
+    """A unique title plus exact source anchors can survive a table rewrite.
+
+    Only retrieve candidates. The current text, never the old answer, must
+    support the generated claims. Require the complete set of link targets,
+    numeric facts and independent passage overlap, not just similar titles.
+    """
+    title = heading(name)
+    matches = [i for i, row in enumerate(rows) if heading(row["name"]) == title]
+    if not title or len(matches) != 1:
+        return []
+    first = matches[0]
+    original = passage(name, content)
+    windows = fragments(original)
+    if len(windows) < 24:
+        return []
+    parent = rows[first]
+    shared = windows & fragments(passage(parent["name"], parent["content"]))
+
+    def facts(body):
+        from markdown_it import MarkdownIt
+
+        links, numbers = Counter(), Counter()
+        # A count moved from "2 笔" to the cell under "笔数" retains its unit.
+        table_unit = {}
+        normalized = []
+        for line in body.splitlines():
+            if line.strip().startswith("|"):
+                cells = line.split("|")
+                if not table_unit:
+                    table_unit = {i: c.strip()[0] for i, c in enumerate(cells)
+                                  if re.fullmatch(r"[一-鿿]数", c.strip())}
+                for i, unit in table_unit.items():
+                    if i < len(cells) and cells[i].strip().isdigit():
+                        cells[i] += unit
+                line = "|".join(cells)
+            else:
+                table_unit = {}
+            normalized.append(line)
+        for token in MarkdownIt("commonmark").parse(evidence_body("\n".join(normalized))):
+            for child in token.children or ():
+                if child.type == "link_open":
+                    links[child.attrGet("href")] += 1
+                elif child.type == "text":
+                    text = re.sub(r"\[\d+\]", "", child.content)
+                    numbers.update(re.findall(r"\d+(?:\.\d+)?\s*(?:[%％]|[\u4e00-\u9fff])?", text.replace(" ", "")))
+        return links, numbers
+
+    anchors, values = facts(original)
+    if len(anchors) < 2 or len(shared) < 24:
+        return []
+    # A former row ID can be promoted to its own subheading. Count
+    # alphanumeric keys only when the old first cell exactly matches
+    # and the independently checked body has the corresponding links.
+    keys = set(re.findall(r"(?m)^\|\s*([A-Za-z]+[0-9]+)\s*\|", original))
+
+    def grouped_body(group):
+        return "\n\n".join(
+            (r["name"] + "\n\n" if r["name"] in keys else "") + passage(r["name"], r["content"])
+            for r in group
+        )
+
+    group = [parent]
+    level = re.match(r"^(#{1,6})\s", parent["content"])
+    for child in rows[first + 1:]:
+        combined = grouped_body(group)
+        links, numbers = facts(combined)
+        if links == anchors and values <= numbers:
+            break
+        marker = re.match(r"^(#{1,6})\s", child["content"])
+        if not level or not marker or len(marker[1]) <= len(level[1]) or len(group) >= 20:
+            return []
+        body = passage(child["name"], child["content"])
+        extra_links, extra_values = facts(body)
+        if (not fragments(body) & windows or
+                not (extra_links & (anchors - links) or extra_values & (values - numbers))):
+            return []
+        group.append(child)
+    combined = grouped_body(group)
+    links, numbers = facts(combined)
+    if links != anchors or not values <= numbers:
+        return []
+    if any(anchors <= facts(r["content"])[0] for r in rows if r not in group and "](" in r["content"]):
+        return []
+    return group
+
+
+def relocated(name, content, rows):
+    """Across documents require one exact, substantial, nonempty passage."""
+    text = passage(name, content)
+    if len(fragments(text)) < 24:
+        return []
+    matches = [r for r in rows if passage(r["name"], r["content"]) == text]
+    return matches if len(matches) == 1 and heading(name) == heading(matches[0]["name"]) else []
+
+
 def current_context(service, s, actor, pid, direct, selection, authorized):
-    """Only retrieve from selected, authorized members of the original logical document."""
+    """Prefer the original document. Never infer equivalence from a move."""
     from .reading import permits_project_model, revision_policy
 
     by_document = defaultdict(list)
@@ -133,6 +229,10 @@ def current_context(service, s, actor, pid, direct, selection, authorized):
                     documents[key] = selection.get(eid) if eid else None
                 candidates = by_document.get(documents[key], [])
                 mapped = successors(prior.name, prior.content, candidates)
+                if not mapped:
+                    mapped = anchored_group(prior.name, prior.content, candidates)
+                if not mapped and not found:
+                    mapped = relocated(prior.name, prior.content, authorized.values())
                 if mapped and (not found or row in mapped or len(fragments(row["content"])) < 24):
                     found = mapped
         for candidate in found:
@@ -144,13 +244,49 @@ def current_context(service, s, actor, pid, direct, selection, authorized):
     return result
 
 
-def retained_codes(before, after, required, chapters):
+def retained_codes(before, after, required, chapters, *, index=None):
     """Check locally. Withheld prose and codes must never enter a model prompt."""
-    from .association_text import contains_formula, formula_anchors, formula_key
+    from .association_grounding import attach, protected_passages, source_index, table_parts
+    from .association_text import _row_codes, contains_formula, formula_anchors, formula_key, visible_evidence
+
+    # Compare complete passages after rendering. A number in a heading,
+    # another source, or a list of references cannot compensate for a
+    # missing rule. Table rows can share their original header.
+    if index is None:
+        index = source_index(r for r in chapters if r["revision_id"] in required)
+    protected = protected_passages(before, required, index)
+    if protected:
+        body = evidence_body(after)
+        numbered = bool(re.search(r"\[\d+\]", body))
+        for number, rid in enumerate(required, 1):
+            for pos in protected.get(rid, ()):
+                block = index[rid].blocks[pos - 1]
+                target = attach(block, number) if numbered else visible_evidence(block)
+                if target in body:
+                    continue
+                # A merged table has a shared header. Require its exact
+                # attributed row, not an identical value in another source.
+                table = table_parts(target)
+                if not (table and len(table[1]) == 1 and table[0] in body and table[1][0] in body):
+                    return False
 
     codes = {k for k in formula_anchors(before) if k.isascii() and k.isdigit()}
     if not codes:
         return True
+    # Keep the whole row together. A surviving identifier cannot prove that
+    # the operands, operator, unit or exception still match its source.
+    def rows(text):
+        result = defaultdict(Counter)
+        for line in split_code_column(visible_evidence(text)).splitlines():
+            for code in _row_codes(line) & codes:
+                result[code][tuple(formula_key(c) for c in line.strip().strip("|").split("|") if formula_key(c))] += 1
+        return result
+
+    active = [r["content"] for r in chapters if r["revision_id"] in required]
+    current, generated = rows("\n".join(active)), rows(after)
+    for code, facts in current.items():
+        if generated.get(code) != facts:
+            return False
     result = formula_key(after)
     missing = [code for code in codes if not contains_formula(result, code)]
     for row in chapters:
@@ -181,5 +317,38 @@ def split_code_column(text):
 
 
 def evidence_body(text):
-    """Bibliography entries cannot stand in for cited business statements."""
-    return re.split(r"(?m)^#{1,6}\s*(?:依据|参考资料|引用清单|参考来源|引用来源|参考文献)\s*$", text, maxsplit=1)[0]
+    """Remove reference sections and orphan numbers without changing Markdown context."""
+    from markdown_it import MarkdownIt
+
+    lines = text.splitlines(keepends=True)
+    hidden = None
+    env = {}
+    tokens = MarkdownIt("commonmark").parse(text, env)
+    for index, token in enumerate(tokens):
+        if token.type == "heading_open" and token.level == 0:
+            level = int(token.tag[1:])
+            if hidden and level <= hidden:
+                hidden = None
+            if not hidden and heading(tokens[index + 1].content.strip("* _：:")).strip("* _：:") in {
+                "依据", "参考资料", "引用清单", "参考来源", "引用来源", "参考文献", "来源清单",
+            }:
+                hidden = level
+        if not token.map:
+            continue
+        start, end = token.map
+        if hidden or token.type == "heading_open":
+            lines[start:end] = ["\n"] * (end - start)
+        elif token.type == "inline":
+            for n in range(start, end):
+                # Number-only rows and labels do not substantiate a claim.
+                rest = re.sub(r"\[\d+\]", "", lines[n])
+                if re.search(r"\[\d+\]", lines[n]) and re.sub(r"[\W_]+", "", rest) in {"", "依据", "引用", "来源", "参考", "仅列编号"}:
+                    lines[n] = "\n"
+    # Removing a reference definition must not turn a Markdown link in
+    # the retained prose into an apparent numbered business citation.
+    if env.get("references"):
+        original = text.splitlines(keepends=True)
+        for definition in env["references"].values():
+            start, end = definition["map"]
+            lines[start:end] = original[start:end]
+    return "".join(lines)

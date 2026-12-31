@@ -34,6 +34,8 @@ def assistant(interactive, monkeypatch):
     def model(config, body):
         data = json.loads(body["input"][1]["content"])
         calls.append(data)
+        if "当前页面的操作指引" in body["input"][0]["content"]:
+            return response(data["chapters"][0]["revision_id"], explanation="Document-grounded explanation [1]")
         return response(data["chapters"][0]["revision_id"])
 
     monkeypatch.setattr(ai_gateway, "request_model", model)
@@ -42,10 +44,10 @@ def assistant(interactive, monkeypatch):
     return interactive, body, calls
 
 
-def response(rid, confidence=0.95):
+def response(rid, confidence=0.95, *, explanation="Document-grounded explanation"):
     answer = {
         "title": "Add explanation",
-        "explanation": "Document-grounded explanation",
+        "explanation": explanation,
         "section_revision_ids": [rid],
         "confidence": confidence,
         "unknowns": [],
@@ -487,9 +489,11 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
         assert chatgpt_plan.current_selection(replace(owner, id="another-actor"), pid) is None
         assert chatgpt_plan.current_selection(owner, "another-project") is None
     assert chatgpt_plan.current_selection(owner, pid) is None
-    with pytest.raises(DomainError, match="跨站点读取"):
-        with chatgpt_plan.studio_plan(service, read_request("cross-site"), owner, pid, allow_read=True):
-            pytest.fail("A cross-site request must not access the model selection")
+    with (
+        pytest.raises(DomainError, match="跨站点读取"),
+        chatgpt_plan.studio_plan(service, read_request("cross-site"), owner, pid, allow_read=True),
+    ):
+        pytest.fail("A cross-site request must not access the model selection")
     with chatgpt_plan.studio_plan(service, read_request(host="outside.example.test"), owner, pid, allow_read=True):
         assert chatgpt_plan.current_selection(owner, pid) is None
 
@@ -537,3 +541,97 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
     assert refused.status_code == 409 and len(calls) == 3
     default_again = client.post(root(pid) + "/questions", json=ask, headers=headers)
     assert default_again.json()["data"]["model_id"] == "synthetic" and len(api_calls) == 3
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_ordinary_refresh_cannot_overwrite_an_existing_binding_without_grounding(assistant, monkeypatch, stale):
+    from tests.interactive.test_reassociation_preview import bindings
+
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    body["context"]["page_title"] = "新增校验"
+    url = root(pid) + "/assist"
+    assert web.post(url, json=body, headers=_headers(grant, 0, "seed")).json()["data"]["saved"]
+    [old] = bindings(web, pid, aid, grant)
+    if stale:
+        with service.db() as s:
+            s.get(Relation, old["id"]).validity_status = "stale"
+        web.post(url, json=body, headers=_headers(grant, 0, "no-refresh"))
+        assert bindings(web, pid, aid, grant)[0]["point_revision_id"] == old["point_revision_id"]
+    model = ai_gateway.request_model
+    answer = "无需填写唯一编码。 [1]"
+
+    def renewal(cfg, request):
+        result = model(cfg, request)
+        content = result["output"][0]["content"][0]
+        content["text"] = json.dumps({**json.loads(content["text"]), "explanation": answer})
+        return result
+
+    monkeypatch.setattr(ai_gateway, "request_model", renewal)
+    body["refresh"] = True
+    failed = web.post(url, json=body, headers=_headers(grant, 0, "ungrounded"))
+    assert failed.status_code == 422 and calls[-1]["citation_plan"], failed.text
+    assert calls[-1]["existing_binding"] is None and old["summary"] not in json.dumps(calls[-1], ensure_ascii=False)
+    assert bindings(web, pid, aid, grant)[0]["point_revision_id"] == old["point_revision_id"]
+    answer = "@1 [1]"
+    saved = web.post(url, json=body, headers=_headers(grant, 0, "grounded"))
+    assert saved.is_success and saved.json()["data"]["saved"], saved.text
+    assert "新增项需要填写唯一编码。 [1]" in bindings(web, pid, aid, grant)[0]["summary"]
+
+
+def test_ordinary_refresh_rechecks_binding_version_after_generation(assistant, monkeypatch):
+    from tests.interactive.test_reassociation_preview import bindings
+
+    (web, service, _, pid, aid, grant, _, _, _), body, _ = assistant
+    body["context"]["page_title"] = "新增校验"
+    url = root(pid) + "/assist"
+    assert web.post(url, json=body, headers=_headers(grant, 0, "seed")).json()["data"]["saved"]
+    [old] = bindings(web, pid, aid, grant)
+
+    def race(cfg, request):
+        with service.db() as s:
+            s.get(Relation, old["id"]).reason = "concurrent change"
+        [source] = json.loads(request["input"][1]["content"])["citation_plan"]
+        return response(source["revision_id"], explanation="@1 [1]")
+
+    monkeypatch.setattr(ai_gateway, "request_model", race)
+    failed = web.post(url, json={**body, "refresh": True}, headers=_headers(grant, 0, "concurrent"))
+    assert failed.status_code == 412, failed.text
+    [latest] = bindings(web, pid, aid, grant)
+    assert latest["binding_version"] > old["binding_version"]
+    assert latest["point_revision_id"] == old["point_revision_id"]
+
+
+def test_ordinary_refresh_rejects_incomplete_citation_projection_before_inference(assistant, monkeypatch):
+    from vks_api.interactive_ai import InteractiveAssistant
+
+    from tests.interactive.test_reassociation_preview import bindings
+
+    (web, _, _, pid, aid, grant, _, _, _), body, calls = assistant
+    body["context"]["page_title"] = "新增校验"
+    body["context"]["section_title"] = "收费项"
+    url = root(pid) + "/assist"
+    model = ai_gateway.request_model
+
+    def seed(cfg, request):
+        answer = model(cfg, request)
+        refs = [row["revision_id"] for row in calls[-1]["chapters"][:2]]
+        assert len(refs) == 2
+        content = answer["output"][0]["content"][0]
+        content["text"] = json.dumps({**json.loads(content["text"]), "section_revision_ids": refs})
+        return answer
+
+    monkeypatch.setattr(ai_gateway, "request_model", seed)
+    seeded = web.post(url, json=body, headers=_headers(grant, 0, "seed"))
+    assert seeded.is_success and seeded.json()["data"]["saved"], (seeded.text, len(calls[0]["chapters"]))
+    [old] = bindings(web, pid, aid, grant)
+    binding = InteractiveAssistant._binding
+
+    def incomplete(*args, **kwargs):
+        row = binding(*args, **kwargs)
+        assert len(row["sections"]) == 2
+        return {**row, "sections": row["sections"][:1]}
+
+    monkeypatch.setattr(InteractiveAssistant, "_binding", incomplete)
+    failed = web.post(url, json={**body, "refresh": True}, headers=_headers(grant, 0, "incomplete"))
+    assert failed.status_code == 422 and len(calls) == 1, failed.text
+    assert bindings(web, pid, aid, grant)[0]["point_revision_id"] == old["point_revision_id"]

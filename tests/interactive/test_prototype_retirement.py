@@ -126,6 +126,7 @@ def test_retirement_and_restore_from_studio(materials, tmp_path, monkeypatch):
         page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.locator(".watch-task > button.watch-row").first.click()
         page.get_by_text("已归档 1 个失效入口", exact=True).click()
         dialog = page.get_by_role("dialog")
         expect(dialog.get_by_text("/ · #ship")).to_be_visible()

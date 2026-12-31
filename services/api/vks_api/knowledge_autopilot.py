@@ -369,6 +369,7 @@ def continue_when_idle(s, run, checkpoint):
     # failures across them so they cannot reset the bounded retry pass.
     tried = checkpoint.get("prototype_tried", source.inputs_json.get("prototype_tried", []))
     failures = checkpoint.get("prototype_failures", source.inputs_json.get("prototype_failures", {}))
+    attempts = checkpoint.get("renewal_attempts", source.inputs_json.get("renewal_attempts", {}))
     analysis = s.get(Analysis, run.analysis_set_id)
     if checkpoint.get("covered_version", analysis.selection_version) != analysis.selection_version:
         return
@@ -398,6 +399,7 @@ def continue_when_idle(s, run, checkpoint):
                 "refresh_sources": checkpoint.get("refresh_sources", False),
                 "policy_version": policy.row_version,
                 **({"prototype_first": True} if checkpoint.get("prototype_first") else {}),
+                **({"renewal_attempts": {k: v for k, v in attempts.items() if k in tried}} if attempts and tried else {}),
                 **({"prototype_failures": {key: code for key, code in failures.items() if key in tried}}
                    if failures and tried else {}),
                 **({"prototype_tried": tried} if tried and (checkpoint.get("prototype_first") or "prototype_tried" in checkpoint) else {}),

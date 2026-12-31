@@ -1,6 +1,7 @@
 """Saved prototype explanations and durable batches that fill missing ones."""
 
 import json
+import re
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
@@ -98,9 +99,122 @@ def readable_capabilities(service, s, actor, pid):
     }
 
 
+def move_lecture_gap(answer, limits):
+    """Keep one explicitly labelled final uncertainty in the non-evidence field."""
+    from markdown_it import MarkdownIt
+
+    text = answer["explanation"].rstrip()
+    body, separator, last = text.rpartition("\n")
+    if not separator or not body.rstrip(" \t\r").endswith("\n") or not body.strip():
+        return
+    match = re.fullmatch(r"\*\*(?:资料缺口|未证实事项)：\*\*[ \t]*(.+)", last)
+    if not match or len(last) > limits["items"]["maxLength"] or len(answer["unknowns"]) >= limits["maxItems"]:
+        return
+    if re.search(r"[\[\]`<>]", last):
+        return
+    # Do not strip a section, fenced example, list, or quoted content.
+    final = MarkdownIt("commonmark").parse(text)[-3:]
+    if not final or final[0].type != "paragraph_open" or final[0].level or final[1].content != last:
+        return
+    clauses = [s.strip() for s in re.split("[。！？；;!?]", match[1]) if s.strip()]
+    if not clauses or not all(re.search(
+        r"未(?:得到|提供|说明|明确|证实|给出|确认|展示|披露|记录|涵盖)|无法(?:确认|核实|判断|确定|证明)|"
+        r"^(?:不要|不可|不能)仅凭", clause
+    ) for clause in clauses):
+        return
+    answer["unknowns"].append(last)
+    answer["explanation"] = body.rstrip()
+
+
+def lecture_citations(text, chosen):
+    """Prose citations per paragraph, or nothing if any source is misnumbered."""
+    from markdown_it import MarkdownIt
+
+    from .association_lineage import heading
+
+    if not chosen or len(set(chosen)) != len(chosen):
+        return []
+    expected = {str(i) for i in range(1, len(chosen) + 1)}
+    labels = {"参考", "引用", "来源", "依据", "参考资料", "参考文献", "引用清单", "参考来源", "引用来源", "引用依据", "来源清单"}
+    paragraphs = []
+    previous_end = previous_list = hidden = None
+    lists = []
+    blocks = MarkdownIt("commonmark").parse(text)
+    for i, block in enumerate(blocks):
+        if block.type in {"bullet_list_open", "ordered_list_open"}:
+            lists.append(i)
+        elif block.type in {"bullet_list_close", "ordered_list_close"}:
+            lists.pop()
+        if block.type != "inline":
+            continue
+        # Work from original tokens so that stripping a heading or definition
+        # cannot turn a link, code sample or destination into a citation.
+        lines = [""]
+        markers = [[]]
+        linked = False
+        for token in block.children or []:
+            if token.type in {"link_open", "link_close"}:
+                linked = token.type == "link_open"
+            elif token.type in {"softbreak", "hardbreak"}:
+                lines.append("")
+                markers.append([])
+            elif token.type == "text" and not linked:
+                # Do not reconstruct a marker by joining text across code or links.
+                numbers = re.findall(r"\[([0-9]+)\]", token.content)
+                if set(numbers) - expected:
+                    return []
+                markers[-1].extend(numbers)
+                lines[-1] += token.content
+        if blocks[i - 1].type == "heading_open":
+            level = int(blocks[i - 1].tag[1:])
+            if hidden is not None and level <= hidden:
+                hidden = None
+            if hidden is None and heading(lines[0].strip(" ：:")) in labels:
+                hidden = level
+            continue
+        current_list = lists[0] if lists else None
+        # A list or quote can interrupt a paragraph without a blank line.
+        # Only consecutive items in the very same list may share a citation.
+        new_unit = not (current_list is not None and previous_list == current_list and previous_end == block.map[0])
+        for line, numbers in zip(lines, markers, strict=True):
+            line = line.strip()
+            if heading(line.rstrip("：:")) in labels:
+                hidden = 6
+                continue
+            prose = re.sub(r"\[\d+\]", "", line).strip(" ：:。")
+            if not line or prose in labels or not re.search(r"[^\W\d_]", prose):
+                continue
+            if hidden is not None:
+                # Reference entries cannot cover missing prose citations, and
+                # a reference heading must not conceal an unsupported claim.
+                if not numbers:
+                    return []
+                continue
+            if re.match(r"\[\d+\]", line) or re.split("[：:]", line, 1)[0].strip() in labels:
+                # A prefixed marker is not support for a following assertion.
+                # Never skip the whole line and accept the rest of the answer.
+                return []
+            if new_unit:
+                paragraphs.append([])
+                new_unit = False
+            previous_end, previous_list = block.map[1], current_list
+            paragraphs[-1].extend(numbers)
+    # Adjacent list items can form one operation. A separate paragraph
+    # cannot borrow that operation's source, even when all IDs occur somewhere.
+    if not all(paragraphs) or {n for group in paragraphs for n in group} != expected:
+        return []
+    return paragraphs
+
+
 def store_bound_explanation(service, s, actor, pid, item, data, *, checked_sections=None):
     """Persist validated text for this exact control and its original sources."""
     service.require(s, actor, pid, "knowledge:edit")
+    # Also guard immutable explanation carry-over after source migrations.
+    # Invalid historical data stays intact, without being cloned to new revisions.
+    if data.get("confidence", 1) < 0.7 or not set(data["section_ids"]) <= set(item["section_ids"]) or not lecture_citations(
+        data["explanation"], data["section_ids"]
+    ):
+        return False
     caps = readable_capabilities(service, s, actor, pid)
     if saved_explanations(service, s, pid, [item], caps):
         return False

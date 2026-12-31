@@ -23,7 +23,7 @@ from sqlalchemy.orm import Mapped, defer, mapped_column
 from .ai_gateway import ModelPolicy
 from .association_limits import GLOBAL_REQUEST_LIMIT, request_concurrency
 from .interactive import DOMTarget, InteractiveBinding, InteractiveKnowledgeService
-from .interactive_ai import AssistanceInput, InteractiveAssistant
+from .interactive_ai import AssistanceInput, InteractiveAssistant, binding_stamp
 from .materials import ROOT, MaterialService, StudioWorkspace, roots
 from .models import Analysis, Artifact, Base, Entity, Job, Revision, Selection, now
 from .prototype_contracts import PrototypeEnvelope
@@ -848,6 +848,7 @@ def run_batch(service, jid, *, preserve_processed=False):
         # Model inputs can span megabytes. Only mutable execution fences and the
         # current authorization snapshot are needed at each checkpoint.
         from types import SimpleNamespace
+
         from .inference_pipeline import READ_SESSION, WRITE_SESSION
 
         writer = WRITE_SESSION.get() or READ_SESSION.get()
@@ -1078,10 +1079,11 @@ def run_batch(service, jid, *, preserve_processed=False):
         generation = artifact.metadata_json.get("interactive_generation", {})
         _config, chapters, _corpus, request_key, *_ = assistant.prepare(actor, pid, form, session=s)
         allowed = {c["revision_id"] for c in chapters}
-        if generation.get("request_key") != request_key or not set(generation.get("input_revision_ids", [])) <= allowed:
+        inputs = set(generation.get("input_revision_ids", []))
+        if generation.get("request_key") != request_key or not inputs <= allowed:
             return None
         sections = [c["revision_id"] for c in bound["sections"]]
-        if not sections or not set(sections) <= allowed:
+        if not sections or sections != point.metadata_json.get("citation_revision_ids") or not set(sections) <= inputs:
             return None
         return {
             "title": bound["title"],
@@ -1089,7 +1091,14 @@ def run_batch(service, jid, *, preserve_processed=False):
             "sections": sections,
             "generation": deepcopy(generation),
             "canonical_item": source,
+            "stamp": binding_stamp(bound),
         }
+
+    def require_reuse(actor, inferred, session):
+        snapshot = reusable(actor, inferred["canonical_item"], session)
+        if snapshot is None or snapshot["stamp"] != inferred["stamp"]:
+            raise DomainError("VKS_VERSION_CONFLICT", "同组操作的依据已变化，跳过本项", 412,
+                              details={"reason_code": "target_changed"})
 
     def process_group(group):
         inferred = None
@@ -1113,7 +1122,8 @@ def run_batch(service, jid, *, preserve_processed=False):
             lookup = AssistanceInput(
                 analysis_set_id=payload["analysis_set_id"], package_id=item["package_id"], target=item["target"]
             )
-            def current_state():
+
+            def current_state(lookup=lookup):
                 with assistant.links.reader.reading.db() as s:
                     actor = validate(s)
                     current = assistant._binding(actor, pid, lookup, session=s)
@@ -1133,21 +1143,25 @@ def run_batch(service, jid, *, preserve_processed=False):
                 status, message = "reused", "复用当前有效关联"
             elif not current and payload["mode"] == "changed":
                 status, message = "skipped", "本次仅分析已有变更项，未关联控件留待补齐"
+            elif current and current.get("origin") == "manual":
+                # A model-generated section list cannot safely be attached
+                # to an unchanged human-authored article.
+                status, message = "insufficient", "人工关联的依据已变化，保留原文和引用"
             if status is None:
+                # Equivalent row operations can share the first generation
+                # only for new links. An existing link has an independent
+                # immutable baseline, citation order and target proof.
+                if current:
+                    inferred = None
                 form = AssistanceInput(
                     analysis_set_id=payload["analysis_set_id"],
                     package_id=item["package_id"],
                     target=item["target"],
                     context=item["context"],
-                    refresh=attempt == 1,
+                    refresh=attempt == 1 or bool(current and current["validity_status"] != "valid"),
                 )
                 try:
-                    # A row inserted or edited manually during inference is not overwritten.
-                    before_manual = (
-                        current["point_revision_id"] if current and current.get("origin") == "manual" else None
-                    )
-
-                    def guard(session, actor=actor, form=form, before_manual=before_manual):
+                    def guard(session, actor=actor, form=form, before=current):
                         validate(session)
                         # Manual edits are checked again under the actual write
                         # transaction. Before send only the shared job scope is
@@ -1157,29 +1171,21 @@ def run_batch(service, jid, *, preserve_processed=False):
                         if WRITE_SESSION.get() is None and session.info.get("vks_read_batch"):
                             return
                         latest = assistant._binding(actor, pid, form, session=session)
-                        if latest and latest.get("origin") == "manual" and latest["point_revision_id"] != before_manual:
-                            raise DomainError("VKS_STATE_CONFLICT", "人工说明已更新，保留当前人工内容", 409)
+                        if binding_stamp(latest) != binding_stamp(before):
+                            raise DomainError("VKS_VERSION_CONFLICT", "关联已更新，保留当前内容", 412,
+                                              details={"reason_code": "target_changed"})
 
                     if inferred and inferred.get("failure"):
                         status, message = inferred["status"], inferred["failure"]
                         retryable, error_code = inferred.get("retryable", False), inferred.get("error_code")
                     elif inferred is None:
-                        answer = assistant.run(
-                            actor, pid, form, migrate_manual=bool(before_manual), validate_scope=guard
-                        )
-                        if answer["saved"] and len(group) > 1:
+                        answer = assistant.run(actor, pid, form, validate_scope=guard)
+                        if not current and answer["saved"] and len(group) > 1:
                             with assistant.links.reader.reading.db() as s:
                                 validate(s)
-                                saved = assistant._binding(actor, pid, form, session=s)
-                                point = s.get(Revision, saved["point_revision_id"])
-                                art = s.get(Artifact, point.artifact_id)
-                                inferred = {
-                                    "title": answer["title"],
-                                    "summary": answer["explanation"],
-                                    "sections": [c["revision_id"] for c in answer["sections"]],
-                                    "generation": deepcopy(art.metadata_json["interactive_generation"]),
-                                    "canonical_item": item,
-                                }
+                                # Read body, citations and generation from one revision,
+                                # even if another request has already refreshed it.
+                                inferred = reusable(actor, item, s)
                         status, message = (
                             ("linked", "关联已保存")
                             if answer["saved"]
@@ -1189,34 +1195,20 @@ def run_batch(service, jid, *, preserve_processed=False):
                             inferred = {"failure": message, "status": status}
                     else:
                         with assistant.links.reader.reading.db() as s:
-                            if reusable(actor, inferred["canonical_item"], s) is None:
-                                raise DomainError("VKS_STATE_CONFLICT", "复用依据或模型设置已变化，请重试 AI", 409)
+                            require_reuse(actor, inferred, s)
                             alias_key = assistant.prepare(actor, pid, form, session=s)[3]
                         generation = {
                             **inferred["generation"],
                             "request_key": alias_key,
                             "batch_operation_reuse": group[0],
                         }
-                        manual = bool(current and current.get("origin") == "manual")
-                        generation["origin"] = "manual" if manual else "model"
+                        generation["origin"] = "model"
                         alias = InteractiveBinding(
                             analysis_set_id=payload["analysis_set_id"],
                             package_id=form.package_id,
                             target=form.target,
-                            point={
-                                "title": current["title"] if manual else inferred["title"],
-                                "summary": current["summary"] if manual else inferred["summary"],
-                            },
+                            point={"title": inferred["title"], "summary": inferred["summary"]},
                             section_revision_ids=inferred["sections"],
-                            **(
-                                {
-                                    "binding_id": current["id"],
-                                    "binding_version": current["binding_version"],
-                                    "point_revision_id": current["point_revision_id"],
-                                }
-                                if current
-                                else {}
-                            ),
                         )
                         assistant.links.save(
                             actor,
@@ -1225,22 +1217,28 @@ def run_batch(service, jid, *, preserve_processed=False):
                             None,
                             "batch." + jid + "." + key[:24],
                             generation=generation,
-                            validate=lambda session, _a, _c, guard=guard, actor=actor, form=form, alias_key=alias_key, canonical_item=inferred["canonical_item"]: (
+                            validate=lambda session, _a, _c, guard=guard, actor=actor, form=form, alias_key=alias_key, inferred=inferred: (
                                 guard(session),
                                 assistant._unchanged(actor, pid, form, alias_key, None, session),
-                                reusable(actor, canonical_item, session)
-                                or (_ for _ in ()).throw(
-                                    DomainError("VKS_STATE_CONFLICT", "复用依据已变化，请重试 AI", 409)
-                                ),
+                                require_reuse(actor, inferred, session),
                             ),
                         )
                         status, message = "linked", "复用同表格操作的已核对依据，关联已保存"
                 except DomainError as error:
-                    if error.code in {"VKS_FORBIDDEN", "VKS_UNAUTHENTICATED", "VKS_VERSION_CONFLICT", "VKS_CANCELLED"}:
-                        raise
-                    status, message = "failed", error.message
-                    retryable, error_code = error.retryable, error.code
-                    inferred = {"failure": message, "status": status, "retryable": retryable, "error_code": error_code}
+                    if error.code == "VKS_VERSION_CONFLICT" and error.details.get("reason_code") == "target_changed":
+                        # A local edit must not abort unrelated controls. Global
+                        # cancellation, scope and permission changes still stop us.
+                        with assistant.links.reader.reading.db() as s:
+                            validate(s)
+                        status, message, inferred = "skipped", error.message, None
+                    else:
+                        if error.code in {"VKS_FORBIDDEN", "VKS_UNAUTHENTICATED", "VKS_VERSION_CONFLICT", "VKS_CANCELLED"}:
+                            raise
+                        status, message = "failed", error.message
+                        retryable, error_code = error.retryable, error.code
+                        inferred = {"failure": message, "status": status, "retryable": retryable, "error_code": error_code}
+                if current:
+                    inferred = None
             outcome = {
                 "id": key,
                 "label": item["target"]["label"],
@@ -1331,16 +1329,18 @@ def run_batch(service, jid, *, preserve_processed=False):
         from .inference_pipeline import InferencePipeline
 
         capacity = request_concurrency(lanes)
-        with InferencePipeline(capacity, service=service, scope=(pid, payload["analysis_set_id"], jid)) as pipeline:
-            with ThreadPoolExecutor(max_workers=pipeline.workers, thread_name_prefix="vks-associate") as pool:
-                futures = [pool.submit(copy_context().run, process_cohort, group) for group in cohorts]
-                try:
-                    for future in as_completed(futures):
-                        future.result()
-                except BaseException:
-                    for future in futures:
-                        future.cancel()
-                    raise
+        with (
+            InferencePipeline(capacity, service=service, scope=(pid, payload["analysis_set_id"], jid)) as pipeline,
+            ThreadPoolExecutor(max_workers=pipeline.workers, thread_name_prefix="vks-associate") as pool,
+        ):
+            futures = [pool.submit(copy_context().run, process_cohort, group) for group in cohorts]
+            try:
+                for future in as_completed(futures):
+                    future.result()
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
     output = result()
     # Recover transient failures asynchronously through the existing durable
     # outbox. No original input/checkpoint is reset, no successful item repeats,

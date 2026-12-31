@@ -41,6 +41,8 @@ def retry_with_proof(item, reasons):
     # Reprobe only content failures. A new source/policy version starts a new
     # sweep. Never use the evidence pass to repeat an ambiguous transport call.
     reason = reasons.get(item["id"])
+    if item.get("validity_status") == "stale":
+        return reason in ("LOW_CONFIDENCE", "NO_DIRECT_ANSWER", "MISSING_EVIDENCE")
     return reason in (None, "LOW_CONFIDENCE", "NO_DIRECT_ANSWER", "VKS_INVALID_EVIDENCE",
                       "BINDING_NOT_CONFIRMED", "EXPLANATION_NOT_SAVED")
 
@@ -144,28 +146,14 @@ def related_sources(service, s, actor, pid, aid, groups, valid, tried):
 
 def renew_preview(engine, actor, pid, form, validate, executor, key, deferred):
     """One separately budgeted correction for a known omission, never replay a transport failure."""
-    try:
-        result = engine.reassociate(actor, pid, form, validate_scope=validate, preview=True)
-    except DomainError as error:
-        if error.code != "VKS_INVALID_EVIDENCE" or error.details.get("reason_code") != "missing_citations" or deferred:
-            raise
-        positions = "、".join(map(str, error.details["positions"]))
-        correction = f"上次缺少 citation_plan 中第 {positions} 项的正文标注。核对这些来源，分别写明它们支持的条件、范围和结果。"
-    else:
-        from .association_text import DETAIL_LOSS_PREFIX
+    def claim_correction(numbers):
+        fingerprint = sha(canonical([key, numbers, "supplement"]))
+        return not deferred and executor._claim_model("prototype.citations." + key, fingerprint) is True
 
-        if (deferred or result.get("can_confirm") or not any(
-            note.startswith(DETAIL_LOSS_PREFIX) for note in result.get("unknowns", [])
-        )):
-            return result
-        # Never forward a local warning containing data from a withheld baseline.
-        correction = "逐节核对当前资料，完整写出全部适用规则、公式编码、计算表、示例和例外。逐行检查不得遗漏。"
-
-    followup = form.model_copy(update={"instruction": form.instruction + "\n" + correction})
-    fingerprint = sha(canonical([key, followup.instruction]))
-    if executor._claim_model("prototype.citations." + key, fingerprint) is not True:
-        raise DomainError("VKS_INVALID_EVIDENCE", "本批核对额度已用完，原关联保留")
-    return engine.reassociate(actor, pid, followup, validate_scope=validate, preview=True)
+    form._claim_correction = claim_correction
+    # The validator owns the only local correction. A later sweep can
+    # expand insufficient evidence but may never replay the same plan.
+    return engine.reassociate(actor, pid, form, validate_scope=validate, preview=True)
 
 
 def wave(items, renewing, width):
@@ -204,6 +192,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if pending_migration(s, pid, aid):
             return False
         validate(s)
+        # Capture the source fence in the same snapshot as the work list,
+        # before a concurrent foreground save can advance the draft.
+        baseline = draft_stamp(s, aid)
         rows = [b for b in engine.links.bindings(
             actor, pid, aid, session=s, metadata_only=True,
         ) if not b["excluded"]]
@@ -226,6 +217,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         event = s.get(KnowledgeOriginEvent, run.event_id)
         tried = event.inputs_json.get("prototype_tried", [])
         reasons = event.inputs_json.get("prototype_failures", {})
+        attempts = event.inputs_json.get("renewal_attempts", {})
         open_bindings = len(stale)
         blocked = [b for b in stale if tried.count(b["id"]) == 1]
         stale = [b for b in stale if b["id"] not in tried]
@@ -242,7 +234,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 return False
             unresolved = [b for b in deferred_explanations(valid, saved, tried) if eligible(s, b)]
             unresolved.extend(b for b in blocked if eligible(s, b))
-            unresolved = [item for item in unresolved if retry_with_proof(item, reasons)]
+            unresolved = [item for item in unresolved if retry_with_proof(item, reasons)
+                          and not attempts.get(item["id"], {}).get("corrected")]
             verified = available(service, s, actor, pid, aid, unresolved)
             candidates = [
                 b for b in unresolved if marker(b) in verified
@@ -289,8 +282,6 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 work.append((item, ref, additions.get(item["id"], []), evidence_id, caption, independent))
             group = [plan[0] for plan in work]
             width = min(width, len(work))
-            if any(renewing(b) for b in group):
-                baseline = draft_stamp(s, aid)
 
     def defer():
         # Release the worker rather than waiting inside a DB transaction or
@@ -339,9 +330,14 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         if executor._claim_model("prototype." + key, key) is not True:
             return False
 
+        form = None
         usage = []
 
         def account(state, *, accepted=False):
+            if reassociating and form and form._receipts:
+                # Store alongside the existing transaction, never expose
+                # individual usage IDs through event inputs or projections.
+                state["renewal_calls"] = {**state.get("renewal_calls", {}), key: form._receipts}
             # Only provider-reported tokens, including rejected replies. Local
             # checks, cached results and uncertain reservations are not usage.
             if usage:
@@ -373,6 +369,11 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                     # Only a locally rejected baseline may release this claim.
                     state["model_calls"] -= 1
                     state["evaluation_calls"] = {**state["evaluation_calls"], "prototype." + key: "not_sent"}
+                if reassociating and form and form._evidence:
+                    state["renewal_attempts"] = {
+                        **state.get("renewal_attempts", attempts),
+                        item["id"]: {"binding": key, "sources": list(form._evidence), "corrected": form._corrected},
+                    }
                 state["prototype_failures"] = {
                     **state.get("prototype_failures", reasons), item["id"]: code,
                 }
@@ -402,6 +403,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                     point_revision_id=item["point_revision_id"],
                 )
                 form._maintenance = True
+                prior = attempts.get(item["id"], {})
+                if deferred:
+                    if prior.get("binding") != key or not prior.get("sources"):
+                        return reject("VKS_EVIDENCE_STALE", local=True)
+                    form._previous_evidence = tuple(prior["sources"])
+                form._verified_entry = evidence_id if not extra else None
                 form._maintenance_usage = usage
                 # A stale source can only be rebuilt from current, authorized evidence.
                 # Use the same revision fences as interactive confirmation, including
@@ -455,6 +462,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                         break
                 expected = version
         except DomainError as error:
+            if error.code == "VKS_VERSION_CONFLICT" and error.details.get("reason_code") == "target_changed":
+                # Reject the superseded target only. Never absorb a changed source,
+                # cancelled run, policy change or migration.
+                with executor.reader.db() as s:
+                    validate(s)
+                return reject(error.code)
             if error.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_UNAUTHENTICATED"}:
                 raise
             if error.code == "VKS_FORBIDDEN":
@@ -475,8 +488,14 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 executor._change(backoff)
                 executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
                 return False
-            return reject(error.code, local=error.details.get("reason") == "unresolved_baseline")
+            reason = error.details.get("reason_code")
+            if reason in {"source_conflict", "source_order", "missing_citations"}:
+                return reject({"source_conflict": "SOURCE_CONFLICT", "source_order": "SOURCE_ORDER",
+                               "missing_citations": "MISSING_CITATIONS"}[reason])
+            return reject(error.code, local=error.details.get("reason") in {"unresolved_baseline", "unchanged_evidence"})
         if not done:
+            if reassociating and form._refusal:
+                return reject(form._refusal)
             reason = "NO_DIRECT_ANSWER"
             if result.get("sections"):
                 if result["confidence"] < 0.7:

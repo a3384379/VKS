@@ -88,7 +88,7 @@ def test_generation_stages_on_existing_bindings(assistant, monkeypatch, full_acc
     def model(config, payload):
         start = monotonic()
         chapters = json.loads(payload["input"][1]["content"])["chapters"]
-        output = test_assistant.response(chapters[0]["revision_id"])
+        output = test_assistant.response(chapters[0]["revision_id"], explanation="检查当前范围。[1]")
         sleep(0.010)
         calls.append((start, monotonic()))
         return output
