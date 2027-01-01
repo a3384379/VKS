@@ -255,7 +255,10 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
             or event.inputs_json.get("policy_version", rule.row_version) != rule.row_version
         ):
             return None
-        if event.kind == "watch_catchup" and (blocked := event.inputs_json.get("model_restored")):
+        if event.kind == "watch_catchup" and (
+            blocked := (event.inputs_json.get("model_restored") or event.inputs_json.get("reference_recovery")
+                        or event.inputs_json.get("enrichment_catchup"))
+        ):
             latest = s.scalar(select(KnowledgeMaintenanceRun.id).where(
                 KnowledgeMaintenanceRun.rule_id == rule.id, KnowledgeMaintenanceRun.rule_version == rule.row_version
             ).order_by(KnowledgeMaintenanceRun.created_at.desc(), KnowledgeMaintenanceRun.id.desc()).limit(1))
@@ -337,14 +340,37 @@ def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
         checkpoint_json={
             "batch": previous.checkpoint_json.get("batch", 1) + 1,
             "related_sections": previous.checkpoint_json.get("related_sections", []),
+            **({"pending_graph": {**previous.checkpoint_json["graph_remainder"],
+                                  "next_offset": previous.checkpoint_json.get("next_offset", 0),
+                                  "pending_review": previous.checkpoint_json.get("pending_review", False)}}
+               if previous.checkpoint_json.get("graph_remainder") else {}),
+            **({"reference_choices": previous.checkpoint_json["reference_choices"]}
+               if previous.checkpoint_json.get("reference_choices") else {}),
             "totals": previous.checkpoint_json.get("totals", {}),
             "attention": previous.checkpoint_json.get("attention", False),
             "prototype_attention": previous.checkpoint_json.get("prototype_attention", False),
+            "waiting_for_model": previous.checkpoint_json.get("waiting_for_model", False),
             "pending_snapshot": previous.checkpoint_json.get("pending_snapshot", False),
             "prototype_checked_version": previous.checkpoint_json.get("prototype_checked_version"),
         } if previous else {},
     )
     if previous:
+        prior_state = previous.checkpoint_json
+        if event.inputs_json.get("prototype_first") and (
+            prior_state.get("next_offset") or prior_state.get("pending_review")
+        ):
+            # Keep the incoming page separate from the executor's outgoing
+            # cursor. Reaching discovery replaces it, even at the last page.
+            run.checkpoint_json["resume_graph"] = {
+                "next_offset": prior_state.get("next_offset", 0),
+                "pending_review": prior_state.get("pending_review", False),
+            }
+        if retry := previous.checkpoint_json.get("reference_retry"):
+            # Keep a proven unsent reference separate from intervening prototype work.
+            if event.inputs_json.get("references_first"):
+                run.checkpoint_json.update(retry)
+            else:
+                run.checkpoint_json["reference_retry"] = retry
         prior = s.get(Job, previous.job_id)
         if prior and prior.updated_at:
             interval = datetime.fromisoformat(now()) - datetime.fromisoformat(prior.updated_at)
@@ -421,10 +447,12 @@ def _resume_model(service, s, rule, latest, prior, version):
     digest = sha(canonical(["model_restored", rule.id, rule.row_version, latest.id, version]))
     if s.scalar(select(KnowledgeOriginEvent.id).where(KnowledgeOriginEvent.input_sha256 == digest).limit(1)):
         return
+    scoped = s.get(KnowledgeOriginEvent, latest.event_id).inputs_json.get("enrichment")
     s.add(KnowledgeOriginEvent(
         id=uid(), actor_id=rule.owner_id, project_id=rule.project_id, analysis_set_id=latest.analysis_set_id,
         kind="watch_catchup", processed=False, input_sha256=digest,
         inputs_json={"watch": rule.id, "selection_version": version, "model_restored": latest.id,
+                     **({"enrichment": scoped, "prototype_only": True} if scoped else {}),
                      "policy_version": rule.row_version, "refresh_sources": latest.checkpoint_json.get("refresh_sources", False)},
     ))
 
@@ -453,19 +481,29 @@ def reconcile_watches(service, s):
             continue
         seen = latest.checkpoint_json.get("covered_version", prior.input_json["expected_selection_version"])
         version = analysis.selection_version
-        if version == seen and prior.state == "succeeded" and latest.checkpoint_json.get("waiting_for_model"):
+        if (version == seen and prior.state == "succeeded" and latest.checkpoint_json.get("waiting_for_model")
+                and not latest.checkpoint_json.get("continuation")):
             if not pending_migration(s, rule.project_id, aid):
                 _resume_model(service, s, rule, latest, prior, version)
             continue
+        checkpoint = latest.checkpoint_json
+        # Older workers stopped on the combined dependency limit after
+        # recording choices but before preparing a single change set.
+        recover = (
+            checkpoint.get("state") == "waiting_input" and checkpoint.get("reference_choices")
+            and not checkpoint.get("change_set_id")
+            and (checkpoint.get("steps") or [{}])[-1].get("code") == "VKS_LIMIT_EXCEEDED"
+        )
         if (version == seen and prior.state == "succeeded"
-                and "references_checked" not in latest.checkpoint_json.get("totals", {})
+                and (recover or "references_checked" not in checkpoint.get("totals", {}))
                 and not latest.checkpoint_json.get("continuation")):
             # An existing enabled watch may have finished before reference
             # maintenance was available. Schedule once without requiring an edit.
             from .document_reference_suggestions import SUPPORTED
             from .models import DocumentReferenceIndex as Index
 
-            digest = sha(canonical(["reference_catchup", rule.id, rule.row_version, version]))
+            reason = "reference_recovery" if recover else "reference_catchup"
+            digest = sha(canonical([reason, rule.id, rule.row_version, version]))
             if (not pending_migration(s, rule.project_id, aid)
                     and not s.scalar(select(KnowledgeOriginEvent.id).where(
                         KnowledgeOriginEvent.input_sha256 == digest).limit(1))
@@ -475,9 +513,15 @@ def reconcile_watches(service, s):
                 s.add(KnowledgeOriginEvent(
                     id=uid(), actor_id=rule.owner_id, project_id=rule.project_id, analysis_set_id=aid,
                     kind="watch_catchup", processed=False, input_sha256=digest,
-                    inputs_json={"watch": rule.id, "selection_version": version, "policy_version": rule.row_version},
+                    inputs_json={"watch": rule.id, "selection_version": version, "policy_version": rule.row_version,
+                                 **({"reference_recovery": latest.id} if recover else {})},
                 ))
-            continue
+                continue
+        if (version == seen and prior.state == "succeeded" and not checkpoint.get("continuation")
+                and not checkpoint.get("enrichment_version") and not recover):
+            from .knowledge_enrichment import catch_up
+
+            catch_up(service, s, rule, latest, prior, version)
         if version <= seen or pending_migration(s, rule.project_id, aid):
             continue
         # Never turn a permission-filtered event or a self-write into a fresh trigger.

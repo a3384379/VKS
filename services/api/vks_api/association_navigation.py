@@ -171,11 +171,16 @@ def unchanged_sequence(prior, current, item):
             if arrow[1] not in actors or arrow[2] not in actors:
                 return False
             messages += 1
-        elif line.startswith("alt "):
-            alternatives.append(messages)
-        elif line.startswith("else ") and alternatives and messages > alternatives[-1]:
-            alternatives[-1] = messages
-        elif line == "end" and alternatives and messages > alternatives[-1]:
+        elif branch := re.fullmatch(r"(alt|opt) +\S.*", line):
+            alternatives.append((branch[1], messages))
+        elif (re.fullmatch(r"else +\S.*", line) and alternatives
+              and alternatives[-1][0] == "alt" and messages > alternatives[-1][1]):
+            alternatives[-1] = ("alt", messages)
+        elif note := re.fullmatch(r"Note over (\w+)(?:, *(\w+))?: *\S.*", line):
+            # Notes are annotations, never an interaction or a branch body.
+            if not messages or note[1] not in actors or (note[2] and note[2] not in actors):
+                return False
+        elif line == "end" and alternatives and messages > alternatives[-1][1]:
             alternatives.pop()
         else:
             return False

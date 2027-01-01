@@ -252,6 +252,7 @@ export function BindingsManager<T extends ManagedBinding>({
         section_title: "",
         nearby_labels: [],
       },
+      enrich: binding.validity_status === "valid" && binding.origin === "model",
       binding_id: binding.id,
       binding_version: binding.binding_version,
       point_revision_id: binding.point_revision_id,

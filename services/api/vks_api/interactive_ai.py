@@ -83,6 +83,7 @@ class PreparedInference:
     lecture_key: str | None = None
     overlap_response: dict | None = None
     recovery: tuple | None = None
+    increment: object = None
 
 
 class ControlContext(Input):
@@ -106,6 +107,8 @@ class AssistanceInput(Input):
 
 class ReassociationInput(AssistanceInput):
     _overlap: dict | None = PrivateAttr(default=None)
+    _enrich: bool = PrivateAttr(default=False)
+    enrich: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     _automatic_update: bool = PrivateAttr(default=False)
     _maintenance: bool = PrivateAttr(default=False)
     _claim_correction: object = PrivateAttr(default=None)
@@ -143,6 +146,7 @@ class ReassociationInput(AssistanceInput):
         return {
             "instruction": self.instruction,
             "additional_section_revision_ids": self.additional_section_revision_ids,
+            **({"enrich": True} if self.enrich else {}),
             "reassociation_basis": [
                 self.binding_id, self.binding_version, self.point_revision_id, self.base_preview_id,
             ],
@@ -220,6 +224,7 @@ class ReassociationSource(Input):
 
 
 class ReassociationOutput(AssistanceOutput):
+    enrichment: Literal["added", "unchanged"] | None = Field(default=None, exclude_if=lambda v: v is None)
     revision_context: list[ReassociationSource] = Field(default_factory=list, exclude_if=lambda v: not v)
     preview_id: Ref | None = None
     can_confirm: bool = False
@@ -1085,10 +1090,18 @@ class InteractiveAssistant:
 
                     if repaired := repair_existing(self, actor, pid, form, validate_scope):
                         return repaired
-                return self._run(
+                result = self._run(
                     actor, pid, form, validate_scope=validate_scope, preview=preview,
                     record_preview=record_preview, persist_bound=persist_bound,
                 )
+                if (live and form.enrich and form.batch_id and not record_preview
+                        and result.get("enrichment") == "unchanged"):
+                    from .reassociation_batches import record_retry
+
+                    with self.service.db() as s:
+                        self._reassociation_guard(s, actor, pid, form)
+                        record_retry(s, form, None)
+                return result
         finally:
             if live:
                 phase(self.service, form, None)
@@ -1137,6 +1150,8 @@ class InteractiveAssistant:
             draft(s, self.service, actor, pid, form.analysis_set_id)
         if form.base_preview_id:
             prior = self._read_reassociation_preview(s, actor, pid, form.base_preview_id)
+            if prior["generation"].get("increment"):
+                failure("VKS_INVALID_EVIDENCE", "请基于已保存的原稿重新完善，增量预览不能作为改写底稿", 422)
             for field in (
                 "analysis_set_id",
                 "package_id",
@@ -1177,6 +1192,7 @@ class InteractiveAssistant:
                 "binding_version",
                 "point_revision_id",
                 "additional_section_revision_ids",
+                "enrich",
             ):
                 if form.model_dump().get(field) != entry["form"].get(
                     field, [] if field == "additional_section_revision_ids" else None
@@ -1314,6 +1330,10 @@ class InteractiveAssistant:
                     "input_revision_provenance": provenance,
                 },
             )
+            if form.enrich and form.batch_id and not record_preview:
+                from .reassociation_batches import record_retry
+
+                return record_retry(s, form, artifact.id)
             return record_preview(s, artifact.id) if record_preview else artifact.id
 
     def _read_reassociation_preview(self, s, actor, pid, preview_id):
@@ -1411,6 +1431,21 @@ class InteractiveAssistant:
             result = dict(stored["result"])
             baseline = self._preview_baseline(s, actor, pid, stored)
             form = ReassociationInput.model_validate(stored["form"])
+            if stored["generation"].get("increment"):
+                from .association_increment import recheck
+
+                current = self._binding(actor, pid, form, session=s)
+                if current and current["point_revision_id"] != form.point_revision_id:
+                    point = s.get(Revision, current["point_revision_id"])
+                    art = s.get(Artifact, point.artifact_id)
+                    if (not current["excluded"] and current["validity_status"] == "valid"
+                            and current["id"] == form.binding_id and current["summary"] == result["explanation"]
+                            and current["title"] == result["title"]
+                            and art.metadata_json.get("interactive_generation", {}).get("preview_id") == preview_id):
+                        return {**result, "preview_id": preview_id, "can_confirm": False, "saved": True}
+                current = self._reassociation_guard(s, actor, pid, form)
+                state = self._unchanged(actor, pid, form, stored["request_key"], None, s)
+                recheck(self, s, actor, pid, form, current, state, stored["generation"], result)
             result = self._compare_controls(s, actor, pid, form, result)
             warning = reassociation_detail_loss(
                 retention_baseline(form, (baseline or {}).get("explanation", "")), result["explanation"], form.instruction
@@ -1460,6 +1495,11 @@ class InteractiveAssistant:
             # saved receipt after someone has replaced or excluded its result.
             for preview_id, form, value in forms:
                 if not previous:
+                    if batch_id and form.enrich:
+                        job = s.get(Job, batch_id, with_for_update=True)
+                        outcome = job.result_json.get("items", {}).get(form.item_id, {}) if job else {}
+                        if outcome.get("status") != "generated" or outcome.get("preview_id") != preview_id:
+                            failure("VKS_VERSION_CONFLICT", "批次已重新核对，请使用最新结果", 412)
                     # Validate all baselines before the first write. Each save
                     # also rechecks permissions, target and full request key.
                     if (value["result"]["selection_version"] != analysis.selection_version
@@ -1504,7 +1544,15 @@ class InteractiveAssistant:
 
                             if has_rules(baseline_text):
                                 failure("VKS_INVALID_EVIDENCE", "旧预览未逐项核对原稿规则，请重新生成")
-                        if value["generation"].get("citation_recovery"):
+                        if value["generation"].get("increment"):
+                            order = [r["revision_id"] for r in output["sections"]]
+                            receipt = value["generation"]["increment"]
+                            if (edit or output.get("enrichment") != "added" or value.get("source_order") != order
+                                    or receipt["order"] != order or receipt["digest"] != sha(point.summary)
+                                    or not baseline or point.title != baseline["title"]
+                                    or not point.summary.startswith(baseline_text + "\n\n")):
+                                failure("VKS_INVALID_EVIDENCE", "完善只能保留原稿并追加已核实的段落")
+                        elif value["generation"].get("citation_recovery"):
                             from .association_recovery import check_copy
 
                             order = [r["revision_id"] for r in output["sections"]]
@@ -1568,7 +1616,7 @@ class InteractiveAssistant:
                             current = self._reassociation_guard(active, actor, pid, form)
                             state = self._unchanged(actor, pid, form, key, None, active)
                             require_drafts(self.service, active, actor, pid, state[0], draft_inputs(active, stored))
-                            recheck(self, active, actor, pid, form, current, state, generation)
+                            recheck(self, active, actor, pid, form, current, state, generation, stored["result"])
                             checked = True
 
                         result = self.links.save(
@@ -1586,6 +1634,10 @@ class InteractiveAssistant:
                         # Replayed individual writes skip their mutation callback.
                         if not checked:
                             validate(s, analysis, None)
+                        if value["generation"].get("increment"):
+                            from .knowledge_enrichment import mark_saved
+
+                            mark_saved(self, s, actor, pid, form.analysis_set_id, result["binding_id"])
                         bindings.append(result["binding_id"])
                     return {
                         "saved": True,
@@ -1720,6 +1772,12 @@ class InteractiveAssistant:
                     self._reassociation_guard(session, actor, pid, form)
                     if guided else self._binding(actor, pid, form, session=session)
                 )
+                if guided and (form._enrich or (preview and form.enrich and current
+                                               and current["validity_status"] == "valid")):
+                    from .association_increment import inspect
+
+                    check = inspect(self, session, actor, pid, form, current, prepared)
+                    return prepared, current, check, draft_stamp(session, form.analysis_set_id)
                 ordinary = type(form) is AssistanceInput and form.refresh and prepared[5]
                 plan = None
                 if ((guided or ordinary) and current and not current["excluded"] and current["origin"] == "model"
@@ -1777,6 +1835,10 @@ class InteractiveAssistant:
         )
         if not isinstance(initial, tuple):
             return initial
+        if len(initial) == 4:
+            from .association_increment import prepare
+
+            return prepare(self, actor, pid, form, *initial, pipeline)
         prepared, current, stamp, plan, proposal = initial
         if proposal:
             from .association_recovery_review import prepare_review
@@ -2526,7 +2588,7 @@ class InteractiveAssistant:
 
             batch = CURRENT_BATCH.get()
             batched = (
-                batch is not None and not prepared.recovery and batch.actor == actor and batch.pid == pid
+                batch is not None and not prepared.recovery and not prepared.increment and batch.actor == actor and batch.pid == pid
                 and not question and not explaining
             )
 
@@ -2548,6 +2610,12 @@ class InteractiveAssistant:
                 with self.links.reader.reading.db() as session:
                     state = self._unchanged(actor, pid, form, key, None, session)
                     guarded = check_scope(session)
+                    if prepared.increment:
+                        from .association_increment import inspect
+
+                        fresh = inspect(self, session, actor, pid, form, guarded, state)
+                        if fresh.fingerprint() != prepared.increment.fingerprint():
+                            failure("VKS_VERSION_CONFLICT", "原稿或候选来源已经变化，请重新检查", 412)
                     if prepared.recovery:
                         from .association_rebind import current_plan
                         from .association_recovery import recover
@@ -2617,6 +2685,19 @@ class InteractiveAssistant:
             input_tokens, output_tokens = it, ot
             if form._maintenance_usage is not None and not reused_response:
                 form._maintenance_usage.append((it, ot))
+
+            if prepared.increment:
+                from .association_increment import finish as finish_increment
+
+                def complete_increment():
+                    return finish_increment(self, actor, pid, form, prepared, response, validate_scope,
+                                            record_preview, preview, (it, ot))
+
+                return pipeline.complete(
+                    complete_increment, revision_ids=[r["revision_id"] for r in candidates] + [current["point_revision_id"]],
+                    analysis_set_id=form.analysis_set_id, usage_id=None if reused_response else usage_id,
+                    binding=(pid, form.package_id, form.target),
+                ) if pipeline else complete_increment()
 
             if prepared.recovery:
                 from .association_decisions import publish

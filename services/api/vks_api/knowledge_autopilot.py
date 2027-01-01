@@ -78,7 +78,20 @@ def task_totals(cp, pending, *, live=True):
     return totals
 
 
-def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False, grouped=False, task_id=None):
+def check_enrichment(service, actor, pid, aid, *, expected_version, key, binding_ids=None, module_only=False):
+    """Queue a one-shot pass through the watch, leaving its subscription unchanged."""
+    from .knowledge_maintenance_contracts import AutopilotCommand
+
+    ids = None if binding_ids is None else sorted(set(map(str, binding_ids)))
+    if ids is not None and not 1 <= len(ids) <= 10000:
+        raise DomainError("VKS_INVALID_INPUT", "请指定 1 至 10000 条关联", 422)
+    form = AutopilotCommand(operation="check", analysis_set_id=aid, expected_version=expected_version)
+    return control(service, actor, pid, aid, form, key, compact=True,
+                   enrichment={"binding_ids": ids, "module_only": module_only})
+
+
+def control(service, actor, pid, aid, form=None, key=None, *, before=None, compact=False, grouped=False, task_id=None,
+            enrichment=None):
     from .graph_read_facts import read_facts
     from .knowledge_maintenance import prefetch_runs
 
@@ -108,6 +121,17 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
                     raise DomainError("VKS_VERSION_CONFLICT", "请等待当前维护任务结束后撤回", 409)
                 restore(service, s, actor, analysis, run, form.expected_selection_version)
                 return {"id": rid}
+            if enrichment:
+                from .interactive import InteractiveKnowledgeService
+                from .reassociation_batches import pending_migration
+
+                if (pending_migration(s, pid, aid)
+                        or policy and (active(s, policy, analysis.selection_version) or pending_batch(s, policy, analysis))):
+                    raise DomainError("VKS_VERSION_CONFLICT", "请等待当前维护或迁移任务结束", 409)
+                if ids := enrichment.get("binding_ids"):
+                    visible = InteractiveKnowledgeService(service).bindings(actor, pid, aid, session=s, metadata_only=True)
+                    if set(ids) - {b["id"] for b in visible if not b["excluded"]}:
+                        raise _missing()
             if policy is None:
                 policy = Policy(id=rid, project_id=pid, owner_id=actor.id, trigger=AUTO, enabled=False)
             if form.operation == "pause":
@@ -155,20 +179,31 @@ def control(service, actor, pid, aid, form=None, key=None, *, before=None, compa
                     kind="manual",
                     processed=True,
                     input_sha256=sha(canonical([aid, key, actor.id])),
-                    inputs_json={"selection_version": analysis.selection_version},
+                    inputs_json={"selection_version": analysis.selection_version,
+                                 **({"enrichment": enrichment, "prototype_only": True} if enrichment else {})},
                 )
                 s.add(event)
                 s.flush()
-                _enqueue(service, s, actor, policy, analysis, event, manual=True)
+                queued = _enqueue(service, s, actor, policy, analysis, event, manual=True)
+                if enrichment:
+                    if not queued:
+                        raise _missing()
+                    return {"id": rid, "run_id": queued.id}
             return {"id": rid}
 
         if form:
-            service.idem(s, actor, pid, "knowledge.autopilot", key, form.model_dump(mode="json"), change)
+            request = form.model_dump(mode="json")
+            if enrichment:
+                request["enrichment"] = enrichment
+            receipt = service.idem(s, actor, pid, "knowledge.autopilot", key, request, change)
         recent = []
         statement = select(Run).where(
             Run.rule_id == rid, Run.project_id == pid, Run.owner_id == actor.id, Run.analysis_set_id == aid,
         )
-        if task_id:
+        if form and enrichment:
+            # Resolve retries to the original job, not a later check or batch.
+            statement = statement.where(Run.id == receipt["run_id"])
+        elif task_id:
             root = s.scalar(statement.where(Run.id == task_id, Run.parent_run_id.is_(None)))
             if root is None:
                 raise _missing()
@@ -305,7 +340,10 @@ def next_window(run, inputs, checkpoint, version):
     """Yield between batches, backing off only on actual contention or failure."""
     cursor = sha(canonical([
         version, checkpoint.get("next_offset"), checkpoint.get("after_document"),
-        checkpoint.get("prototype_first"), checkpoint.get("prototype_tried"), checkpoint.get("reference_cursor"),
+        checkpoint.get("prototype_checked_version"), checkpoint.get("reference_cursor"),
+        checkpoint.get("prototype_first") or bool(checkpoint.get("reference_cursor")),
+        checkpoint.get("prototype_tried", inputs.get("prototype_tried")) or [],
+        checkpoint.get("totals", {}).get("enrichment_checked", 0),
     ]))
     wrote = checkpoint.get("release_id") or checkpoint.get("new_revision_ids") or any(
         step["state"] == "completed" and step["action"] in {
@@ -320,7 +358,12 @@ def next_window(run, inputs, checkpoint, version):
         checkpoint["steps"] = [*checkpoint.get("steps", []), {
             "action": "maintenance", "state": "waiting_input", "code": "NO_PROGRESS",
         }]
-        return None
+        if not checkpoint.pop("reference_cursor", None):
+            return None
+        # Park a stuck reference page, never an unrelated sweep. A fresh
+        # continuation with no reference cursor cannot replay that page.
+        checkpoint["prototype_first"] = True
+        stalled = 0
     delay = checkpoint.get("retry_delay") or 15 * checkpoint.get("retry_attempt", 0) or 1
     budget = {"task_calls": inputs.get("task_calls", 0) + checkpoint.get("model_calls", 0),
               "cursor": cursor, "stalled": stalled}
@@ -342,6 +385,28 @@ def next_window(run, inputs, checkpoint, version):
     return delay, budget
 
 
+def _resume_sweep(inputs, checkpoint):
+    if not checkpoint.get("prototype_first"):
+        return
+    if "batch_start" not in checkpoint:
+        # The prototype batch yielded before discovery. An empty document
+        # cursor is the start of the document pass, not a request for graphs.
+        if "after_document" in inputs:
+            checkpoint.setdefault("after_document", inputs["after_document"])
+        if pending := checkpoint.get("pending_graph"):
+            checkpoint["graph_remainder"] = pending
+        if resume := checkpoint.get("resume_graph"):
+            checkpoint.update(resume)
+    elif ("after_document" not in checkpoint and not checkpoint.get("next_offset")
+          and not checkpoint.get("graph_remainder") and not checkpoint.get("pending_review")
+          and ("after_document" in inputs or any(
+              step["action"] in {"document_question", "review_statement"} for step in checkpoint.get("steps", [])
+          ))):
+        # The last document can itself supply new prototype evidence. Run
+        # that pass without replaying either the consumed page or graph zero.
+        checkpoint["prototype_only"] = True
+
+
 def continue_when_idle(s, run, checkpoint):
     """Advance a finite sweep after a quiet interval, never from our own edits."""
     from .service import future
@@ -349,12 +414,20 @@ def continue_when_idle(s, run, checkpoint):
     policy = s.get(Policy, run.rule_id)
     source = s.get(KnowledgeOriginEvent, run.event_id)
     checkpoint["task_calls"] = source.inputs_json.get("task_calls", 0) + checkpoint.get("model_calls", 0)
-    once = source.kind == "manual" or source.inputs_json.get("once", False)
+    inputs = source.inputs_json
+    once = source.kind == "manual" or inputs.get("once", False)
+    _resume_sweep(inputs, checkpoint)
+    # Alternate bounded batches. A prototype batch borrows the reference
+    # cursor without consuming it, even when it only sealed a pending save.
+    prototype_turn = inputs.get("reference_cursor") and not inputs.get("references_first")
+    if prototype_turn:
+        checkpoint["reference_cursor"] = inputs["reference_cursor"]
     if (
         (not policy.enabled and not once)
         or (
             not checkpoint.get("next_offset")
             and not checkpoint.get("reference_cursor")
+            and not checkpoint.get("graph_remainder")
             and not checkpoint.get("pending_review")
             and "after_document" not in checkpoint
             and not checkpoint.get("prototype_first")
@@ -363,13 +436,17 @@ def continue_when_idle(s, run, checkpoint):
         or checkpoint.get("continuation")
     ):
         return
-    if any(step.get("code") == "VKS_MODEL_NOT_CONFIGURED" for step in checkpoint.get("steps", [])):
+    # Reference matching can wait for credentials while deterministic
+    # prototype repairs are still making progress.
+    if (any(step.get("code") == "VKS_MODEL_NOT_CONFIGURED" for step in checkpoint.get("steps", []))
+            and not (checkpoint.get("prototype_first") and checkpoint.get("pending_snapshot"))):
         return
     # Citation and evidence batches have no new model attempt. Keep prior
     # failures across them so they cannot reset the bounded retry pass.
-    tried = checkpoint.get("prototype_tried", source.inputs_json.get("prototype_tried", []))
-    failures = checkpoint.get("prototype_failures", source.inputs_json.get("prototype_failures", {}))
-    attempts = checkpoint.get("renewal_attempts", source.inputs_json.get("renewal_attempts", {}))
+    tried = checkpoint.get("prototype_tried", inputs.get("prototype_tried", inputs.get("prototype_history", [])))
+    failures = checkpoint.get("prototype_failures", inputs.get("prototype_failures", {}))
+    attempts = checkpoint.get("renewal_attempts", inputs.get("renewal_attempts", {}))
+    signatures = checkpoint.get("prototype_inputs", inputs.get("prototype_inputs", {}))
     analysis = s.get(Analysis, run.analysis_set_id)
     if checkpoint.get("covered_version", analysis.selection_version) != analysis.selection_version:
         return
@@ -377,6 +454,18 @@ def continue_when_idle(s, run, checkpoint):
     if not window_plan:
         return
     delay, budget = window_plan
+    references = {}
+    if cursor := checkpoint.get("reference_cursor"):
+        references = {"reference_cursor": cursor, "prototype_first": True}
+        # Keep a bounded model retry on the same lane. Switching stages
+        # would reset the retry count and could resubmit indefinitely.
+        if (prototype_turn and not checkpoint.get("retry_attempt") and not checkpoint.get("preview_busy")
+                or checkpoint.get("prototype_checked_version") == analysis.selection_version):
+            references["references_first"] = True
+    # prototype_tried is also a phase marker for older events. Keep the
+    # history separately while paging graphs and documents.
+    active_prototypes = references or checkpoint.get("prototype_first") or "prototype_tried" in checkpoint
+    history_key = "prototype_tried" if active_prototypes else "prototype_history"
     event_id = uid()
     checkpoint["continuation"] = event_id
     s.add(
@@ -393,16 +482,20 @@ def continue_when_idle(s, run, checkpoint):
                 "selection_version": analysis.selection_version,
                 **budget,
                 "previous_run": run.id,
-                **({"references_first": True, "prototype_first": True} if checkpoint.get("reference_cursor") else {}),
+                **({"enrichment": inputs["enrichment"]} if inputs.get("enrichment") else {}),
+                **references,
+                **({"prototype_only": True} if checkpoint.get("prototype_only") or inputs.get("prototype_only") else {}),
                 "once": bool(once and not policy.enabled),
                 "retry_attempt": checkpoint.get("retry_attempt", 0),
-                "refresh_sources": checkpoint.get("refresh_sources", False),
+                "refresh_sources": checkpoint.get("refresh_sources", inputs.get("refresh_sources", False)
+                                                  or source.kind in {"source_imported", "documents_changed"}),
                 "policy_version": policy.row_version,
                 **({"prototype_first": True} if checkpoint.get("prototype_first") else {}),
                 **({"renewal_attempts": {k: v for k, v in attempts.items() if k in tried}} if attempts and tried else {}),
                 **({"prototype_failures": {key: code for key, code in failures.items() if key in tried}}
                    if failures and tried else {}),
-                **({"prototype_tried": tried} if tried and (checkpoint.get("prototype_first") or "prototype_tried" in checkpoint) else {}),
+                **({"prototype_inputs": {k: v for k, v in signatures.items() if k in tried}} if signatures and tried else {}),
+                **({history_key: tried} if tried else {}),
                 **({"after_document": checkpoint["after_document"]} if "after_document" in checkpoint else {}),
             },
         )

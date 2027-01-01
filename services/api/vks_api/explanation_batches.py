@@ -91,6 +91,7 @@ class Lecture:
     status: str
     candidate: dict | None = None
     gaps: tuple = ()
+    verified_inputs: bool = False
 
 
 def source_role(row):
@@ -131,6 +132,10 @@ def _assess(artifact, data, revisions):
     if len(set(chosen)) != len(chosen):
         return blocked
 
+    # Distinguish intact historical bytes with citation gaps from an
+    # invalid receipt. Neither establishes that the lecture is reusable.
+    blocked.verified_inputs = True
+
     def valid(answer):
         groups = lecture_citations(answer["explanation"], chosen)
         if not groups or "supplement" not in roles:
@@ -143,18 +148,20 @@ def _assess(artifact, data, revisions):
                 == [str(i + 1) for i in range(len(chosen))])
 
     if valid(data):
-        return Lecture(artifact.id, data, "reusable")
+        if meta.get("preserved_status"):
+            return Lecture(artifact.id, data, "gap")
+        return Lecture(artifact.id, data, "reusable", verified_inputs=True)
     candidate = {**data, "unknowns": list(data.get("unknowns", []))}
     move_lecture_gap(candidate, SCHEMA["properties"]["unknowns"])
     if candidate["explanation"] != data["explanation"] and valid(candidate):
-        return Lecture(artifact.id, data, "local", candidate)
+        return Lecture(artifact.id, data, "local", candidate, verified_inputs=True)
     groups, gaps = inspect_lecture(candidate["explanation"], chosen)
     if not gaps or len(gaps) > 8 or len(chosen) > 3:
         return blocked
     covered = {n for group in groups for n in group}
     if len(chosen) - len(covered) > len(gaps):
         return blocked
-    return Lecture(artifact.id, data, "pending", candidate, tuple(gaps))
+    return Lecture(artifact.id, data, "pending", candidate, tuple(gaps), verified_inputs=True)
 
 
 def assess_explanations(service, s, pid, bindings, caps, *, unordered=False, cutoff=None, reserved=None):

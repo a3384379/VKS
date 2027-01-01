@@ -416,7 +416,7 @@ class Lineage:
         return any(item["changed"] for item in self.context)
 
 
-def resolve_lineage(service, s, actor, analysis, current, selection, authorized, *, allow_source=False):
+def resolve_lineage(service, s, actor, analysis, current, selection, authorized, *, allow_source=False, pinned=False):
     """One ordered plan for preparation and write-time validation. Preserve N:M positions."""
     pid = analysis.project_id
     binding = s.get(Relation, current["id"])
@@ -432,7 +432,7 @@ def resolve_lineage(service, s, actor, analysis, current, selection, authorized,
     anchor = action.metadata_json["interactive_anchor"]
     if current["target"] != anchor["target"] or current["package_id"] != anchor["package_id"]:
         blocked("source_invalid")
-    diagrams = [] if binding.validity_status == "stale" else None
+    diagrams = [] if pinned or binding.validity_status == "stale" else None
     context = current_context(service, s, actor, pid, roles.direct, selection, authorized,
                               analysis=analysis, diagrams=diagrams)
     if list(dict.fromkeys(r["position"] for r in context)) != list(range(1, len(roles.direct) + 1)):

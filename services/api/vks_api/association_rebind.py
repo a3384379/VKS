@@ -184,7 +184,11 @@ def current_plan(engine, s, actor, pid, form, current, state):
     return plan, selection, authorized
 
 
-def recheck(engine, s, actor, pid, form, current, state, generation):
+def recheck(engine, s, actor, pid, form, current, state, generation, output=None):
+    if generation.get("increment"):
+        from .association_increment import recheck as verify_increment
+
+        return verify_increment(engine, s, actor, pid, form, current, state, generation, output)
     if not current or current["origin"] != "model":
         return
     plan, selection, authorized = current_plan(engine, s, actor, pid, form, current, state)
