@@ -470,7 +470,9 @@ def test_graph_memory_relief_only_drops_recoverable_index(materials):
     key = "large"
     entry = StoredLiterals([bytes(4 * 1024 * 1024)], []), SimpleNamespace(segment_keys=["shard"])
     service._search_assistant = SimpleNamespace(lock=Lock(), keyword_indexes={key: entry})
-    cache.put("keywords-v6", key, b"header")
+    from vks_api.knowledge_search import KEYWORD_ARCHIVE
+
+    cache.put(KEYWORD_ARCHIVE, key, b"header")
     release_large_keyword_index(service)
     assert service._search_assistant.keyword_indexes[key] is entry
     cache.put("bm25-v4", "shard", b"index")

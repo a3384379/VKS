@@ -2289,6 +2289,7 @@ export default function Workspace({
           package_id: p.id,
           target: selected.target,
           context: selected.context,
+          enrich: current?.validity_status === "valid" && current.origin === "model",
           binding_id: current?.id,
           binding_version: current?.binding_version,
           point_revision_id: current?.point_revision_id,

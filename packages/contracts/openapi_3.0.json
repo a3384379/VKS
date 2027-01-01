@@ -9551,7 +9551,8 @@
               "failed",
               "insufficient",
               "generated",
-              "pending"
+              "pending",
+              "unchanged"
             ],
             "title": "Status",
             "default": "all"
@@ -9565,6 +9566,16 @@
             "type": "array",
             "maxItems": 10000,
             "title": "Excluded Item Ids"
+          },
+          "unchanged_item_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 10000,
+            "title": "Unchanged Item Ids"
           },
           "insufficient_item_ids": {
             "items": {
@@ -22688,6 +22699,11 @@
             "title": "Refresh",
             "default": true
           },
+          "enrich": {
+            "type": "boolean",
+            "title": "Enrich",
+            "default": false
+          },
           "instruction": {
             "type": "string",
             "maxLength": 4000,
@@ -22872,6 +22888,21 @@
             "type": "array",
             "maxItems": 4,
             "title": "Suggested Questions"
+          },
+          "enrichment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "added",
+                  "unchanged"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enrichment"
           },
           "revision_context": {
             "items": {

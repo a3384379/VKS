@@ -12,6 +12,14 @@ export function assistantProblem(error: unknown): AssistantProblem {
   if (error instanceof ApiError) {
     if (error.code === "VKS_MODEL_NOT_CONFIGURED") return { message, setup: "model" };
     if (error.code === "VKS_CHATGPT_RECONNECT") return { message, setup: "codex" };
+    if (error.code === "VKS_EVIDENCE_STALE" && error.details && typeof error.details === "object" && "reason_code" in error.details) {
+      if (error.details.reason_code === "grouped_citations")
+        return { message: "原稿中一个编号对应多个章节，暂不自动追加，已保留原稿和全部引用。" };
+      if (error.details.reason_code === "lecture_pending")
+        return { message: "原讲解仍需核验证据，已保留原稿、引用和讲解。" };
+      if (error.details.reason_code === "draft_restricted")
+        return { message: "当前模型无权读取原稿，已保留原关联。" };
+    }
     const ruleGap = readRuleGap(error.details);
     if (ruleGap) return { message, ruleGap };
   }

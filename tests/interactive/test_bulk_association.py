@@ -487,10 +487,21 @@ def test_refresh_requires_independent_grounding_for_existing_rows(materials, mon
     assert len(calls) == 6
     before = {b["id"]: b for b in links.bindings(owner, pid, aid)}
     assert len(before) == 7
-    if mode == "changed":
-        with service.db() as s:
-            for rid in before:
-                s.get(Relation, rid).validity_status = "stale"
+    if mode == "all":
+        # These legacy responses do not number their citations. A valid
+        # status alone does not prove that the original can be extended.
+        assert all("[1]" not in b["summary"] for b in before.values())
+        calls.clear()
+        job = enqueue(manager, owner, pid, aid, mode=mode)
+        service.process_job(job["id"])
+        result = service.get_job(owner, job["id"])["result"]
+        assert result["failed"] == 7 and result["saved"] == result["reused"] == 0
+        assert all("保留原稿" in issue["message"] for issue in result["issues"])
+        assert not calls and before == {b["id"]: b for b in links.bindings(owner, pid, aid)}
+    # Both modes must still independently ground a repair of stale content.
+    with service.db() as s:
+        for rid in before:
+            s.get(Relation, rid).validity_status = "stale"
     calls.clear()
 
     def ungrounded(config, payload):
@@ -567,6 +578,11 @@ def test_local_refresh_conflict_does_not_stop_other_targets(materials, monkeypat
     manager = BulkAssociationService(service)
     first = enqueue(manager, owner, pid, aid)
     service.process_job(first["id"])
+    # A real repair still invokes the model and can race a concurrent edit.
+    # An unchanged valid target has no additional evidence in this fixture.
+    with service.db() as s:
+        for item in InteractiveKnowledgeService(service).bindings(owner, pid, aid, session=s):
+            s.get(Relation, item["id"]).validity_status = "stale"
     original = InteractiveAssistant.run
     changed = False
 

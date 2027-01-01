@@ -102,3 +102,53 @@ def equivalence_key(fact):
         (label, _cell(label, value))
         for label, value in zip(labels, cells, strict=True)
     ))
+
+
+# A statement of insufficiency and the list of *necessary* inputs form one
+# rule, even when the author uses a semicolon between them. The broad detector
+# is only for grouping. Recognition for paraphrases is deliberately narrower.
+INSUFFICIENT = re.compile(r"(?:单独|仅凭|仅靠)[^,，。;；]{0,40}(?:不能|无法|不会|不足以)|(?:不能|无法|不会)单独")
+_PREREQUISITE = re.compile(r"^(?:还|仍|同时|另外|并)?(?:须|需(?!求|知)|必须|务必|要求|应当)")
+_HEAD = re.compile(
+    r"(?:(?:单独|仅凭|仅靠)([一-龥]{2,32}?)(?:不能|无法|不会|不足以)|"
+    r"([一-龥]{2,32}?)(?:不能|无法|不会)单独)([一-龥]{2,32})"
+)
+_INPUTS = re.compile(
+    r"(仍|还)?(?:必须|须|务必)(同时)?(有|具有|具备|找到|提供|包含|提交|核对|满足)([一-龥、]{5,220})"
+)
+_LOGIC = re.compile(
+    r"不|未|无|非|免|或|且|并|例外|除|任|只|仅|均|都|全部|至少|至多|若|如果|则|之前|之后|"
+    r"方可|才|可选|可能|可以|必须|须|还需|仍需|同时|先后|依次|之一|任意|每个|任一|等$"
+)
+
+
+def attached_requirement(previous, text):
+    return bool(_PREREQUISITE.match(text) and INSUFFICIENT.search(previous))
+
+
+def prerequisite_key(text):
+    """Proof for one plain two-part assertion. Do not infer synonyms or actors."""
+    # Preserve the entire negative predicate, including actor, action, timing,
+    # directness and modality. A reordered verb or a changed object is not proof.
+    pair = re.fullmatch(r"(?:因此[,，])?([一-龥]{6,72})[,，;；]([一-龥、]{6,240})。?", text)
+    if not pair or not (head := _HEAD.fullmatch(pair[1])) or not (inputs := _INPUTS.fullmatch(pair[2])):
+        return None
+    subject, action = head[1] or head[2], head[3]
+    more, simultaneous, verb, fields = inputs.groups()
+    # Require one explicit final conjunction and preserve order and count.
+    ends = re.split(r"以及|及|和|与", fields)
+    if len(ends) != 2 or "、" in ends[1]:
+        return None
+    items = [*ends[0].split("、"), ends[1]]
+    if any(_LOGIC.search(s) for s in (subject, action, *items)):
+        return None
+    if not all(2 <= len(s) <= 24 for s in items) or len(items) > 10:
+        return None
+    conditions = tuple(re.sub(r"^(有效|适用)的(?=.{2})", r"\1", s) for s in items)
+    if len(set(conditions)) != len(conditions):
+        return None
+    # Do not infer simultaneous performance, or treat possession as proof of
+    # a separate operation such as finding or checking the same inputs.
+    if verb in {"有", "具有"}:
+        verb = "具备"
+    return (subject, action), (text.startswith("因此"), pair[1], more, simultaneous, verb, conditions)

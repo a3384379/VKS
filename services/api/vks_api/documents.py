@@ -31,6 +31,8 @@ from .models import (
 )
 from .object_store import INLINE_LIMIT
 
+MAX_DRAFT_BYTES = 1_000_000
+
 
 def digest(value):
     return sha256(value if isinstance(value, bytes) else value.encode()).hexdigest()
@@ -679,7 +681,7 @@ class DocumentService:
         markdown = payload.get("markdown")
         if markdown is None:
             markdown = old.content
-        if len(markdown.encode()) > 1_000_000:
+        if len(markdown.encode()) > MAX_DRAFT_BYTES:
             fail("VKS_LIMIT_EXCEEDED", "文档草稿超过大小限制", 413)
         previous = self._sections(s, document, old, analysis.id)
         previous_source = _document(s, document, old, previous)

@@ -1044,7 +1044,11 @@ def run_batch(service, jid, *, preserve_processed=False):
                         result(),
                     )
 
-    if payload.get("needs_model", True) and len(completed) < len(items) and assistant.rag.store.settings(pid).enabled:
+    # Enrichment ranks only verified siblings in the cited documents. A
+    # pure refresh should not pay for indexing unrelated document changes.
+    needs_index = any(item.get("state", "pending") == "pending" and key not in completed
+                      for key, item in items.items())
+    if payload.get("needs_model", True) and needs_index and assistant.rag.store.settings(pid).enabled:
         with service.db() as s:
             actor = validate(s)
             s.get(Job, jid).stage = "DOCUMENT_INDEX"
@@ -1179,6 +1183,15 @@ def run_batch(service, jid, *, preserve_processed=False):
                         status, message = inferred["status"], inferred["failure"]
                         retryable, error_code = inferred.get("retryable", False), inferred.get("error_code")
                     elif inferred is None:
+                        if current and current["validity_status"] == "valid" and payload["mode"] == "all":
+                            from .interactive_ai import ReassociationInput
+
+                            form = ReassociationInput(
+                                **form.model_dump(exclude={"mode", "refresh"}), mode="documents", enrich=True,
+                                binding_id=current["id"], binding_version=current["binding_version"],
+                                point_revision_id=current["point_revision_id"],
+                            )
+                            form._enrich = True
                         answer = assistant.run(actor, pid, form, validate_scope=guard)
                         if not current and answer["saved"] and len(group) > 1:
                             with assistant.links.reader.reading.db() as s:
@@ -1191,7 +1204,9 @@ def run_batch(service, jid, *, preserve_processed=False):
                             if answer["saved"]
                             else ("insufficient", "文档依据不足或结果未保存")
                         )
-                        if not answer["saved"]:
+                        if answer.get("enrichment") == "unchanged":
+                            status, message = "reused", "没有可核实的新增内容，已保留原稿"
+                        elif not answer["saved"]:
                             inferred = {"failure": message, "status": status}
                     else:
                         with assistant.links.reader.reading.db() as s:
@@ -1270,7 +1285,7 @@ def run_batch(service, jid, *, preserve_processed=False):
         # Keep original per-target inference as the production default; local
         # preparation and independent network requests still run concurrently.
         cohorts = [[group] for groups in pages.values() for group in groups]
-        if cohorts and payload.get("needs_model", True):
+        if cohorts and needs_index and payload.get("needs_model", True):
             # Populate immutable facts before worker contention can make several
             # cold preparations race. This advisory read never calls a model;
             # normal per-target checks still decide whether inference is needed.

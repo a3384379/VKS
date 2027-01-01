@@ -554,3 +554,21 @@ def test_automatic_refresh_only_shortcuts_proven_refusal(schedule, case, monkeyp
         )
     assert bool(loads) == (case != "unverified")
     assert engine.links.bindings(actor, pid, aid) == before
+
+
+def test_prototype_proof_does_not_enter_document_search_or_evidence(schedule):
+    from vks_api.knowledge_evidence import EvidenceCollect, collect_evidence
+
+    engine, actor, pid, aid, _, _, _, rid, proof = schedule
+    service = engine.service
+    request = EvidenceCollect(analysis_set_id=aid, question="换班")
+    for _ in range(2):  # Cold and reused keyword indexes.
+        hits = service.search(actor, pid, {"analysis_set_id": aid, "query": "换班", "retrieval_mode": "keyword",
+                                           "kinds": ["document", "section"], "limit": 20})
+        ids = {h["entity"]["entity_revision_id"] for h in hits}
+        assert rid in ids and proof not in ids
+        pack = collect_evidence(service, actor, pid, request.model_dump(mode="json", exclude_none=True))
+        assert rid in {item["source"].get("section_revision_id") for item in pack["items"]}
+        assert all(item["source"].get("section_revision_id") != proof for item in pack["items"])
+    item, = engine.links.bindings(actor, pid, aid)
+    assert [r["revision_id"] for r in item["sections"]] == [rid, proof]

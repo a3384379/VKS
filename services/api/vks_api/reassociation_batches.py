@@ -35,6 +35,9 @@ MIGRATION_BLOCKED = "当前草稿正在迁移资料引用。可在资料管理�
 
 
 BLOCKED = {
+    "grouped_citations": "原稿中一个编号对应多个章节，暂不自动追加，已保留原稿和全部引用。",
+    "lecture_pending": "原讲解仍需核验证据，已保留原稿、引用和讲解。",
+    "draft_restricted": "当前模型无权读取原稿，已保留原关联。",
     "unverified_rule": "原稿中的条件、例外或计算规则尚未逐项核实，已保留原稿。",
     "citation_mismatch": "原引用顺序或数量不一致，已保留原关联。",
     "supplement_invalid": "附加的原型证据无法核实，已保留原关联。",
@@ -49,6 +52,8 @@ BLOCKED = {
 
 
 def preview_outcome(answer, refusal=None):
+    if answer.get("enrichment") == "unchanged":
+        return {"status": "unchanged", "preview_id": None}
     if answer.get("can_confirm") and answer.get("preview_id"):
         return {"status": "generated", "preview_id": answer["preview_id"]}
     outcome = {"status": "insufficient", "preview_id": None}
@@ -103,13 +108,27 @@ class BatchResultQuery(Input):
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=50, ge=1, le=200)
     q: str = Field(default="", max_length=200)
-    status: Literal["all", "needs_attention", "failed", "insufficient", "generated", "pending"] = "all"
+    status: Literal["all", "needs_attention", "failed", "insufficient", "generated", "pending", "unchanged"] = "all"
     excluded_item_ids: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(
+        default_factory=list, max_length=10000
+    )
+    unchanged_item_ids: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(
         default_factory=list, max_length=10000
     )
     insufficient_item_ids: list[Annotated[str, Field(min_length=1, max_length=160)]] = Field(
         default_factory=list, max_length=10000
     )
+
+
+def record_retry(s, form, preview_id):
+    """Persist the newest incremental decision, including a verified no-op."""
+    job = s.scalar(select(Job).where(Job.id == form.batch_id).with_for_update().execution_options(populate_existing=True))
+    if not job or job.state not in TERMINAL:
+        raise DomainError("VKS_STATE_CONFLICT", "请等待本次预览完成再重试", 409)
+    status = "generated" if preview_id else "unchanged"
+    outcomes = {**job.result_json.get("items", {}), form.item_id: {"status": status, "preview_id": preview_id}}
+    job.result_json = {**job.result_json, "items": outcomes, "processed": len(outcomes)}
+    return preview_id
 
 
 def _preview_engine(service):
@@ -443,6 +462,7 @@ class ReassociationBatchService:
                         package_id=row["package_id"],
                         target=row["target"],
                         context=row["context"],
+                        enrich=row["state"] == "linked",
                     )
                     for row in inventory
                     if row["state"] != "excluded"
@@ -592,6 +612,7 @@ class ReassociationBatchService:
                 else:
                     failure_message = "批量预览生成失败，请重新生成。"
             excluded = set(filters.excluded_item_ids) if filters else set()
+            unchanged = set(filters.unchanged_item_ids) if filters else set()
             insufficient = set(filters.insufficient_item_ids) if filters else set()
             status_filter = filters.status if filters else "all"
             needle = filters.q.strip().casefold() if filters else ""
@@ -603,13 +624,16 @@ class ReassociationBatchService:
                 if identity in excluded:
                     continue
                 outcome = outcomes.get(identity, {})
-                preview_id = newest.get(identity) or outcome.get("preview_id")
-                if identity in insufficient:
+                preview_id = (outcome.get("preview_id") if item["form"].get("enrich")
+                              else newest.get(identity) or outcome.get("preview_id"))
+                if identity in unchanged or outcome.get("status") == "unchanged":
+                    preview_id, status = None, "unchanged"
+                elif identity in insufficient:
                     preview_id, status = None, "insufficient"
                 else:
                     status = "generated" if preview_id else outcome.get("status", "pending")
                 counts[status] += 1
-                needs_attention = not preview_id
+                needs_attention = not preview_id and status != "unchanged"
                 unresolved += needs_attention
                 if status_filter == "needs_attention":
                     if not needs_attention:
@@ -643,6 +667,8 @@ class ReassociationBatchService:
                 "can_confirm": bool(preview_id),
                 "request": {**value, "batch_id": jid, "item_id": item["item_id"]},
             }
+            if status == "unchanged":
+                row["message"] = "没有核实到可新增的内容，原关联保持不变。"
             if status == "failed":
                 restricted = outcome.get("reason_code") == "VKS_REASSOCIATION_BASELINE_RESTRICTED"
                 row["error"] = {
@@ -682,7 +708,7 @@ class ReassociationBatchService:
             "processed": done,
             "active_phases": list(phases.values()) if state == "running" else [],
             "total": len(visible),
-            "counts": {status: counts[status] for status in ("generated", "failed", "insufficient", "pending")},
+            "counts": {status: counts[status] for status in ("generated", "failed", "insufficient", "pending", "unchanged")},
             "items": rows,
             "next_offset": offset + limit if offset + limit < len(prepared) else None,
             **({"failure_message": failure_message} if failure_message else {}),

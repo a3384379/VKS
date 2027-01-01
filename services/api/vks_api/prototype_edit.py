@@ -818,6 +818,15 @@ class PrototypeEditor:
         mapping = {}
         if generation and generation.get("citation_recovery"):
             mapping = {"citation_groups": generation["citation_groups"], "citation_recovery": True}
+        elif generation and generation.get("increment") and generation.get("citation_groups"):
+            from .association_recovery import ordered_sources
+
+            groups = generation["citation_groups"]
+            if not prior or ordered_sources(groups) != citation_ids:
+                raise DomainError("VKS_INVALID_EVIDENCE", "引用分组与原文不一致", 422)
+            mapping = {"citation_groups": groups}
+            if prior.metadata_json.get("citation_recovery"):
+                mapping["citation_recovery"] = True
         elif prior and prior.metadata_json.get("citation_groups") and not generation:
             from .association_recovery import citation_groups
 

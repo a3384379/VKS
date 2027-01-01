@@ -3,11 +3,12 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 
+from . import knowledge_enrichment
 from .association_limits import active_request_slots, host_request_ceiling
 from .explanation_batches import assess_explanations, binding_reference, readable_capabilities, saved_explanations
 from .interactive_ai import ExplanationInput, InteractiveAssistant, ReassociationInput
 from .materials import MaterialService, SaveMaterialVersion
-from .models import Analysis, KnowledgeOriginEvent, Relation, Revision
+from .models import Analysis, Artifact, KnowledgeOriginEvent, Relation, Revision
 from .preview_coordination import draft_stamp, independent_change, prioritized
 from .prototype_evidence import available, eligible, investigate, marker, refresh_citations
 from .reassociation_batches import pending_migration
@@ -30,6 +31,10 @@ def business_proofs(s, aid, ref):
         )
         if meta.get("origin") != "prototype_inspection" and "· 原型核对 " not in name
     )
+
+
+def _prototype_input(item, extra):
+    return sha(canonical([binding_reference(item), item["validity_status"], extra]))
 
 
 def deferred_explanations(valid, saved, tried):
@@ -92,10 +97,12 @@ def verify_prototypes(service, s, actor, run):
     rows = [b for b in InteractiveAssistant(service).links.bindings(
         actor, pid, aid, session=s, metadata_only=True,
     ) if not b["excluded"]]
+    event = s.get(KnowledgeOriginEvent, run.event_id)
+    if event and (filters := event.inputs_json.get("enrichment")):
+        rows = knowledge_enrichment.select_bindings(rows, filters)
     valid = [b for b in rows if b["validity_status"] == "valid" and b["sections"]]
     lectures = assess_explanations(service, s, pid, [binding_reference(b) for b in valid],
                                    readable_capabilities(service, s, actor, pid))
-    event = s.get(KnowledgeOriginEvent, run.event_id)
     failures = {**(event.inputs_json.get("prototype_failures", {}) if event else {}),
                 **run.checkpoint_json.get("prototype_failures", {})}
     pending = {k for k, value in lectures.items() if value.status != "reusable"}
@@ -195,6 +202,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
     with executor.reader.db() as s:
         _, run, _, config = executor._fence(s)
+        event = s.get(KnowledgeOriginEvent, run.event_id)
+        inputs = event.inputs_json
+        scoped = inputs.get("enrichment")
         model_budget = run.checkpoint_json.get("model_calls", 0) < config.limits.max_model_calls
         if pending_migration(s, pid, aid):
             return False
@@ -205,7 +215,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         rows = [b for b in engine.links.bindings(
             actor, pid, aid, session=s, metadata_only=True,
         ) if not b["excluded"]]
-    if refresh_citations(executor, pid, aid, version, rows, step):
+    if scoped:
+        rows = knowledge_enrichment.select_bindings(rows, scoped)
+    if not scoped and refresh_citations(executor, pid, aid, version, rows, step):
         return True
     valid = [b for b in rows if b["validity_status"] == "valid" and b["sections"]]
     with executor.reader.db() as s:
@@ -216,7 +228,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         # Do not generate, supplement or retry for a hidden or damaged existing lecture.
         valid = [b for b in valid if b["id"] not in reserved or b["id"] in lectures]
     local = [b for b in valid if b["id"] in lectures and lectures[b["id"]].status == "local"]
-    if local:
+    if local and not scoped:
         from .explanation_repairs import organize_local
 
         if organize_local(executor, engine, pid, aid, version, local[:16], lectures, step):
@@ -233,16 +245,27 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             and (edge := s.get(Relation, b["id"]))
             and not edge.manual_lock
         ]
-        event = s.get(KnowledgeOriginEvent, run.event_id)
-        tried = event.inputs_json.get("prototype_tried", [])
-        reasons = event.inputs_json.get("prototype_failures", {})
-        attempts = event.inputs_json.get("renewal_attempts", {})
+        tried = inputs.get("prototype_tried", inputs.get("prototype_history", []))
+        reasons = inputs.get("prototype_failures", {})
+        attempts = inputs.get("renewal_attempts", {})
+        signatures = inputs.get("prototype_inputs", {})
+        additions = related_sources(service, s, actor, pid, aid, run.checkpoint_json.get("related_sections"), valid, ())
+        # A changed document can invalidate one target without authorising a
+        # second attempt on all the other rejected or uncertain requests.
+        if signatures:
+            changed = {
+                b["id"] for b in [*valid, *stale] if b["id"] in signatures
+                and signatures[b["id"]] != _prototype_input(b, additions.get(b["id"], []))
+            }
+            tried = [key for key in tried if key not in changed]
+            attempts = {k: v for k, v in attempts.items() if k not in changed}
+            reasons = {k: v for k, v in reasons.items() if k not in changed}
         open_bindings = len(stale)
         blocked = [b for b in stale if tried.count(b["id"]) == 1]
         stale = [b for b in stale if b["id"] not in tried]
         saved = {k for k, value in lectures.items() if value.status == "reusable"}
         held = {k for k, value in lectures.items() if value.status in {"local", "gap"}}
-        additions = related_sources(service, s, actor, pid, aid, run.checkpoint_json.get("related_sections"), valid, tried)
+        additions = {key: ids for key, ids in additions.items() if key not in tried}
         resolved_or_blocked = saved | held
         missing = [b for b in valid if b["id"] not in resolved_or_blocked and b["id"] not in tried and b["id"] not in additions]
         missing.sort(key=lambda b: b["id"] in lectures)
@@ -250,10 +273,8 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         missing_count = sum(b["id"] not in saved for b in valid)
         candidates = (missing + stale) if len(tried) % 2 else (stale + missing)
         candidates = [b for b in valid if b["id"] in additions] + candidates
-        deferred = not candidates
-        if deferred:
-            if not event.inputs_json.get("prototype_first") or not tried or len(tried) >= 512:
-                return False
+        deferred = bool(not candidates and inputs.get("prototype_first") and tried and len(tried) < 512)
+        if deferred and not scoped:
             unresolved = [b for b in deferred_explanations(valid, lectures, tried) if eligible(s, b)]
             unresolved.extend(b for b in blocked if eligible(s, b))
             unresolved = [item for item in unresolved if retry_with_proof(item, reasons)
@@ -263,8 +284,16 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 b for b in unresolved if marker(b) in verified
                 and (b["validity_status"] == "stale" or verified[marker(b)].id in binding_reference(b)["section_ids"])
             ]
-            if not candidates:
+        # Existing evidence repair, missing lectures and the finite retry pass
+        # retain priority. The targeted command shares this exact final pass.
+        checks = {}
+        if scoped or not candidates:
+            checks = knowledge_enrichment.pending(engine, s, actor, pid, aid, valid, run.parent_run_id or run.id)
+            if not checks:
                 return False
+            candidates = [b for b in valid if b["id"] in checks]
+            additions = {}
+            deferred = False
         from .bulk_association import target_id
 
         busy = prioritized(service, pid, aid)
@@ -273,9 +302,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
         remaining = config.limits.max_model_calls - run.checkpoint_json.get("model_calls", 0)
         # A renewal or a grounded control explanation may require one correction.
         # Don't fan out a transport retry or a recovered reservation.
-        capacity = min(remaining, max(1, 512 - len(tried)))
+        capacity = remaining if checks else min(remaining, max(1, 512 - len(tried)))
         width = min(event.inputs_json.get("lanes", 3), host_request_ceiling(), capacity)
-        if not deferred:
+        if not deferred and not checks:
             width = min(width, max(1, remaining // 2))
         if pressure:
             width = min(width, max(1, 3 - pressure))
@@ -283,13 +312,13 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             width = 1
         if available_items:
             def renewing(row):
-                return bool(additions.get(row["id"])) or row["validity_status"] == "stale"
+                return bool(checks or additions.get(row["id"])) or row["validity_status"] == "stale"
 
             # Keep the first sample small. On an uncontended continuation,
             # replenish freed slots without reloading the whole workspace.
             refill = width > 1 and not pressure and (deferred or "lanes" in event.inputs_json)
             group = wave(available_items, renewing, capacity if refill else width)
-            proofs = verified if deferred else available(
+            proofs = {} if checks else verified if deferred else available(
                 service, s, actor, pid, aid, [b for b in group if eligible(s, b)]
             )
             work = []
@@ -343,20 +372,34 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
     # first lane already has a verified proof. Keep the normal bulk inspection.
     inspect = [item for item, _, extra, evidence, *_ in work
                if not extra and not evidence and item["id"] not in lectures]
-    if inspect and investigate(executor, actor, pid, aid, version,
+    if not checks and inspect and investigate(executor, actor, pid, aid, version,
                                inspect + [b for b in available_items if b not in group and b["id"] not in lectures], step):
         return True
 
     def generate(item, ref, extra, evidence_id, caption, independent):
-        reassociating = bool(extra) or item["validity_status"] == "stale"
-        key = sha(canonical([ref, extra] if extra else ref))
-        if executor._claim_model("prototype." + key, key) is not True:
+        reassociating = renewing(item)
+        key = checks.get(item["id"]) or sha(canonical([ref, extra] if extra else ref))
+
+        def reserve(s, principal):
+            return knowledge_enrichment.reserve(service, s, principal, pid, key)
+
+        def validate_binding(s):
+            current_run = validate(s)
+            if checks:
+                knowledge_enrichment.guard(engine, s, actor, pid, aid, item, key)
+            return current_run
+
+        if executor._claim_model("prototype." + key, key, reserve=reserve if checks else None) is not True:
             return False
 
         form = None
         usage = []
 
-        def account(state, *, accepted=False):
+        def account(state, *, accepted=False, retry=False):
+            if checks and not retry:
+                totals = dict(state["totals"])
+                totals["enrichment_checked"] = totals.get("enrichment_checked", 0) + 1
+                state["totals"] = totals
             if reassociating and form and form._receipts:
                 # Store alongside the existing transaction, never expose
                 # individual usage IDs through event inputs or projections.
@@ -377,9 +420,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if len(previous) < 512:
                 state["prototype_tried"] = [*previous, item["id"]]
 
-        executor._change(mark)
+        if not checks:
+            executor._change(mark)
 
         def unmark(state):
+            if checks:
+                return
             pending = list(state.get("prototype_tried", tried))
             if pending.count(item["id"]) > tried.count(item["id"]):
                 pending.remove(item["id"])
@@ -392,28 +438,31 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 if not usage and reassociating and form and len(form._receipts) == 1:
                     # Reservation precedes the final target fence. Keep the
                     # receipt, but return the slot only on definitive non-send.
-                    from .ai_gateway import ModelUsage
-
-                    receipt = form._receipts[0]
-                    record = s.get(ModelUsage, receipt["usage_id"])
-                    unsent = (receipt["stage"] == "renewal" and record is not None
-                              and record.project_id == pid and record.actor_id == principal.id
-                              and record.state == "not_sent")
+                    unsent = knowledge_enrichment.verified_unsent(s, principal, pid, form)
                 if not usage and (unsent or (not reassociating and code == "VKS_LECTURE_EVIDENCE_GAP")):
                     state["model_calls"] -= 1
                     state["evaluation_calls"] = {**state["evaluation_calls"], "prototype." + key: "not_sent"}
+                if checks:
+                    if unsent and not usage:
+                        knowledge_enrichment.release_unsent(s, principal, pid, key, hold_for=run.parent_run_id or run.id)
+                    totals = state["totals"]
+                    totals["enrichment_rejected"] = totals.get("enrichment_rejected", 0) + 1
+                    return
                 if reassociating and form and form._evidence:
                     state["renewal_attempts"] = {
                         **state.get("renewal_attempts", attempts),
                         item["id"]: {"binding": key, "sources": list(form._evidence), "corrected": form._corrected},
                     }
+                state["prototype_inputs"] = {
+                    **state.get("prototype_inputs", signatures), item["id"]: _prototype_input(item, extra),
+                }
                 state["prototype_failures"] = {
                     **state.get("prototype_failures", reasons), item["id"]: code,
                 }
 
             executor._change(remember)
             executor._record_step(step("prototype", "waiting_input", code=code))
-            return False
+            return bool(checks)
 
         target = item["target"]
         options = {
@@ -436,6 +485,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                     point_revision_id=item["point_revision_id"],
                 )
                 form._maintenance = True
+                form._enrich = bool(checks)
                 prior = attempts.get(item["id"], {})
                 if deferred:
                     if prior.get("binding") != key or not prior.get("sources"):
@@ -446,14 +496,28 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 # A stale source can only be rebuilt from current, authorized evidence.
                 # Use the same revision fences as interactive confirmation, including
                 # when there is no separate prototype supplement.
-                result = renew_preview(engine, actor, pid, form, validate, executor, key, deferred)
+                result = renew_preview(engine, actor, pid, form, validate_binding, executor, key, deferred)
+                if checks and result.get("enrichment") == "unchanged":
+                    def keep(s, j, r, a, c, state):
+                        account(state)
+                        if not usage and result.get("cached") and not form._receipts:
+                            state["model_calls"] -= 1
+                        state["evaluation_calls"] = {**state["evaluation_calls"], "prototype." + key: "completed"}
+                        state["steps"] = [*state.get("steps", []), step("enrichment_unchanged")]
+
+                    executor._change(keep)
+                    return True
+                if checks and result.get("enrichment") != "added":
+                    return reject("BINDING_NOT_CONFIRMED", local=bool(result.get("cached")))
                 required = set(ref["section_ids"] + extra) if extra else ({evidence_id} if evidence_id else set())
                 verified = {section["revision_id"] for section in result["sections"]}
                 verified.update(result.get("_verified_supplements", ()))
                 done = result["can_confirm"] and required.issubset(verified)
+                if checks:
+                    done = done and set(ref["section_ids"]).issubset(verified)
                 if done:
                     confirmed = engine.confirm_reassociations(
-                        actor, pid, [result["preview_id"]], validate_scope=validate,
+                        actor, pid, [result["preview_id"]], validate_scope=validate_binding,
                     )
                     expected = confirmed["selection_version"]
                     binding_id = confirmed["binding_ids"][0]
@@ -502,7 +566,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 # cancelled run, policy change or migration.
                 with executor.reader.db() as s:
                     validate(s)
-                return reject(error.code)
+                return reject(error.code, local=bool(checks))
             if error.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_UNAUTHENTICATED"}:
                 raise
             if error.code == "VKS_FORBIDDEN":
@@ -512,17 +576,24 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
             retry = event.inputs_json.get("retry_attempt", 0)
             safe = isinstance(error, ModelNotSent) and error.retryable
-            transient = error.details.get("upstream_status") in (429, 500, 502, 503, 504)
+            transient = not checks and error.details.get("upstream_status") in (429, 500, 502, 503, 504)
+            if checks and safe:
+                with executor.reader.db() as s:
+                    safe = not usage and knowledge_enrichment.verified_unsent(s, actor, pid, form)
             if (safe or transient) and retry < (3 if safe else 2):
                 delay = max(error.details.get("retry_after", 0), (30, 120, 600)[retry] if safe else 15 * (retry + 1))
                 def backoff(s, j, r, a, c, state):
-                    account(state)
+                    if checks:
+                        knowledge_enrichment.release_unsent(s, a, pid, key)
+                        state["model_calls"] -= 1
+                        state["evaluation_calls"] = {**state["evaluation_calls"], "prototype." + key: "not_sent"}
+                    account(state, retry=True)
                     unmark(state)
                     state.update(retry_attempt=retry + 1, retry_delay=max(delay, state.get("retry_delay", 0)))
 
                 executor._change(backoff)
                 executor._record_step(step("prototype", "skipped", code="MODEL_BACKOFF"))
-                return False
+                return bool(checks)
             reason = error.details.get("reason_code")
             if reassociating and error.code == "VKS_EVIDENCE_STALE":
                 from .reassociation_batches import BLOCKED
@@ -532,7 +603,12 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if reason in {"source_conflict", "source_order", "missing_citations"}:
                 return reject({"source_conflict": "SOURCE_CONFLICT", "source_order": "SOURCE_ORDER",
                                "missing_citations": "MISSING_CITATIONS"}[reason], local=not usage)
-            return reject(error.code, local=error.details.get("reason") in {"unresolved_baseline", "unchanged_evidence"})
+            local = error.details.get("reason") in {"unresolved_baseline", "unchanged_evidence"}
+            if checks and error.code in {
+                "VKS_FORBIDDEN", "VKS_LIMIT_EXCEEDED", "VKS_MODEL_NOT_CONFIGURED", "VKS_EVIDENCE_STALE",
+            }:
+                local = True
+            return reject(error.code, local=local or bool(checks and safe))
         if not done:
             if reassociating and form._refusal:
                 return reject(form._refusal, local=bool(result.get('cached')))
@@ -557,7 +633,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             if reassociating:
                 if item["validity_status"] == "stale":
                     totals["open_bindings"] = max(0, totals["open_bindings"] - 1)
-                if item["validity_status"] == "stale" or item["id"] in saved:
+                if item["validity_status"] == "stale" or (not checks and item["id"] in saved):
                     totals["open_lectures"] += 1
             else:
                 totals["open_lectures"] = max(0, totals["open_lectures"] - 1)
@@ -565,9 +641,18 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
             checkpoint["prototype_point"] = (
                 s.get(Relation, binding_id).to_revision_id if reassociating else item["point_revision_id"]
             )
+            if extra:
+                # An authorized complementary statement has already been
+                # compared and written. Do not pay for a second pass on it.
+                edge = s.get(Relation, binding_id)
+                current = s.get(Revision, edge.to_revision_id)
+                artifact = s.get(Artifact, current.artifact_id)
+                if artifact.metadata_json.get("interactive_generation", {}).get("preview_id") == result["preview_id"]:
+                    knowledge_enrichment.mark_saved(engine, s, principal, pid, aid, binding_id)
             checkpoint["steps"] = [
                 *checkpoint.get("steps", []),
                 step("refresh_binding" if reassociating else "save_explanation"),
+                *([step("enrich_binding")] if checks else []),
             ]
             if len(candidates) == 1 and not tried:
                 save_prototypes(service, s, principal, run, checkpoint, expected, step)
@@ -588,7 +673,7 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
                 return defer()
             with executor.reader.db() as s:
                 validate(s)
-                reused = not extra and item["validity_status"] == "valid" and saved_explanations(
+                reused = not checks and not extra and item["validity_status"] == "valid" and saved_explanations(
                     service, s, pid, [ref], readable_capabilities(service, s, actor, pid)
                 )
             if reused:
@@ -607,9 +692,9 @@ def maintain_prototype(executor, actor, pid, aid, version, step):
 
         def cost(plan):
             item, ref, extra, direct, *_ = plan
-            key = sha(canonical([ref, extra] if extra else ref))
+            key = checks.get(item["id"]) or sha(canonical([ref, extra] if extra else ref))
             needed = int("prototype." + key not in claimed)
-            if not deferred and (renewing(item) or direct):
+            if not checks and not deferred and (renewing(item) or direct):
                 prefix = "prototype.citations." if renewing(item) else "prototype.focus."
                 needed += int(prefix + key not in claimed)
             return needed

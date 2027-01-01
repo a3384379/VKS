@@ -234,7 +234,11 @@ class InferencePipeline:
                         def run(fn=fn, session=session):
                             token = WRITE_SESSION.set((self.service, session)) if self.service else None
                             try:
-                                with session.begin_nested() if session else nullcontext():
+                                # copy_context restores the submitter, including its
+                                # object-store session. Reads of a preview or lecture
+                                # written in this savepoint must see this writer.
+                                with (session.begin_nested() if session else nullcontext(),
+                                      self.service.objects.bound(session) if session else nullcontext()):
                                     return fn()
                             finally:
                                 if token is not None:

@@ -1309,6 +1309,7 @@ class InteractiveKnowledgeService:
                 )
                 edges = _edges(s, analysis, prior.id) if prior else []
                 _require_edges(s, service, actor, pid, edges)
+                roles = None
                 supplements = ()
                 if prior and (prior.metadata_json.get("origin") == "model"
                               or any(e.metadata_json.get("origin") == "prototype_inspection" for e in edges)):
@@ -1347,6 +1348,18 @@ class InteractiveKnowledgeService:
                     s.get(Evidence, ev).claim = "模型根据原文章节推断的控件知识关联"
                 analysis.selection_version += 1
                 s.flush()
+                if (roles and generation and generation.get("citation_recovery")
+                        and generation.get("scope_review") and generation.get("local_rebind")
+                        and generation.get("origin") == "model"):
+                    from .association_lectures import carry_recovered_lecture
+
+                    carry_recovered_lecture(service, s, actor, pid, prior, point, saved, art.id, locator,
+                                            roles, form.section_revision_ids)
+                if generation and generation.get("increment"):
+                    from .association_lectures import carry_unchanged_lecture
+
+                    carry_unchanged_lecture(service, s, actor, pid, prior, point, saved, art.id,
+                                            locator, roles, form.section_revision_ids)
                 service.audit(s, actor, pid, "interactive.binding.save", saved.id)
                 return {"binding_id": saved.id, "selection_version": analysis.selection_version}
 

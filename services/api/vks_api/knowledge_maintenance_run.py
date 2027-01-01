@@ -87,6 +87,8 @@ class MaintenanceExecutor:
         self.metrics = {}
         self.local_steps = []
         self.review_budget_exhausted = False
+        self.pending_graph = None
+        self.restored_decisions = []
 
     def _fence(self, s, *, lock=False):
         from .jobs import current_actor
@@ -206,6 +208,17 @@ class MaintenanceExecutor:
             self.refresh_sources = auto and (
                 event.kind in {"source_imported", "documents_changed"} or event.inputs_json.get("refresh_sources", False)
             )
+            self.pending_graph = run.checkpoint_json.get("pending_graph") if auto else None
+            if self.pending_graph:
+                from .knowledge_graph_batches import restore_graph_writes
+
+                self.restored_decisions, issues = restore_graph_writes(
+                    self, s, actor, pid, aid, config, self.pending_graph
+                )
+                self.batch_start = self.pending_graph["next_offset"]
+                self.review_budget_exhausted = self.pending_graph["pending_review"]
+                return (pid, aid, actor, config, scope, view, selection_hash, run_origin(run),
+                        targets, changed, issues, self.batch_start)
             scan = auto and size and not graph_release and not gap_key and "reevaluate" in config.actions and "collect_evidence" in config.actions
             # GapReview bounds a source-only read to 120 identities. The
             # model budget is independent and remains unchanged.
@@ -276,8 +289,8 @@ class MaintenanceExecutor:
     def _local_review(self, s, actor, pid, aid, issues):
         """Batch only negative decisions. Any usable receipt takes the normal path."""
         from .assessment_inheritance import scoped_assessments
-        from .graph_review_dispatch import pending_for_graphs
         from .graph_read_facts import read_facts
+        from .graph_review_dispatch import pending_for_graphs
 
         with read_facts(s, pid, actor=actor, aid=aid):
             try:
@@ -402,7 +415,7 @@ class MaintenanceExecutor:
 
         self._change(save)
 
-    def _claim_model(self, item, input_fingerprint, session=None):
+    def _claim_model(self, item, input_fingerprint, session=None, *, reserve=None):
         def claim(s, job, run, actor, config, checkpoint):
             calls = dict(checkpoint.get("evaluation_calls", {}))
             if item in calls and checkpoint.get("retry_item") != item:
@@ -415,6 +428,8 @@ class MaintenanceExecutor:
                 del checkpoint["retry_item"]
                 if checkpoint.pop("retry_input_sha256", None) != input_fingerprint:
                     raise DomainError("VKS_EVIDENCE_STALE", "重试前依据已变化", 412)
+            if reserve and not reserve(s, actor):
+                return None
             self.last_claim = item
             calls[item] = "inflight"
             checkpoint["evaluation_calls"] = calls
@@ -877,18 +892,19 @@ class MaintenanceExecutor:
         # unchanged. Leave that occurrence for the next accurately based run.
         edited_ids = {write["document_id"] for write in writes}
         operations = [op for op in operations if op["expected_target_before"]["document_id"] not in edited_ids]
+        payload = {
+            "analysis_set_id": aid,
+            "expected_selection_version": scope["selection_version"],
+            "writes": writes,
+            "reference_operations": operations,
+            "mode": "atomic",
+        }
+        if auto:
+            from .knowledge_graph_batches import prepare_graph_writes
+
+            return prepare_graph_writes(self, actor, pid, payload, origin)[0]
         return ChangeSetService(self.service).prepare(
-            actor,
-            pid,
-            {
-                "analysis_set_id": aid,
-                "expected_selection_version": scope["selection_version"],
-                "writes": writes,
-                "reference_operations": operations,
-                "mode": "atomic",
-            },
-            "maintenance-prepare." + origin["origin_run_id"],
-            origin=origin,
+            actor, pid, payload, "maintenance-prepare." + origin["origin_run_id"], origin=origin,
         )
 
     def _seal_prototypes(self, s, job, run, actor, config, checkpoint):
@@ -926,7 +942,9 @@ class MaintenanceExecutor:
                     "current_selection_version", checkpoint.get("snapshot_version", job.input_json["expected_selection_version"])
                 )
             if autonomous and (state in {"completed", "waiting_input"} or code == "EVIDENCE_CONFLICT"):
-                if any(item.get("code") == "VKS_MODEL_NOT_CONFIGURED" for item in checkpoint.get("steps", [])):
+                if checkpoint.get("waiting_for_model") or any(
+                    item.get("code") == "VKS_MODEL_NOT_CONFIGURED" for item in checkpoint.get("steps", [])
+                ):
                     from .knowledge_autopilot import background_ready
 
                     checkpoint["waiting_for_model"] = not background_ready(self.service, s, actor, run.project_id)
@@ -971,10 +989,19 @@ class MaintenanceExecutor:
 
                     s.flush()
                     verified = verify_prototypes(self.service, s, actor, run)
+                    checkpoint["enrichment_version"] = 1
                     totals.update(verified)
                     checkpoint.pop("prototype_attention", None)
                     if any(v for k, v in verified.items() if k.startswith("remaining_")):
-                        checkpoint["attention"] = True
+                        if (not checkpoint.get("reference_cursor") and "next_offset" in checkpoint
+                                and checkpoint.get("prototype_checked_version") != checkpoint["covered_version"]
+                                and not any(step.get("code") == "NO_PROGRESS" for step in checkpoint.get("steps", []))):
+                            # A last document write may invalidate a binding.
+                            # Recheck the new selection without restarting the sweep.
+                            checkpoint.update(prototype_first=True, prototype_only=True)
+                            continue_when_idle(s, run, checkpoint)
+                        if not checkpoint.get("continuation"):
+                            checkpoint["attention"] = True
                 checkpoint["totals"] = totals
             return self._completion_result(run, checkpoint)
 
@@ -1006,7 +1033,11 @@ class MaintenanceExecutor:
         self._change(reserve)
 
         def validate(s):
-            self._validate_job(s)
+            _, current_run, principal, _ = self._fence(s)
+            if current_run.checkpoint_json.get("reference_writes"):
+                from .knowledge_reference_review import validate_reference_plan
+
+                validate_reference_plan(service, s, principal, current_run)
             if view:
                 _, _, _, fingerprint = resolve_view_selection(service, s, actor, pid, {"analysis_set_id": aid, **view})
                 if fingerprint != selection_hash:
@@ -1129,7 +1160,10 @@ class MaintenanceExecutor:
                     totals[name] = totals.get(name, 0) + self.metrics.pop(name, 0)
                 checkpoint["totals"] = totals
             # A timeout or a dropped response does not prove non-submission.
-            if (self.last_claim and error.retryable and job.attempt <= 3
+            attempt = job.attempt
+            if self.last_claim and self.last_claim.startswith("reference."):
+                attempt += checkpoint.get("reference_previous_attempts", 0)
+            if (self.last_claim and error.retryable and attempt <= 3
                     and isinstance(error, ModelNotSent)):
                 checkpoint["retry_item"] = self.last_claim
                 checkpoint["retry_input_sha256"] = checkpoint["evaluation_input_sha256"]
@@ -1159,26 +1193,40 @@ class MaintenanceExecutor:
                 return self._complete(state="completed")
             if not matches:
                 return self._complete(state="skipped", code="EVENT_OUTSIDE_RULE_SCOPE")
-            if (not existing and not checkpoint.get("graphs_checked") and event.kind != "ai_continue"
+            scoped = event.inputs_json.get("enrichment")
+            if (not scoped and not existing and not checkpoint.get("graphs_checked") and event.kind != "ai_continue"
                     and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id):
                 from functools import partial
 
                 from .prototype_semantics import review
 
                 self._change(partial(self._repair_graphs, semantic=review(self, pid, aid)))
-            if (not existing and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id
+            if (not scoped and not existing and row.rule_id == identity(pid, aid, actor.id) and not config.scope.view_id
                     and (event.kind != "ai_continue" or event.inputs_json.get("references_first"))):
                 from .knowledge_reference_review import review_references
 
-                plan, more = self._timed("reference_ms", review_references, self, actor, pid, aid, origin,
-                                         event, config, _step)
+                try:
+                    plan, more = self._timed("reference_ms", review_references, self, actor, pid, aid, origin,
+                                             event, config, _step)
+                except DomainError as error:
+                    # No change set was applied. Preserve the failed review and
+                    # its receipts, then give independent work a fresh budget.
+                    if error.retryable or error.code not in {
+                        "VKS_LIMIT_EXCEEDED", "VKS_INVALID_INPUT", "VKS_INVALID_EVIDENCE", "VKS_TARGET_UNAVAILABLE"
+                    }:
+                        raise
+                    self._record_step(_step("match_reference", "waiting_input", code=error.code))
+                    self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
+                    return self._complete(state="waiting_input")
                 if plan:
                     return self._apply(plan, actor, pid, config, origin, aid=aid, selection_hash=None, view={})
                 if more:
                     return self._complete(state="completed")
             # Start with prototype gaps so a large graph backlog cannot starve them.
             if (not existing and row.rule_id == identity(pid, aid, actor.id)
-                    and (event.kind != "ai_continue" or event.inputs_json.get("prototype_first"))):
+                    and (event.kind != "ai_continue" or event.inputs_json.get("prototype_first"))
+                    and not (event.inputs_json.get("references_first")
+                             and checkpoint.get("prototype_checked_version") == _job.input_json["expected_selection_version"])):
                 from .knowledge_prototype_review import maintain_prototype
 
                 with self.reader.db() as s:
@@ -1195,6 +1243,11 @@ class MaintenanceExecutor:
                     self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True))
                     return self._complete(state="waiting_input")
                 self._timed("checkpoint_ms", lambda: self._checkpoint_change(self._seal_prototypes, sealing=True))
+                if (event.inputs_json.get("prototype_only")
+                        or event.inputs_json.get("reference_cursor") and not event.inputs_json.get("references_first")):
+                    # Never let the borrowed prototype turn consume graph or
+                    # document work before the pending reference page returns.
+                    return self._complete(state="completed")
             if existing:
                 plan = ChangeSetService(self.service).read(actor, pid, existing)
                 return self._apply(
@@ -1220,14 +1273,20 @@ class MaintenanceExecutor:
                 return self._complete(state="skipped", code="NO_CHANGED_REFERENCES")
             if not issues and not auto:
                 return self._complete(state="waiting_input", code="NO_VISIBLE_GRAPH_ISSUE")
-            decisions = []
+            decisions = list(self.restored_decisions)
+            if self.pending_graph:
+                for decision in decisions:
+                    self._record_step(_step("assessment", assessment_id=decision["assessment_id"]),
+                                      assessment_id=decision["assessment_id"])
+                if self.review_budget_exhausted:
+                    self._change(lambda s, j, r, a, c, state: state.update(pending_review=True))
             conflicting = False
             if self.local_steps:
                 def record_local(s, job, run, principal, policy, state):
                     self.service._version(s.get(Analysis, aid).selection_version, scope["selection_version"])
                     state["steps"] = [*state.get("steps", []), *self.local_steps]
                 self._change(record_local)
-            for position, issue in enumerate(() if self.local_steps else issues):
+            for position, issue in enumerate(() if self.local_steps or self.pending_graph else issues):
                 try:
                     assessment = self._timed("graph_ms", self._assessment, pid, aid, actor, config, scope, view, origin, issue)
                 except ReplyRejected:
@@ -1254,21 +1313,32 @@ class MaintenanceExecutor:
                 if not auto or not decisions:
                     return self._complete(state="conflict", code="EVIDENCE_CONFLICT")
                 self._record_step(_step("reevaluate", "conflict", code="EVIDENCE_CONFLICT"))
-            plan = self._prepare(pid, aid, actor, config, scope, origin, targets, changed, decisions)
-            if plan is None and auto and decisions:
+            if auto and decisions:
+                gaps = {(graph, gap.key): gap.gap_id for _, graph, gap in issues}
+                self.assessment_gaps = {
+                    d["assessment_id"]: gaps.get((d["subject"]["graph_key"], d["subject"]["gap_key"]))
+                    for d in decisions
+                }
+            plan = None
+            if not self.pending_graph or not self.pending_graph["notes"]:
+                plan = self._prepare(pid, aid, actor, config, scope, origin, targets, changed, decisions)
+            if plan is None and auto and decisions and (not self.pending_graph or self.pending_graph["notes"]):
                 from .knowledge_graph_notes import graph_plan
 
                 plan = graph_plan(self, actor, pid, aid, scope, origin, issues, decisions, _markdown_text)
+            if self.pending_graph and not plan:
+                self._record_step(_step("prepare_document_changes", "waiting_input", code="NO_APPLICABLE_CURRENT_ASSESSMENT"))
+            graph_write = plan is not None
             if plan is None and auto and not offset and not self.review_budget_exhausted:
                 from .knowledge_document_review import document_plan
 
                 if not event.inputs_json.get("prototype_tried") or event.inputs_json.get("prototype_first"):
                     plan = self._timed("document_ms", document_plan, self, actor, pid, aid, scope, view, origin, _markdown_text, _step)
                 if not plan and self._needs_prototype_pass(scope["selection_version"]):
-                    from .knowledge_prototype_review import maintain_prototype
-
-                    if maintain_prototype(self, actor, pid, aid, scope["selection_version"], _step):
-                        return self._complete(state="completed")
+                    # A fresh batch has the full model budget and carries the
+                    # previous attempts, even after many document pages.
+                    self._change(lambda s, j, r, a, c, state: state.update(prototype_first=True, prototype_only=True))
+                    return self._complete(state="completed")
                 if not issues and not plan:
                     return self._complete(state="completed")
             if plan is None:
@@ -1278,7 +1348,8 @@ class MaintenanceExecutor:
                 )
 
             def remember(s, job, row, principal, policy, state):
-                if auto and not offset and not state.get("pending_review") and issues and "after_document" not in state:
+                if (auto and graph_write and not offset and not state.get("pending_review") and issues
+                        and not state.get("graph_remainder") and "after_document" not in state):
                     # A final graph write must not starve the independent document/prototype pass.
                     state["after_document"] = ""
                 state["change_set_id"] = plan["change_set_id"]

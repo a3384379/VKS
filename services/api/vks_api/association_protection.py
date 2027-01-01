@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import replace
 from itertools import pairwise
 
-from .association_equivalence import equivalence_key
+from .association_equivalence import INSUFFICIENT, attached_requirement, equivalence_key
 from .association_lineage import split_code_column
 from .association_scope import _BACK_REFERENCE, table_parts
 from .association_text import formula_key, prose_numbers, visible_evidence
@@ -19,6 +19,7 @@ _PRECISION = (
 # Match normative statements and measurable limits, not bare chapter numbers.
 _RULE = re.compile(
     r"必须|须|需(?!求|知)|方能|应当|务必|不得|严禁|允许|禁止|仅|无法|只适用|只(?:能|可|有)|不能|无需|不必|"
+    rf"{INSUFFICIENT.pattern}|"
     r"请勿|切勿|只读|不得|无权|不(?:可|予|能|适用|支持|执行|允许|应|再)|未.{1,20}(?:前|时|不得|不能|不可)|"
     r"(?:前|后|时)[，,]|除非|除[^,，。；]{1,32}外|否则|如果|^若|超过|不足|上限|下限|至少|至多|最多|最少|"
     r"(?:大于|小于|高于|低于|少于|不超过|超过|≤|≥)[-+]?\d|"
@@ -73,9 +74,13 @@ def _key(text):
 
 
 def _clauses(line):
+    keep_questions = "？" in line and INSUFFICIENT.search(line)
     start = 0
     for boundary in _BOUNDARY.finditer(line):
-        yield line[start:boundary.start()] + boundary[0][1:]
+        # A question about an unstated prerequisite is not an assertion.
+        # Keep its marker even when we later join the two halves of the rule.
+        keep = keep_questions and boundary[0][0] == "？"
+        yield line[start:boundary.start()] + (boundary[0] if keep else boundary[0][1:])
         start = boundary.end()
     if start < len(line):
         yield line[start:]
@@ -161,7 +166,8 @@ def _facts(block, qualified, *, baseline):
         if (not qualified and not is_row and not _GUARD.search(key)
                 and (_GAP.search(key) or _WRITING.search(key))):
             continue
-        if not is_row and groups and not groups[-1][0] and (prefix or _FOLLOWUP.search(key)):
+        if (not is_row and groups and not groups[-1][0]
+                and (prefix or _FOLLOWUP.search(key) or attached_requirement(groups[-1][1][-1], key))):
             groups[-1][1].append(key)
             groups[-1][2].update(numbers)
         else:
@@ -377,6 +383,7 @@ def match_rules(baseline, required, index, revision_context, *, diagnostic=None)
     equivalent = None
     retained = defaultdict(set)
     contract = None
+    previous = None
     for fact, numbers, pos in _rules(baseline, baseline=True):
         if numbers and not numbers <= mapped.keys():
             return reject(pos, numbers, fact)
@@ -409,10 +416,13 @@ def match_rules(baseline, required, index, revision_context, *, diagnostic=None)
         if rendered and not found:
             return reject(pos, numbers, fact)
         if not found and len(numbers) == 1 and allowed <= index.keys() and allowed <= set(required):
-            from .association_alignment import match_passage
+            from .association_alignment import match_passage, match_prerequisite
 
-            witness = match_passage(fact, [index[rid] for rid in allowed], baseline, pos, next(iter(numbers)))
-            if witness:
+            number, = numbers
+            slots = [index[rid] for rid in allowed]
+            if len(slots) == 1 and (witness := match_prerequisite(fact, slots[0], baseline, pos, number)):
+                found = [witness]
+            elif witness := match_passage(fact, slots, baseline, pos, number):
                 found = [witness]
                 contract = found
         if not found and contract and not numbers and len(mapped) == 1:
@@ -422,6 +432,15 @@ def match_rules(baseline, required, index, revision_context, *, diagnostic=None)
                 found = contract
         if not found:
             return reject(pos, numbers, fact)
+        # A paragraph break can separate the premise and its requirements.
+        # Preserve that adjacency in one revision, even for literal hits.
+        header, text = fact[1]
+        if previous and not header:
+            last, premise, hits = previous
+            if (pos == last + 1 and attached_requirement(premise, text)
+                    and (len(hits) != 1 or found != [(hits[0][0], hits[0][1] + 1)])):
+                return reject(pos, numbers, fact)
+        previous = None if header else (pos, text.rsplit("\n", 1)[-1], found)
         for rid, i in found:
             retained[rid].add(i)
     return dict(retained)

@@ -65,7 +65,8 @@ def migrate(materials, monkeypatch):
         policy = PolicyInput(enabled=True, allow_external=True, model_id="synthetic", endpoint="https://api.openai.com/v1")
         s.add(ModelPolicy(id=uid(), project_id=pid, settings=policy.model_dump()))
 
-    def move(old=_OLD_CHAPTER, new=_NEW_CHAPTER, *, name="1. 借书", second=False, changed_target=False, companion=None):
+    def move(old=_OLD_CHAPTER, new=_NEW_CHAPTER, *, name="1. 借书", second=False, changed_target=False, companion=None,
+             lecture_index=None):
         proto = stage(*project, "prototype", '<title>借阅</title><button id="go">借阅</button>')
         doc = stage(*project, "documents", old)
         extra = [stage(*project, "documents", "# 限额\n\n限借 6 本。", name="other", filename="other.md")] if second else []
@@ -85,6 +86,15 @@ def migrate(materials, monkeypatch):
         if second:
             generation.update(citation_recovery=True, citation_groups=[[rid] for rid in ids])
         engine.links.save(actor, pid, binding, str(version), uid(), generation=generation)
+        if lecture_index is not None:
+            from vks_api.explanation_batches import binding_reference, store_bound_explanation
+
+            previous = binding_reference(engine.links.bindings(actor, pid, aid)[0])
+            with service.db() as s:
+                assert store_bound_explanation(service, s, actor, pid, previous, {
+                    "explanation": "借阅核对原件。[1]", "section_ids": [ids[lecture_index]],
+                    "unknowns": ["未说明后续步骤"], "confidence": .94,
+                })
         updates = [stage(*project, "documents", new, doc["package_id"])]
         if changed_target:
             updates.append(stage(*project, "prototype", '<title>新版</title><button id="go">删除借书记录</button>',
@@ -515,3 +525,56 @@ def test_diagram_recovery_rejects_non_sequences_and_different_owners(change):
     elif change == "other":
         current.entity_id = "b"
     assert not unchanged_sequence(prior, current, item)
+
+
+@pytest.mark.parametrize("lecture_index", [0, 1])
+def test_lecture_carry_requires_unchanged_chosen_source_and_preserves_own_numbering(migrate, lecture_index):
+    from vks_api.explanation_batches import assess_explanations, binding_reference, readable_capabilities
+    from vks_api.models import Artifact
+
+    companion = "\n\n## 借阅补充\n\n登记借阅凭证。"
+    old = _OLD_CHAPTER + "\n\n" + "这里按编号查询借书记录。" * 12
+    updated = old + "\n\n**阅读提示**：先看借阅记录。"
+    case = migrate(old + companion, updated + companion, companion="借阅补充", lecture_index=lecture_index)
+    preview = _preview(case)
+    assert preview["recovery"]
+    case.engine.confirm_reassociations(case.actor, case.pid, [preview["preview_id"]])
+    ref = binding_reference(case.read())
+    service = case.engine.service
+    with service.db() as s:
+        caps = readable_capabilities(service, s, case.actor, case.pid)
+        lecture = assess_explanations(service, s, case.pid, [ref], caps).get(ref["id"])
+        artifacts = list(s.scalars(select(Artifact).where(Artifact.project_id == case.pid,
+                              Artifact.relative_path.startswith("prototype-explanations/")).order_by(Artifact.created_at)))
+        if lecture_index == 0:  # The chosen chapter gained a note. Keep history, require a fresh assessment.
+            assert not lecture and len(artifacts) == 1
+            return
+        assert lecture and lecture.status == "reusable"
+        assert lecture.original == {"explanation": "借阅核对原件。[1]", "section_ids": [ref["section_ids"][1]],
+                                     "unknowns": ["未说明后续步骤"], "confidence": .94}
+        assert len(artifacts) == 2 and artifacts[1].metadata_json["original_artifact_id"] == artifacts[0].id
+
+
+def test_lecture_rejects_dynamic_embed_even_with_unchanged_revision():
+    from vks_api.association_lectures import _compatible_source
+
+    service = SimpleNamespace(_visible_revision=lambda *args: True)
+    section = SimpleNamespace(project_id="p", metadata_json={}, content="![[another.md]]")
+    session = SimpleNamespace(get=lambda *args: section)
+    assert not _compatible_source(service, session, "actor", "p", "same", "same", cited=True)
+
+
+@pytest.mark.parametrize("branch,accepted", [
+    ("opt 证件有效\nA->>B: 登记\nNote over A,B: 返回日期\nend", True),
+    ("opt 证件有效\nNote over A,B: 登记\nend", False),
+    ("opt 证件有效\nA->>B: 登记\nelse 其他\nB->>A: 拒绝\nend", False),
+    ("Note over A,C: 未知参与人", False),
+    ("Note over B: <script>", False),
+])
+def test_opaque_optional_sequence(branch, accepted):
+    from vks_api.association_navigation import unchanged_sequence
+
+    text = _SEQUENCE.replace("alt 有库存", branch + "\nalt 有库存")
+    item = {"content": text, "name": "借阅流转"}
+    prior = SimpleNamespace(**item, entity_id="a", metadata_json={})
+    assert unchanged_sequence(prior, prior, item) is accepted

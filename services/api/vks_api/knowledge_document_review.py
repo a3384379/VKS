@@ -8,7 +8,7 @@ from sqlalchemy import select
 from .business_graph_gap_ai import evaluate_gap_materials, gap_model_config
 from .document_change_sets import ChangeSetService
 from .document_references import body_hash
-from .documents import DocumentService
+from .documents import MAX_DRAFT_BYTES, DocumentService
 from .graph_review_citations import ReplyRejected
 from .knowledge_evidence import EvidenceCollect, collect_evidence, require_current_evidence_pack
 from .knowledge_maintenance_models import KnowledgeMaintenanceRun
@@ -170,7 +170,9 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
         entries = list(dropwhile(lambda entry: "document." + entry[1].id != retry_item, entries))
     for index, (row, part, heading, question, key, unchanged, last, group) in enumerate(entries[:8]):
         if not budget:
-            executor._change(lambda s, j, r, a, c, state: state.update(after_document=""))
+            # Keep the last attempted item, including a rejected answer.
+            # Going back to the start would resubmit the same prefix.
+            executor._change(lambda s, j, r, a, c, state: state.setdefault("after_document", cursor))
             break
 
         def advance(s, j, r, a, c, state, index=index, row=row, part=part):
@@ -334,22 +336,32 @@ def document_plan(executor, actor, pid, aid, scope, view, origin, escape, step):
             "markdown": row.content.replace(part.content, text, 1),
             "reason": "用已核对的资料原文维护问题章节",
         }
+        if len(write["markdown"].encode()) > MAX_DRAFT_BYTES:
+            executor._record_step(step("prepare_document_changes", "waiting_input", code="VKS_LIMIT_EXCEEDED"))
+            continue
+        try:
+            plan = ChangeSetService(service).prepare(
+                actor,
+                pid,
+                {
+                    "analysis_set_id": aid,
+                    "expected_selection_version": scope["selection_version"],
+                    "writes": [write],
+                    "mode": "atomic",
+                },
+                "maintenance-prepare." + origin["origin_run_id"],
+                origin=origin,
+            )
+        except DomainError as error:
+            if error.code != "VKS_LIMIT_EXCEEDED" or error.status != 413:
+                raise
+            executor._record_step(step("prepare_document_changes", "waiting_input", code=error.code))
+            continue
         executor._change(
             lambda s, j, r, a, c, state, key=key, sources=sources, text=text, part=part, evidence=evidence: state.update(
                 filled_question=key, answer_hash=sha(text.rstrip()), answer_sources=sources,
                 answer_section=part.entity_id, answer_evidence=evidence,
             )
         )
-        return ChangeSetService(service).prepare(
-            actor,
-            pid,
-            {
-                "analysis_set_id": aid,
-                "expected_selection_version": scope["selection_version"],
-                "writes": [write],
-                "mode": "atomic",
-            },
-            "maintenance-prepare." + origin["origin_run_id"],
-            origin=origin,
-        )
+        return plan
     return None

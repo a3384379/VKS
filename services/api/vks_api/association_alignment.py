@@ -1,4 +1,4 @@
-"""Check an enumerated request contract as a unit against one authorized table row.
+"""Check a compound rule as a unit against one authorized paragraph or table row.
 
 A table often factors out the subject, puts field validation in a single
 cell and enumerates failures as direct objects of a rejection verb. Never
@@ -7,6 +7,7 @@ index the component words independently or use a similarity threshold.
 
 import re
 
+from .association_equivalence import prerequisite_key
 from .association_scope import table_parts
 
 # Parse operands out of the old claim. A source cannot supply a missing
@@ -100,6 +101,40 @@ _INVALID = re.compile(
     r"错误|临时|撤销|撤回|停用|免[填检]|免于|终止|废弃|不生效|过时|旧版|限[于定]|[只仅]|"
     r"例外|另行|假设|拟议|草案|拟定|提案|前提|待定|条件为|同时满足|即使.+仍可|可留空|相反"
 )
+
+
+def match_prerequisite(fact, source, baseline, pos, number):
+    """Require one explicit citation and a unique complete, unqualified rule."""
+    from .association_protection import _FOLLOWUP, _INTRO, _RULE
+    from .association_terms import _RETRACTED
+
+    block = baseline.blocks[pos - 1]
+    suffix = f"[{number}]"
+    if fact[0] or fact[1][0] or baseline.parents[pos - 1] or not block.endswith(suffix):
+        return None
+    prior = prerequisite_key(block[:-len(suffix)].rstrip())
+    if prior is None:
+        return None
+    # A second predicate can invalidate a proof but never supply a missing
+    # premise. Do not select among duplicates, even under different headings.
+    anchors, _ = prior
+    found = None
+    guards = (_SCOPE, _INVALID, _INTRO, _FOLLOWUP, _RETRACTED, _RULE, re.compile(r"限|免|暂停|停用|撤销|废除|取消"))
+
+    def ambiguous(text):
+        return any(anchor in text for anchor in anchors) or any(pattern.search(text) for pattern in guards)
+
+    if (any(pattern.search(source.name) for pattern in guards)
+            or any(i != pos and ambiguous(s) for i, s in enumerate(baseline.blocks, 1))):
+        return None
+    for i, text in enumerate(source.blocks, 1):
+        if prerequisite_key(text) == prior:
+            if found or source.parents[i - 1]:
+                return None
+            found = source.revision_id, i
+        elif ambiguous(text):
+            return None
+    return found
 
 
 def _columns(header, row):

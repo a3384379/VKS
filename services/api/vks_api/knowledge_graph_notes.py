@@ -6,10 +6,10 @@ from urllib.parse import quote
 
 from sqlalchemy import select
 
-from .document_change_sets import ChangeSetService
 from .document_references import body_hash
 from .documents import DocumentService
 from .knowledge_assessments import require_current_assessment
+from .knowledge_graph_batches import prepare_graph_writes
 from .knowledge_maintenance_models import KnowledgeMaintenanceRun
 from .models import Entity, Revision, Selection
 from .reading import revision_policy
@@ -171,8 +171,8 @@ def graph_plan(executor, actor, pid, aid, scope, origin, issues, decisions, esca
             )
     if not writes:
         return
-    executor._change(lambda s, j, r, a, c, state: state.update(note_hashes=hashes, note_changes=changes))
-    return ChangeSetService(service).prepare(
+    plan, selected = prepare_graph_writes(
+        executor,
         actor,
         pid,
         {
@@ -181,9 +181,15 @@ def graph_plan(executor, actor, pid, aid, scope, origin, issues, decisions, esca
             "writes": list(writes.values()),
             "mode": "atomic",
         },
-        "maintenance-prepare." + origin["origin_run_id"],
-        origin=origin,
+        origin,
+        notes=True,
     )
+    if not plan:
+        return
+    changes = [change for change in changes if change["base"] in selected]
+    hashes = {change["key"]: hashes[change["key"]] for change in changes}
+    executor._change(lambda s, j, r, a, c, state: state.update(note_hashes=hashes, note_changes=changes))
+    return plan
 
 
 def note_changes(service, s, actor, pid, checkpoint, visible_ids, assessments):

@@ -39,6 +39,7 @@ MAX_EXCERPT = 1200
 MAX_TOTAL = 6000
 MAX_DATA_BYTES = 56 * 1024
 KEYWORD_LITERAL_BYTES = 16 * 1024 * 1024
+KEYWORD_ARCHIVE = "keywords-v7"
 
 
 def enhanced_request(payload):
@@ -361,7 +362,9 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
     corpus = []
     for rid, (_, name, digest) in sorted(sections.items()):
         control.check()
-        if rid not in documents or graph_evidence(documents[rid][1]):
+        # Interactive citations can belong to a prototype inspection. Only
+        # actual documents can supply original chapter hits or evidence spans.
+        if rid not in documents or documents[rid][0].type != "document" or graph_evidence(documents[rid][1]):
             del rows[rid]
             continue
         document = documents[rid][1]
@@ -716,7 +719,7 @@ def release_large_keyword_index(service):
         literals, index = entry
         if not isinstance(literals, StoredLiterals) or sum(map(len, literals.blocks)) < 4 * 1024 * 1024:
             continue
-        if cache.on_disk("keywords-v6", key) and all(cache.on_disk("bm25-v4", k) for k in index.segment_keys):
+        if cache.on_disk(KEYWORD_ARCHIVE, key) and all(cache.on_disk("bm25-v4", k) for k in index.segment_keys):
             with assistant.lock:
                 if assistant.keyword_indexes.get(key) is entry:
                     del assistant.keyword_indexes[key]
@@ -776,7 +779,7 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
 
     def build():
         nonlocal initial
-        if durable and (stored := cache.get("keywords-v6", key, binary=True)):
+        if durable and (stored := cache.get(KEYWORD_ARCHIVE, key, binary=True)):
             control.check()
             if restored := _restore_keyword(cache, stored, control.check):
                 return restored
@@ -792,7 +795,7 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
                 manifest = sha(canonical([pid, actor.id, epoch, stamp[1], visible, baseline[-1],
                                           sorted(kinds), KEYWORD_LITERAL_BYTES, sys.byteorder, array("I").itemsize]))
                 previous = cache.get("corpus-version", manifest)
-                if previous and previous != key and (stored := cache.get("keywords-v6", previous, binary=True)):
+                if previous and previous != key and (stored := cache.get(KEYWORD_ARCHIVE, previous, binary=True)):
                     control.check()
                     if restored := _restore_keyword(cache, stored, control.check):
                         return restored
@@ -822,7 +825,7 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
         if sum(map(len, blocks)) < 24 * 1024 * 1024:
             archive = _save_keyword(literals, index, blocks)
             del blocks
-            cache.put("keywords-v6", key, archive)
+            cache.put(KEYWORD_ARCHIVE, key, archive)
             # Legacy documents may depend on a frozen manifest. Only publish
             # the alias after the whole explicit membership pass completed.
             if manifest and s.info.pop("vks_corpus_mapped", False):
